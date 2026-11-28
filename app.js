@@ -18,7 +18,8 @@ const state = {
   personalOnly: false,
   taskFilterPriority: "All",
   taskSearch: "",
-  financeFilter: "all", // all | unsplit | partial | split
+  financeView: "ledger", // ledger | accounts | receivables
+  financeFilter: "all", // all | unsplit | partial | split | ignored
   inbox: [],
   tasks: [],
   accounts: [],
@@ -365,52 +366,137 @@ function renderTasks(root) {
 }
 
 /* ---------------- FINANCE LEDGER & SPLITS ---------------- */
+function computeAccountBalances() {
+  const map = {};
+  state.accounts.forEach((a) => {
+    map[a.account_id] = { ...a, inflow: 0, outflow: 0, balance: Number(a.opening_balance || 0) };
+  });
+  state.txns.forEach((t) => {
+    const acc = map[t.account_id];
+    if (!acc) return;
+    const amt = Number(t.amount || 0);
+    if (t.direction === "credit") {
+      acc.inflow += amt;
+      acc.balance += amt;
+    } else {
+      acc.outflow += amt;
+      acc.balance -= amt;
+    }
+  });
+  return Object.values(map);
+}
+
 function renderFinance(root) {
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
-  const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
-
+  const balances = computeAccountBalances();
+  const netWorth = balances.filter((a) => a.status !== "closed").reduce((s, a) => s + a.balance, 0);
   const selfTotal = state.splits.filter((s) => s.owner === "self" || s.owner === "shared").reduce((a, b) => a + b.amount, 0);
   const recvTotal = state.splits.filter((s) => s.owner === "receivable").reduce((a, b) => a + b.amount, 0);
   const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;
 
-  root.innerHTML = `
-    <div class="stack">
-      <div class="strip">
-        <div class="stat-card"><b>${state.txns.length}</b><span>Bank Transactions</span></div>
-        <div class="stat-card"><b>${unsplitCount}</b><span>Need Split / Review</span></div>
-        <div class="stat-card"><b>${fmtINR(selfTotal)}</b><span>Categorised Spend</span></div>
-        <div class="stat-card"><b>${fmtINR(recvTotal)}</b><span>Receivables (Owed to You)</span></div>
-      </div>
-
+  let bodyHtml = "";
+  if (state.financeView === "ledger") {
+    const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    bodyHtml = `
       <div class="toolbar">
-        ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"]].map(([v, lab]) =>
+        ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
-        <button class="btn btn-outline btn-sm" id="btnAddAccount" style="margin-left:auto;">+ Account</button>
       </div>
-
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
           <thead><tr><th>Date</th><th>Account</th><th>Raw Bank Description</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
           <tbody>
-            ${filtered.map((t) => `
+            ${filtered.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
+              filtered.map((t) => `
               <tr class="clickable" data-split-txn="${esc(t.txn_id)}">
                 <td>${esc(t.date)}</td>
                 <td>${esc(accMap[t.account_id] || t.account_id)}</td>
                 <td><strong>${esc(t.raw_description)}</strong></td>
-                <td class="num">${fmtINR(t.amount)}</td>
+                <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
                 <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
                 <td><button class="btn btn-outline btn-sm">Split / View</button></td>
               </tr>`).join("")}
           </tbody>
         </table>
+      </div>`;
+  } else if (state.financeView === "accounts") {
+    bodyHtml = `
+      <div class="grid-3">
+        ${balances.map((a) => `
+          <div class="card" style="display:flex;flex-direction:column;gap:8px;opacity:${a.status === "closed" ? "0.6" : "1"};">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${esc(a.name)}</strong>
+              <span class="tag tag-Low">${esc(a.type)}${a.status === "closed" ? " · closed" : ""}</span>
+            </div>
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
+            <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
+            <button class="btn btn-outline btn-sm" data-edit-acc="${esc(a.account_id)}" style="align-self:flex-start;">Edit / Status</button>
+          </div>
+        `).join("")}
+      </div>`;
+  } else {
+    const byPerson = {};
+    state.splits.filter((s) => s.owner === "receivable").forEach((s) => {
+      const p = (s.person || "Unspecified").trim();
+      (byPerson[p] ||= { person: p, total: 0, items: [] });
+      byPerson[p].total += Number(s.amount || 0);
+      byPerson[p].items.push(s);
+    });
+    const people = Object.values(byPerson).sort((a, b) => b.total - a.total);
+    bodyHtml = people.length === 0
+      ? `<div class="card"><p class="muted">No pending receivables! Split a transaction with Owner = "receivable" + Person to track who owes you.</p></div>`
+      : `<div class="grid-2">
+          ${people.map((p) => `
+            <div class="card stack" style="gap:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <h3>${esc(p.person)}</h3>
+                <strong style="font-family:'IBM Plex Mono',monospace;font-size:18px;">${fmtINR(p.total)}</strong>
+              </div>
+              <div class="stack" style="gap:6px;">
+                ${p.items.map((it) => `
+                  <div style="display:flex;justify-content:space-between;font-size:13px;border-bottom:1px solid var(--rule);padding-bottom:4px;">
+                    <span>${esc(it.date)} · ${esc(it.title)}</span>
+                    <span class="num">${fmtINR(it.amount)}</span>
+                  </div>`).join("")}
+              </div>
+              <button class="btn btn-primary btn-sm" data-settle-person="${esc(p.person)}" style="align-self:flex-start;">Settle Up (${fmtINR(p.total)})</button>
+            </div>`).join("")}
+        </div>`;
+  }
+
+  root.innerHTML = `
+    <div class="stack">
+      <div class="strip">
+        <div class="stat-card"><b>${fmtINR(netWorth)}</b><span>Total Across Accounts</span></div>
+        <div class="stat-card"><b>${unsplitCount}</b><span>Need Split / Review</span></div>
+        <div class="stat-card"><b>${fmtINR(selfTotal)}</b><span>Categorised Spend</span></div>
+        <div class="stat-card"><b>${fmtINR(recvTotal)}</b><span>Receivables Owed</span></div>
       </div>
+
+      <div class="toolbar">
+        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Ledger &amp; Splits</button>
+        <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts (${balances.length})</button>
+        <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">Receivables (Splitwise)</button>
+        <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" id="btnImportCsv">Import CSV</button>
+          <button class="btn btn-outline btn-sm" id="btnAddTransfer">+ Transfer</button>
+          <button class="btn btn-outline btn-sm" id="btnAddAccount">+ Account</button>
+        </div>
+      </div>
+
+      ${bodyHtml}
     </div>
   `;
 
+  root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
   root.querySelectorAll("[data-split-txn]").forEach((el) => { el.onclick = () => openSplitDrawer(el.dataset.splitTxn); });
+  root.querySelectorAll("[data-edit-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.editAcc); });
+  root.querySelectorAll("[data-settle-person]").forEach((b) => { b.onclick = () => openSettleDrawer(b.dataset.settlePerson); });
   $("btnAddAccount").onclick = () => openNewAccountDrawer();
+  $("btnAddTransfer").onclick = () => openTransferDrawer();
+  $("btnImportCsv").onclick = () => openCsvImportDrawer();
 }
 
 /* ---------------- DRAWERS ---------------- */
@@ -606,16 +692,185 @@ function openSplitDrawer(txnId) {
 function openNewAccountDrawer() {
   openDrawer("Add Account", `
     <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., HDFC Credit Card" /></div>
-    <div class="form-row"><label>Type</label><select id="acType"><option value="bank">Bank</option><option value="credit_card">Credit Card</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="investment">Investment</option></select></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Type</label><select id="acType"><option value="bank">Bank</option><option value="credit_card">Credit Card</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="investment">Investment</option></select></div>
+      <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="acOpen" value="0" /></div>
+    </div>
     <button class="btn btn-primary" id="acSave">Add Account</button>
   `);
   $("acSave").onclick = async () => {
     const name = $("acName").value.trim();
     if (!name) return;
-    await state.adapter.addAccount({ name, type: $("acType").value });
+    await state.adapter.addAccount({ name, type: $("acType").value, opening_balance: Number($("acOpen").value || 0) });
     closeDrawer();
     toast("Account added");
     await loadAll();
+  };
+}
+
+function openEditAccountDrawer(accountId) {
+  const acc = state.accounts.find((a) => a.account_id === accountId);
+  if (!acc) return;
+  openDrawer("Edit Account", `
+    <div class="form-row"><label>Account Name</label><input type="text" id="eaName" value="${esc(acc.name)}" /></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="eaOpen" value="${esc(acc.opening_balance || 0)}" /></div>
+      <div class="form-row"><label>Status</label><select id="eaStatus"><option value="active" ${acc.status === "active" ? "selected" : ""}>active</option><option value="closed" ${acc.status === "closed" ? "selected" : ""}>closed</option></select></div>
+    </div>
+    <button class="btn btn-primary" id="eaSave">Save Account</button>
+  `);
+  $("eaSave").onclick = async () => {
+    await state.adapter.updateAccount(accountId, {
+      name: $("eaName").value.trim(),
+      opening_balance: Number($("eaOpen").value || 0),
+      status: $("eaStatus").value,
+    });
+    closeDrawer();
+    toast("Account updated");
+    await loadAll();
+  };
+}
+
+function openTransferDrawer() {
+  const active = state.accounts.filter((a) => a.status !== "closed");
+  openDrawer("Inter-Account Transfer", `
+    <p class="muted">Moves money between accounts without counting as an expense.</p>
+    <div class="grid-2">
+      <div class="form-row"><label>From Account</label><select id="trFrom">${active.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}</select></div>
+      <div class="form-row"><label>To Account</label><select id="trTo">${active.map((a, i) => `<option value="${esc(a.account_id)}" ${i === 1 ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Amount (INR)</label><input type="number" step="0.01" id="trAmt" placeholder="0.00" /></div>
+      <div class="form-row"><label>Date</label><input type="date" id="trDate" value="${todayISO()}" /></div>
+    </div>
+    <div class="form-row"><label>Note</label><input type="text" id="trNote" placeholder="e.g., Moving balance before closing Yes Bank" /></div>
+    <button class="btn btn-primary" id="trSave">Record Transfer</button>
+  `);
+  $("trSave").onclick = async () => {
+    const from = $("trFrom").value, to = $("trTo").value, amt = Number($("trAmt").value);
+    if (from === to) return toast("Pick two different accounts");
+    if (!amt || amt <= 0) return toast("Enter a valid amount");
+    await state.adapter.addTransfer({ date: $("trDate").value, from_account_id: from, to_account_id: to, amount: amt, note: $("trNote").value });
+    closeDrawer();
+    toast("Transfer recorded");
+    await loadAll();
+  };
+}
+
+function openSettleDrawer(person) {
+  const active = state.accounts.filter((a) => a.status !== "closed");
+  openDrawer(`Settle Up with ${person}`, `
+    <p class="muted">Marks all receivables from <strong>${esc(person)}</strong> as settled and optionally logs the incoming payment.</p>
+    <div class="form-row"><label>Received Into Account</label>
+      <select id="stlAcc">
+        ${active.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}
+        <option value="">Don't log bank transaction</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" id="stlConfirm">Confirm Settlement</button>
+  `);
+  $("stlConfirm").onclick = async () => {
+    const amt = await state.adapter.settlePerson(person, $("stlAcc").value || null);
+    closeDrawer();
+    toast(`Settled ${fmtINR(amt)} with ${person}`);
+    await loadAll();
+  };
+}
+
+function parseCSVText(text) {
+  const rows = [];
+  let row = [], val = "", inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], next = text[i + 1];
+    if (inQuotes) {
+      if (c === '"' && next === '"') { val += '"'; i++; }
+      else if (c === '"') inQuotes = false;
+      else val += c;
+    } else {
+      if (c === '"') inQuotes = true;
+      else if (c === ",") { row.push(val.trim()); val = ""; }
+      else if (c === "\r" || c === "\n") {
+        if (c === "\r" && next === "\n") i++;
+        row.push(val.trim());
+        if (row.some((x) => x !== "")) rows.push(row);
+        row = []; val = "";
+      } else val += c;
+    }
+  }
+  if (val || row.length) { row.push(val.trim()); rows.push(row); }
+  return rows;
+}
+
+function openCsvImportDrawer() {
+  const active = state.accounts.filter((a) => a.status !== "closed");
+  openDrawer("Import Bank / Cashew CSV", `
+    <p class="muted">Upload a Bank Statement or Cashew CSV. Duplicates (same date + amount + description) are skipped.</p>
+    <div class="form-row"><label>Target Account</label><select id="csvAcc">${active.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}</select></div>
+    <div class="form-row"><label>CSV File</label><input type="file" id="csvFile" accept=".csv,text/csv" /></div>
+    <div id="csvMapper" class="stack"></div>
+  `);
+  $("csvFile").onchange = async () => {
+    const f = $("csvFile").files?.[0];
+    if (!f) return;
+    const parsed = parseCSVText(await f.text());
+    if (parsed.length < 2) return toast("CSV appears empty");
+    const headers = parsed[0];
+    const body = parsed.slice(1);
+    const findCol = (pats) => headers.findIndex((h) => pats.some((p) => h.toLowerCase().includes(p)));
+    const dIdx = Math.max(0, findCol(["date"]));
+    const descIdx = Math.max(0, findCol(["title", "desc", "narration", "particular", "note"]));
+    const amtIdx = Math.max(0, findCol(["amount", "debit", "withdrawal"]));
+    const dirIdx = findCol(["income", "type", "cr/dr"]);
+    const opts = (sel) => headers.map((h, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(h || `Col ${i + 1}`)}</option>`).join("");
+
+    $("csvMapper").innerHTML = `
+      <div class="grid-3">
+        <div class="form-row"><label>Date Col</label><select id="mDate">${opts(dIdx)}</select></div>
+        <div class="form-row"><label>Description Col</label><select id="mDesc">${opts(descIdx)}</select></div>
+        <div class="form-row"><label>Amount Col</label><select id="mAmt">${opts(amtIdx)}</select></div>
+      </div>
+      <div class="form-row"><label>Direction / Income Col (optional)</label><select id="mDir"><option value="-1">Assume Debit (-)</option>${opts(dirIdx)}</select></div>
+      <div class="muted">Found ${body.length} rows. Preview first 3:</div>
+      <div class="card" style="padding:8px;font-size:12px;">
+        ${body.slice(0, 3).map((r) => `<div>${esc(r[dIdx] || "")} · ${esc(r[descIdx] || "")} · <strong>${esc(r[amtIdx] || "")}</strong></div>`).join("")}
+      </div>
+      <button class="btn btn-primary" id="csvRun">Import ${body.length} Rows</button>
+    `;
+
+    $("csvRun").onclick = async () => {
+      const btn = $("csvRun");
+      btn.disabled = true;
+      btn.textContent = "Importing...";
+      try {
+        const iD = Number($("mDate").value), iN = Number($("mDesc").value), iA = Number($("mAmt").value), iT = Number($("mDir").value);
+        const accId = $("csvAcc").value;
+        const existing = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${t.raw_description.toLowerCase()}`));
+        const toAdd = [];
+        for (const r of body) {
+          const rawAmt = Number(String(r[iA] || "0").replace(/[^0-9.-]/g, ""));
+          if (!rawAmt) continue;
+          const absAmt = Math.abs(rawAmt);
+          const dateVal = String(r[iD] || todayISO()).slice(0, 10);
+          const descVal = String(r[iN] || "Imported transaction").trim();
+          const dirRaw = iT >= 0 ? String(r[iT] || "").toLowerCase() : "";
+          const direction = (rawAmt > 0 && dirRaw === "true") || dirRaw.includes("credit") || dirRaw === "cr" ? "credit" : "debit";
+          const key = `${dateVal}|${absAmt}|${descVal.toLowerCase()}`;
+          if (existing.has(key)) continue;
+          existing.add(key);
+          toAdd.push({ date: dateVal, account_id: accId, amount: absAmt, direction, raw_description: descVal, source: "csv", reconcile_status: "unsplit" });
+        }
+        // Batch in chunks of 200 for Sheets API safety
+        for (let k = 0; k < toAdd.length; k += 200) {
+          await state.adapter.addBankTransactionsBatch(toAdd.slice(k, k + 200));
+        }
+        closeDrawer();
+        toast(`Imported ${toAdd.length} new transactions`);
+        await loadAll();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = `Import ${body.length} Rows`;
+      }
+    };
   };
 }
 

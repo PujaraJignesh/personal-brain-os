@@ -173,6 +173,67 @@ export class LocalDemoAdapter {
     return row;
   }
 
+  async updateAccount(accountId, patch) {
+    const rows = readTab("Accounts");
+    const idx = rows.findIndex((a) => a.account_id === accountId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("Accounts", rows);
+    return rows[idx];
+  }
+
+  async addTransfer({ date, from_account_id, to_account_id, amount, note }) {
+    const txns = readTab("BankTransactions");
+    const d = date || todayISO();
+    const amt = Number(amount);
+    const outTxn = { txn_id: uid("txn"), date: d, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `Transfer out${note ? ": " + note : ""}`, source: "transfer", reconcile_status: "ignored" };
+    const inTxn = { txn_id: uid("txn"), date: d, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `Transfer in${note ? ": " + note : ""}`, source: "transfer", reconcile_status: "ignored" };
+    txns.unshift(inTxn, outTxn);
+    writeTab("BankTransactions", txns);
+    return [outTxn, inTxn];
+  }
+
+  async addBankTransactionsBatch(items) {
+    const rows = readTab("BankTransactions");
+    const created = items.map((t) => ({
+      txn_id: uid("txn"),
+      date: t.date || todayISO(),
+      account_id: t.account_id || "acc_icici",
+      amount: Number(t.amount),
+      direction: t.direction || "debit",
+      raw_description: (t.raw_description || "").trim(),
+      source: t.source || "csv",
+      reconcile_status: t.reconcile_status || "unsplit",
+    }));
+    writeTab("BankTransactions", [...created, ...rows]);
+    return created;
+  }
+
+  async settlePerson(personName, accountId) {
+    const splits = readTab("ExpenseSplits");
+    let settledAmt = 0;
+    const key = personName.trim().toLowerCase();
+    splits.forEach((s) => {
+      if (s.owner === "receivable" && (s.person || "").trim().toLowerCase() === key) {
+        settledAmt += Number(s.amount || 0);
+        s.owner = "settled";
+      }
+    });
+    writeTab("ExpenseSplits", splits);
+    if (settledAmt > 0 && accountId) {
+      await this.addBankTransaction({
+        date: todayISO(),
+        account_id: accountId,
+        amount: settledAmt,
+        direction: "credit",
+        raw_description: `Settlement from ${personName}`,
+        source: "settlement",
+        reconcile_status: "ignored",
+      });
+    }
+    return settledAmt;
+  }
+
   async listBankTransactions() {
     return readTab("BankTransactions").sort((a, b) => b.date.localeCompare(a.date));
   }
