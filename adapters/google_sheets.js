@@ -153,7 +153,7 @@ export class GoogleSheetsAdapter {
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:Z:clear`, { method: "POST", body: "{}" });
     if (objects.length > 0) {
       await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2?valueInputOption=RAW`, {
-        method: "POST",
+        method: "PUT",
         body: JSON.stringify({ values: objects.map((o) => objToRow(cols, o)) }),
       });
     }
