@@ -626,6 +626,14 @@ function openSettingsDrawer() {
       <button class="btn btn-primary" id="stSave">Save &amp; Connect</button>
       <button class="btn btn-outline" id="stResetDemo">Reset Demo Data</button>
     </div>
+    <hr style="border:0;border-top:1px solid var(--rule);margin:8px 0;" />
+    <h3 style="font-size:15px;">Import / Export JSON</h3>
+    <p class="muted">Import tasks, accounts, or inbox items from a local JSON file (skips duplicates).</p>
+    <input type="file" id="stImportFile" accept=".json,application/json" />
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="btn btn-outline btn-sm" id="stImportBtn">Import File</button>
+      <button class="btn btn-outline btn-sm" id="stExportBtn">Export All JSON</button>
+    </div>
   `);
   $("stSave").onclick = async () => {
     localStorage.setItem("pbos_mode", $("stMode").value);
@@ -642,6 +650,43 @@ function openSettingsDrawer() {
       toast("Demo data reset");
       await loadAll();
     }
+  };
+  $("stExportBtn").onclick = () => {
+    const payload = { inbox: state.inbox, tasks: state.tasks, accounts: state.accounts, txns: state.txns, splits: state.splits };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `brain-os-backup-${todayISO()}.json`;
+    a.click();
+  };
+  $("stImportBtn").onclick = async () => {
+    const file = $("stImportFile").files?.[0];
+    if (!file) return toast("Select a JSON file first");
+    const data = JSON.parse(await file.text());
+    let added = 0;
+    const existingTasks = new Set(state.tasks.map((t) => t.title.toLowerCase()));
+    const existingAccs = new Set(state.accounts.map((a) => a.name.toLowerCase()));
+    for (const a of data.accounts || []) {
+      if (a.name && !existingAccs.has(a.name.toLowerCase())) {
+        await state.adapter.addAccount(a);
+        added++;
+      }
+    }
+    for (const t of data.tasks || []) {
+      if (t.title && !existingTasks.has(t.title.toLowerCase())) {
+        await state.adapter.addTask(t);
+        added++;
+      }
+    }
+    for (const i of data.inbox || []) {
+      if (i.raw_text) {
+        await state.adapter.addInbox(i.raw_text, i.source || "import");
+        added++;
+      }
+    }
+    closeDrawer();
+    toast(`Imported ${added} items`);
+    await loadAll();
   };
 }
 
