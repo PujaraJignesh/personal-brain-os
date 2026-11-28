@@ -1,0 +1,713 @@
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, SPLIT_OWNERS, todayISO } from "./adapters/storage.js";
+import { LocalDemoAdapter } from "./adapters/local_demo.js";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js";
+
+const state = {
+  adapter: null,
+  route: "focus",
+  taskView: "table", // table | kanban | domain
+  personalOnly: false,
+  taskFilterPriority: "All",
+  taskSearch: "",
+  financeFilter: "all", // all | unsplit | partial | split
+  inbox: [],
+  tasks: [],
+  accounts: [],
+  txns: [],
+  splits: [],
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function fmtINR(n) {
+  return "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
+async function initAdapter() {
+  const mode = localStorage.getItem("pbos_mode") || "demo";
+  const clientId = localStorage.getItem("pbos_google_client_id") || "";
+  if (mode === "google" && clientId) {
+    try {
+      const g = new GoogleSheetsAdapter(clientId);
+      const info = await g.init();
+      state.adapter = g;
+      $("storageBadge").textContent = info.label;
+      return;
+    } catch (err) {
+      toast("Google auth needed — falling back to Demo Mode");
+      console.warn(err);
+    }
+  }
+  const demo = new LocalDemoAdapter();
+  const info = await demo.init();
+  state.adapter = demo;
+  $("storageBadge").textContent = info.label;
+}
+
+async function loadAll() {
+  const [inbox, tasks, accounts, txns, splits] = await Promise.all([
+    state.adapter.listInbox(),
+    state.adapter.listTasks(),
+    state.adapter.listAccounts(),
+    state.adapter.listBankTransactions(),
+    state.adapter.listExpenseSplits(),
+  ]);
+  state.inbox = inbox;
+  state.tasks = tasks;
+  state.accounts = accounts;
+  state.txns = txns;
+  state.splits = splits;
+  updateBadges();
+  render();
+}
+
+function updateBadges() {
+  const openTasks = state.tasks.filter((t) => t.status !== "done");
+  const urgentHigh = openTasks.filter((t) => t.priority === "Urgent" || t.priority === "High");
+  const unprocInbox = state.inbox.filter((i) => i.status === "unprocessed");
+  const unsplitTxns = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial");
+
+  $("badgeFocus").textContent = urgentHigh.length;
+  $("badgeInbox").textContent = unprocInbox.length;
+  $("badgeTasks").textContent = openTasks.length;
+  $("badgeFinance").textContent = unsplitTxns.length;
+}
+
+function setRoute(route) {
+  state.route = route;
+  document.querySelectorAll("[data-route]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.route === route);
+  });
+  render();
+}
+
+function render() {
+  const root = $("viewRoot");
+  if (state.route === "focus") {
+    $("pageTitle").textContent = "Focus & Today";
+    $("pageSub").textContent = `${todayISO()} · OS awareness across Inbox, Tasks, and Finance`;
+    renderFocus(root);
+  } else if (state.route === "inbox") {
+    $("pageTitle").textContent = "Inbox";
+    $("pageSub").textContent = "Raw capture — dump anything first, classify into Tasks or Finance later";
+    renderInbox(root);
+  } else if (state.route === "tasks") {
+    $("pageTitle").textContent = "Tasks OS";
+    $("pageSub").textContent = "Multi-view action board across domains & projects";
+    renderTasks(root);
+  } else if (state.route === "finance") {
+    $("pageTitle").textContent = "Finance Ledger & Splits";
+    $("pageSub").textContent = "Immutable Bank Transactions split into real Expense Entries & Receivables";
+    renderFinance(root);
+  }
+}
+
+/* ---------------- FOCUS ---------------- */
+function renderFocus(root) {
+  const today = todayISO();
+  const loggedToday = state.txns.some((t) => t.date === today) || state.splits.some((s) => s.date === today);
+  const unproc = state.inbox.filter((i) => i.status === "unprocessed");
+  const unsplit = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial");
+  const urgentHigh = state.tasks.filter((t) => t.status !== "done" && (t.priority === "Urgent" || t.priority === "High"));
+
+  root.innerHTML = `
+    <div class="stack">
+      <div class="awareness-banner ${loggedToday ? "ok" : "warn"}">
+        <div>
+          <strong>${loggedToday ? "Expenses logged today" : "No expenses logged today yet"}</strong>
+          <div class="muted">${unproc.length} unprocessed inbox · ${unsplit.length} unsplit bank transactions</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          ${unsplit.length ? `<button class="btn btn-outline btn-sm" id="goUnsplit">Review Unsplit (${unsplit.length})</button>` : ""}
+          <button class="btn btn-primary btn-sm" id="goAddTxn">+ Log Expense</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <form class="capture-bar" id="focusCaptureForm">
+          <input type="text" id="focusCaptureInput" placeholder="Dump anything on your mind (task, expense, idea)..." required />
+          <button class="btn btn-primary" type="submit">Capture</button>
+        </form>
+      </div>
+
+      <div class="strip">
+        <div class="stat-card"><b>${urgentHigh.length}</b><span>Urgent / High Tasks</span></div>
+        <div class="stat-card"><b>${unproc.length}</b><span>Inbox Unprocessed</span></div>
+        <div class="stat-card"><b>${unsplit.length}</b><span>Unsplit Bank Txns</span></div>
+        <div class="stat-card"><b>${fmtINR(state.splits.filter((s) => s.owner === "receivable").reduce((a, b) => a + b.amount, 0))}</b><span>Receivables Owed</span></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">Urgent &amp; High Priority</h3>
+        ${urgentHigh.length === 0 ? `<p class="muted">Clear! Nothing Urgent or High right now.</p>` : `
+          <table><tbody>
+            ${urgentHigh.map((t) => `
+              <tr class="clickable" data-open-task="${esc(t.id)}">
+                <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span></td>
+                <td><strong>${esc(t.title)}</strong><div class="muted">${esc(t.next_action)}</div></td>
+                <td><span class="muted">${esc(t.domain)}</span></td>
+              </tr>`).join("")}
+          </tbody></table>
+        `}
+      </div>
+    </div>
+  `;
+
+  $("focusCaptureForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const val = $("focusCaptureInput").value.trim();
+    if (!val) return;
+    await state.adapter.addInbox(val, "focus");
+    toast("Captured to Inbox");
+    await loadAll();
+  };
+  $("goAddTxn").onclick = () => openNewTxnDrawer();
+  if ($("goUnsplit")) $("goUnsplit").onclick = () => { state.financeFilter = "unsplit"; setRoute("finance"); };
+  root.querySelectorAll("[data-open-task]").forEach((el) => {
+    el.onclick = () => openTaskDrawer(el.dataset.openTask);
+  });
+}
+
+/* ---------------- INBOX ---------------- */
+function renderInbox(root) {
+  const items = state.inbox.filter((i) => i.status === "unprocessed");
+  root.innerHTML = `
+    <div class="stack">
+      <div class="card">
+        <form class="capture-bar" id="inboxCaptureForm">
+          <input type="text" id="inboxCaptureInput" placeholder="Quick capture to Inbox..." required />
+          <button class="btn btn-primary" type="submit">Add</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-bottom:12px;">Unprocessed (${items.length})</h3>
+        ${items.length === 0 ? `<p class="muted">Inbox zero! Everything has been processed.</p>` : `
+          <div class="stack">
+            ${items.map((item) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule);flex-wrap:wrap;">
+                <div>
+                  <div>${esc(item.raw_text)}</div>
+                  <div class="muted">${esc(item.created_at.slice(0, 16).replace("T", " "))} · ${esc(item.source)}</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn btn-outline btn-sm" data-inb-task="${esc(item.id)}">→ Task</button>
+                  <button class="btn btn-outline btn-sm" data-inb-txn="${esc(item.id)}">→ Expense</button>
+                  <button class="btn btn-ghost btn-sm" data-inb-arch="${esc(item.id)}">Archive</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `}
+      </div>
+    </div>
+  `;
+
+  $("inboxCaptureForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const val = $("inboxCaptureInput").value.trim();
+    if (!val) return;
+    await state.adapter.addInbox(val, "inbox");
+    toast("Added to Inbox");
+    await loadAll();
+  };
+
+  root.querySelectorAll("[data-inb-task]").forEach((b) => {
+    b.onclick = () => {
+      const item = state.inbox.find((i) => i.id === b.dataset.inbTask);
+      openNewTaskDrawer(item.raw_text, item.id);
+    };
+  });
+  root.querySelectorAll("[data-inb-txn]").forEach((b) => {
+    b.onclick = () => {
+      const item = state.inbox.find((i) => i.id === b.dataset.inbTxn);
+      const numMatch = item.raw_text.match(/\b(\d+(?:\.\d{1,2})?)\b/);
+      openNewTxnDrawer(item.raw_text, numMatch ? numMatch[1] : "", item.id);
+    };
+  });
+  root.querySelectorAll("[data-inb-arch]").forEach((b) => {
+    b.onclick = async () => {
+      await state.adapter.updateInboxStatus(b.dataset.inbArch, "archived");
+      toast("Archived");
+      await loadAll();
+    };
+  });
+}
+
+/* ---------------- TASKS OS ---------------- */
+function renderTasks(root) {
+  const open = state.tasks.filter((t) => {
+    if (t.status === "done") return false;
+    if (state.personalOnly && t.project !== "Personal") return false;
+    if (state.taskFilterPriority !== "All" && t.priority !== state.taskFilterPriority) return false;
+    if (state.taskSearch) {
+      const q = state.taskSearch.toLowerCase();
+      if (!(`${t.title} ${t.next_action} ${t.domain} ${t.project}`.toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+
+  const priOrder = { Urgent: 0, High: 1, Medium: 2, Low: 3 };
+  open.sort((a, b) => (priOrder[a.priority] ?? 9) - (priOrder[b.priority] ?? 9));
+
+  let bodyHtml = "";
+  if (state.taskView === "table") {
+    bodyHtml = `
+      <div class="card" style="padding:0;overflow-x:auto;">
+        <table>
+          <thead><tr><th>Priority</th><th>Task</th><th>Domain</th><th>Project</th><th>Due</th><th></th></tr></thead>
+          <tbody>
+            ${open.map((t) => `
+              <tr class="clickable" data-open-task="${esc(t.id)}">
+                <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span></td>
+                <td><strong>${esc(t.title)}</strong><div class="muted">${esc(t.next_action)}</div></td>
+                <td>${esc(t.domain)}</td>
+                <td>${esc(t.project)}</td>
+                <td class="num">${esc(t.due_date || "—")}</td>
+                <td><button class="btn btn-outline btn-sm" data-done-task="${esc(t.id)}">Done</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>`;
+  } else if (state.taskView === "kanban") {
+    bodyHtml = `
+      <div class="kanban">
+        ${PRIORITIES.map((p) => {
+          const col = open.filter((t) => t.priority === p);
+          return `
+            <div class="kanban-col">
+              <div class="kanban-head"><span>${p}</span><span class="badge">${col.length}</span></div>
+              ${col.map((t) => `
+                <div class="k-card" data-open-task="${esc(t.id)}">
+                  <div style="font-weight:600;margin-bottom:4px;">${esc(t.title)}</div>
+                  <div class="muted">${esc(t.domain)} · ${esc(t.project)}</div>
+                </div>`).join("")}
+            </div>`;
+        }).join("")}
+      </div>`;
+  } else {
+    const groups = {};
+    open.forEach((t) => { (groups[t.domain || "Other"] ||= []).push(t); });
+    bodyHtml = `
+      <div class="grid-2">
+        ${Object.entries(groups).map(([dom, list]) => `
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h3>${esc(dom)}</h3><span class="badge">${list.length}</span>
+            </div>
+            <div class="stack" style="gap:8px;">
+              ${list.map((t) => `
+                <div class="k-card" data-open-task="${esc(t.id)}">
+                  <div style="display:flex;justify-content:space-between;gap:8px;">
+                    <strong>${esc(t.title)}</strong>
+                    <span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span>
+                  </div>
+                  ${t.next_action ? `<div class="muted">${esc(t.next_action)}</div>` : ""}
+                </div>`).join("")}
+            </div>
+          </div>`).join("")}
+      </div>`;
+  }
+
+  root.innerHTML = `
+    <div class="stack">
+      <div class="toolbar">
+        <button class="chip ${state.taskView === "table" ? "active" : ""}" data-tview="table">Table</button>
+        <button class="chip ${state.taskView === "kanban" ? "active" : ""}" data-tview="kanban">Kanban</button>
+        <button class="chip ${state.taskView === "domain" ? "active" : ""}" data-tview="domain">By Domain</button>
+        <span style="width:1px;height:20px;background:var(--rule);margin:0 4px;"></span>
+        <button class="chip ${state.personalOnly ? "active" : ""}" id="togglePersonal">Personal Only</button>
+        ${["All", ...PRIORITIES].map((p) => `<button class="chip ${state.taskFilterPriority === p ? "active" : ""}" data-tpri="${p}">${p}</button>`).join("")}
+        <input type="search" id="taskSearchInput" placeholder="Filter tasks..." value="${esc(state.taskSearch)}" style="max-width:220px;" />
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+
+  root.querySelectorAll("[data-tview]").forEach((b) => { b.onclick = () => { state.taskView = b.dataset.tview; render(); }; });
+  root.querySelectorAll("[data-tpri]").forEach((b) => { b.onclick = () => { state.taskFilterPriority = b.dataset.tpri; render(); }; });
+  $("togglePersonal").onclick = () => { state.personalOnly = !state.personalOnly; render(); };
+  $("taskSearchInput").oninput = (e) => { state.taskSearch = e.target.value; render(); };
+  root.querySelectorAll("[data-done-task]").forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      await state.adapter.updateTask(b.dataset.doneTask, { status: "done" });
+      toast("Task marked done");
+      await loadAll();
+    };
+  });
+  root.querySelectorAll("[data-open-task]").forEach((el) => {
+    el.onclick = () => openTaskDrawer(el.dataset.openTask);
+  });
+}
+
+/* ---------------- FINANCE LEDGER & SPLITS ---------------- */
+function renderFinance(root) {
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+
+  const selfTotal = state.splits.filter((s) => s.owner === "self" || s.owner === "shared").reduce((a, b) => a + b.amount, 0);
+  const recvTotal = state.splits.filter((s) => s.owner === "receivable").reduce((a, b) => a + b.amount, 0);
+  const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;
+
+  root.innerHTML = `
+    <div class="stack">
+      <div class="strip">
+        <div class="stat-card"><b>${state.txns.length}</b><span>Bank Transactions</span></div>
+        <div class="stat-card"><b>${unsplitCount}</b><span>Need Split / Review</span></div>
+        <div class="stat-card"><b>${fmtINR(selfTotal)}</b><span>Categorised Spend</span></div>
+        <div class="stat-card"><b>${fmtINR(recvTotal)}</b><span>Receivables (Owed to You)</span></div>
+      </div>
+
+      <div class="toolbar">
+        ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"]].map(([v, lab]) =>
+          `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
+        ).join("")}
+        <button class="btn btn-outline btn-sm" id="btnAddAccount" style="margin-left:auto;">+ Account</button>
+      </div>
+
+      <div class="card" style="padding:0;overflow-x:auto;">
+        <table>
+          <thead><tr><th>Date</th><th>Account</th><th>Raw Bank Description</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            ${filtered.map((t) => `
+              <tr class="clickable" data-split-txn="${esc(t.txn_id)}">
+                <td>${esc(t.date)}</td>
+                <td>${esc(accMap[t.account_id] || t.account_id)}</td>
+                <td><strong>${esc(t.raw_description)}</strong></td>
+                <td class="num">${fmtINR(t.amount)}</td>
+                <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
+                <td><button class="btn btn-outline btn-sm">Split / View</button></td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+
+  root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
+  root.querySelectorAll("[data-split-txn]").forEach((el) => { el.onclick = () => openSplitDrawer(el.dataset.splitTxn); });
+  $("btnAddAccount").onclick = () => openNewAccountDrawer();
+}
+
+/* ---------------- DRAWERS ---------------- */
+function openDrawer(title, html) {
+  $("drawerTitle").textContent = title;
+  $("drawerBody").innerHTML = html;
+  $("drawerBackdrop").classList.remove("hidden");
+  $("drawer").classList.remove("hidden");
+}
+
+function closeDrawer() {
+  $("drawerBackdrop").classList.add("hidden");
+  $("drawer").classList.add("hidden");
+}
+
+function openTaskDrawer(taskId) {
+  const t = state.tasks.find((x) => x.id === taskId);
+  if (!t) return;
+  openDrawer("Task Detail", `
+    <div class="form-row"><label>Title</label><input type="text" id="edTitle" value="${esc(t.title)}" /></div>
+    <div class="form-row"><label>Next Action</label><textarea id="edAction" rows="3">${esc(t.next_action)}</textarea></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Priority</label><select id="edPri">${PRIORITIES.map((p) => `<option ${p === t.priority ? "selected" : ""}>${p}</option>`).join("")}</select></div>
+      <div class="form-row"><label>Domain</label><select id="edDom">${DOMAINS.map((d) => `<option ${d === t.domain ? "selected" : ""}>${d}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Project</label><input type="text" id="edProj" value="${esc(t.project)}" /></div>
+      <div class="form-row"><label>Due Date</label><input type="date" id="edDue" value="${esc(t.due_date)}" /></div>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:8px;">
+      <button class="btn btn-primary" id="saveTaskEdit">Save Changes</button>
+      <button class="btn btn-outline" id="markTaskDone">${t.status === "done" ? "Reopen" : "Mark Done"}</button>
+    </div>
+  `);
+  $("saveTaskEdit").onclick = async () => {
+    await state.adapter.updateTask(t.id, {
+      title: $("edTitle").value,
+      next_action: $("edAction").value,
+      priority: $("edPri").value,
+      domain: $("edDom").value,
+      project: $("edProj").value,
+      due_date: $("edDue").value,
+    });
+    closeDrawer();
+    toast("Task updated");
+    await loadAll();
+  };
+  $("markTaskDone").onclick = async () => {
+    await state.adapter.updateTask(t.id, { status: t.status === "done" ? "open" : "done" });
+    closeDrawer();
+    toast("Status updated");
+    await loadAll();
+  };
+}
+
+function openNewTaskDrawer(prefillTitle = "", inboxId = null) {
+  openDrawer("New Task", `
+    <div class="form-row"><label>Title</label><input type="text" id="ntTitle" value="${esc(prefillTitle)}" placeholder="What needs doing?" /></div>
+    <div class="form-row"><label>Next Action</label><textarea id="ntAction" rows="2" placeholder="Concrete next step..."></textarea></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Priority</label><select id="ntPri">${PRIORITIES.map((p) => `<option ${p === "Medium" ? "selected" : ""}>${p}</option>`).join("")}</select></div>
+      <div class="form-row"><label>Domain</label><select id="ntDom">${DOMAINS.map((d) => `<option>${d}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Project</label><input type="text" id="ntProj" value="Personal" /></div>
+      <div class="form-row"><label>Due Date</label><input type="date" id="ntDue" /></div>
+    </div>
+    <button class="btn btn-primary" id="ntSubmit">Create Task</button>
+  `);
+  $("ntSubmit").onclick = async () => {
+    const title = $("ntTitle").value.trim();
+    if (!title) return;
+    const created = await state.adapter.addTask({
+      title, next_action: $("ntAction").value, priority: $("ntPri").value,
+      domain: $("ntDom").value, project: $("ntProj").value, due_date: $("ntDue").value,
+    });
+    if (inboxId) await state.adapter.updateInboxStatus(inboxId, "converted", created.id);
+    closeDrawer();
+    toast("Task created");
+    await loadAll();
+  };
+}
+
+function openNewTxnDrawer(prefillDesc = "", prefillAmt = "", inboxId = null) {
+  openDrawer("Log Bank Transaction", `
+    <div class="grid-2">
+      <div class="form-row"><label>Date</label><input type="date" id="txDate" value="${todayISO()}" /></div>
+      <div class="form-row"><label>Account</label><select id="txAcc">${state.accounts.filter((a) => a.status === "active").map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Amount (INR)</label><input type="number" id="txAmt" step="0.01" value="${esc(prefillAmt)}" placeholder="0.00" /></div>
+      <div class="form-row"><label>Direction</label><select id="txDir"><option value="debit">Debit (Spent)</option><option value="credit">Credit (Received)</option></select></div>
+    </div>
+    <div class="form-row"><label>Raw Description</label><input type="text" id="txDesc" value="${esc(prefillDesc)}" placeholder="e.g., UPI/Swiggy Dinner + Friend Share" /></div>
+    <button class="btn btn-primary" id="txSubmit">Save Transaction</button>
+  `);
+  $("txSubmit").onclick = async () => {
+    const amt = Number($("txAmt").value);
+    if (!amt || amt <= 0) return toast("Enter a valid amount");
+    const created = await state.adapter.addBankTransaction({
+      date: $("txDate").value, account_id: $("txAcc").value, amount: amt,
+      direction: $("txDir").value, raw_description: $("txDesc").value,
+    });
+    if (inboxId) await state.adapter.updateInboxStatus(inboxId, "converted", created.txn_id);
+    closeDrawer();
+    toast("Transaction saved");
+    await loadAll();
+    openSplitDrawer(created.txn_id);
+  };
+}
+
+function openSplitDrawer(txnId) {
+  const txn = state.txns.find((t) => t.txn_id === txnId);
+  if (!txn) return;
+  let rows = state.splits.filter((s) => s.txn_id === txnId).map((s) => ({ ...s }));
+  if (rows.length === 0) {
+    rows = [{ title: txn.raw_description, amount: txn.amount, category: "Other", owner: "self", person: "", note: "" }];
+  }
+
+  function renderSplitBody() {
+    const totalSplit = rows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+    const rem = Number(txn.amount) - totalSplit;
+    $("drawerBody").innerHTML = `
+      <div class="card" style="background:var(--bg);box-shadow:none;">
+        <div class="muted">${esc(txn.date)} · Raw Bank Ledger</div>
+        <strong>${esc(txn.raw_description)}</strong>
+        <div style="font-family:'IBM Plex Mono',monospace;font-size:18px;margin-top:4px;">${fmtINR(txn.amount)}</div>
+      </div>
+
+      <div class="awareness-banner ${Math.abs(rem) < 0.01 ? "ok" : "warn"}">
+        <span>Remaining to allocate:</span>
+        <strong>${fmtINR(rem)}</strong>
+      </div>
+
+      <div class="stack" id="splitRows">
+        ${rows.map((r, idx) => `
+          <div class="split-row" data-idx="${idx}">
+            <div class="grid-2">
+              <div class="form-row"><label>Title</label><input type="text" data-f="title" value="${esc(r.title)}" /></div>
+              <div class="form-row"><label>Amount</label><input type="number" step="0.01" data-f="amount" value="${esc(r.amount)}" /></div>
+            </div>
+            <div class="grid-3">
+              <div class="form-row"><label>Category</label><select data-f="category">${EXPENSE_CATEGORIES.map((c) => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+              <div class="form-row"><label>Owner</label><select data-f="owner">${SPLIT_OWNERS.map((o) => `<option ${o === r.owner ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+              <div class="form-row"><label>Person (if shared/owed)</label><input type="text" data-f="person" value="${esc(r.person)}" placeholder="Optional" /></div>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-del-split="${idx}" style="align-self:flex-end;">Remove</button>
+          </div>
+        `).join("")}
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-outline btn-sm" id="addSplitRow">+ Add Split</button>
+        <button class="btn btn-primary" id="saveSplits" style="margin-left:auto;">Save Splits</button>
+      </div>
+    `;
+
+    $("drawerBody").querySelectorAll(".split-row").forEach((el) => {
+      const idx = Number(el.dataset.idx);
+      el.querySelectorAll("[data-f]").forEach((inp) => {
+        inp.oninput = () => {
+          rows[idx][inp.dataset.f] = inp.dataset.f === "amount" ? Number(inp.value) : inp.value;
+          const newRem = Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0);
+          const banner = $("drawerBody").querySelector(".awareness-banner");
+          banner.className = `awareness-banner ${Math.abs(newRem) < 0.01 ? "ok" : "warn"}`;
+          banner.querySelector("strong").textContent = fmtINR(newRem);
+        };
+      });
+    });
+
+    $("drawerBody").querySelectorAll("[data-del-split]").forEach((b) => {
+      b.onclick = () => { rows.splice(Number(b.dataset.delSplit), 1); renderSplitBody(); };
+    });
+
+    $("addSplitRow").onclick = () => {
+      const remNow = Math.max(0, Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0));
+      rows.push({ title: "", amount: remNow, category: "Other", owner: "self", person: "", note: "" });
+      renderSplitBody();
+    };
+
+    $("saveSplits").onclick = async () => {
+      await state.adapter.saveTransactionSplits(txnId, rows);
+      closeDrawer();
+      toast("Splits saved");
+      await loadAll();
+    };
+  }
+
+  openDrawer("Split Transaction", "");
+  renderSplitBody();
+}
+
+function openNewAccountDrawer() {
+  openDrawer("Add Account", `
+    <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., HDFC Credit Card" /></div>
+    <div class="form-row"><label>Type</label><select id="acType"><option value="bank">Bank</option><option value="credit_card">Credit Card</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="investment">Investment</option></select></div>
+    <button class="btn btn-primary" id="acSave">Add Account</button>
+  `);
+  $("acSave").onclick = async () => {
+    const name = $("acName").value.trim();
+    if (!name) return;
+    await state.adapter.addAccount({ name, type: $("acType").value });
+    closeDrawer();
+    toast("Account added");
+    await loadAll();
+  };
+}
+
+function openSettingsDrawer() {
+  const mode = localStorage.getItem("pbos_mode") || "demo";
+  const cid = localStorage.getItem("pbos_google_client_id") || "";
+  openDrawer("Storage & Google Sheet Setup", `
+    <p class="muted">Zero-cost BYO storage: use Demo Mode locally or connect your own private Google Sheet via Google OAuth.</p>
+    <div class="form-row"><label>Storage Mode</label>
+      <select id="stMode">
+        <option value="demo" ${mode === "demo" ? "selected" : ""}>Local Demo (Browser)</option>
+        <option value="google" ${mode === "google" ? "selected" : ""}>Google Sheets (Private OAuth)</option>
+      </select>
+    </div>
+    <div class="form-row"><label>Google OAuth Client ID</label>
+      <input type="text" id="stCid" value="${esc(cid)}" placeholder="12345-xxxx.apps.googleusercontent.com" />
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="btn btn-primary" id="stSave">Save &amp; Connect</button>
+      <button class="btn btn-outline" id="stResetDemo">Reset Demo Data</button>
+    </div>
+  `);
+  $("stSave").onclick = async () => {
+    localStorage.setItem("pbos_mode", $("stMode").value);
+    localStorage.setItem("pbos_google_client_id", $("stCid").value.trim());
+    closeDrawer();
+    await initAdapter();
+    await loadAll();
+    toast("Storage updated");
+  };
+  $("stResetDemo").onclick = async () => {
+    if (state.adapter.resetDemo) {
+      await state.adapter.resetDemo();
+      closeDrawer();
+      toast("Demo data reset");
+      await loadAll();
+    }
+  };
+}
+
+/* ---------------- COMMAND PALETTE ---------------- */
+function openCmd() {
+  $("cmdBackdrop").classList.remove("hidden");
+  $("cmdInput").value = "";
+  renderCmd("");
+  $("cmdInput").focus();
+}
+
+function closeCmd() {
+  $("cmdBackdrop").classList.add("hidden");
+}
+
+function renderCmd(q) {
+  const ql = q.toLowerCase();
+  const entries = [
+    { label: "Go to Focus & Today", hint: "View", run: () => setRoute("focus") },
+    { label: "Go to Inbox", hint: "View", run: () => setRoute("inbox") },
+    { label: "Go to Tasks OS", hint: "View", run: () => setRoute("tasks") },
+    { label: "Go to Finance Ledger & Splits", hint: "View", run: () => setRoute("finance") },
+    ...state.tasks.slice(0, 40).map((t) => ({ label: t.title, hint: `Task · ${t.priority}`, run: () => openTaskDrawer(t.id) })),
+    ...state.txns.slice(0, 20).map((t) => ({ label: `${t.raw_description} (${fmtINR(t.amount)})`, hint: "Txn", run: () => openSplitDrawer(t.txn_id) })),
+  ].filter((e) => !ql || e.label.toLowerCase().includes(ql) || e.hint.toLowerCase().includes(ql));
+
+  $("cmdResults").innerHTML = entries.slice(0, 12).map((e, i) =>
+    `<div class="cmd-item" data-ci="${i}"><span>${esc(e.label)}</span><span class="muted">${esc(e.hint)}</span></div>`
+  ).join("");
+  $("cmdResults").querySelectorAll(".cmd-item").forEach((el, i) => {
+    el.onclick = () => { closeCmd(); entries[i].run(); };
+  });
+}
+
+/* ---------------- BOOT ---------------- */
+document.querySelectorAll("[data-route]").forEach((b) => {
+  b.onclick = () => setRoute(b.dataset.route);
+});
+$("btnQuickAddTask").onclick = () => openNewTaskDrawer();
+$("btnQuickAddTxn").onclick = () => openNewTxnDrawer();
+$("drawerClose").onclick = closeDrawer;
+$("drawerBackdrop").onclick = closeDrawer;
+$("btnSettingsOpen").onclick = openSettingsDrawer;
+$("btnMobileSettings").onclick = openSettingsDrawer;
+$("btnCmdOpen").onclick = openCmd;
+$("cmdBackdrop").onclick = (e) => { if (e.target === $("cmdBackdrop")) closeCmd(); };
+$("cmdInput").oninput = (e) => renderCmd(e.target.value);
+$("btnThemeToggle").onclick = () => {
+  const cur = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = cur;
+  localStorage.setItem("pbos_theme", cur);
+};
+
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openCmd();
+  } else if (e.key === "Escape") {
+    closeCmd();
+    closeDrawer();
+  }
+});
+
+if (localStorage.getItem("pbos_theme") === "dark") {
+  document.documentElement.dataset.theme = "dark";
+}
+
+await initAdapter();
+await loadAll();

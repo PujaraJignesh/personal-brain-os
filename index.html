@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#234F43" />
+  <title>Personal Brain OS</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <div class="os-shell">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"></div>
+        <div>
+          <div class="brand-title">Brain OS</div>
+          <div class="brand-sub" id="storageBadge">Demo Mode</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="desktopNav">
+        <button class="nav-item active" data-route="focus">
+          <span>Focus</span><span class="badge" id="badgeFocus">0</span>
+        </button>
+        <button class="nav-item" data-route="inbox">
+          <span>Inbox</span><span class="badge" id="badgeInbox">0</span>
+        </button>
+        <button class="nav-item" data-route="tasks">
+          <span>Tasks</span><span class="badge" id="badgeTasks">0</span>
+        </button>
+        <button class="nav-item" data-route="finance">
+          <span>Finance</span><span class="badge" id="badgeFinance">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-ghost btn-sm" id="btnCmdOpen">Search &amp; Jump <kbd>Ctrl+K</kbd></button>
+        <button class="btn btn-ghost btn-sm" id="btnThemeToggle">Toggle Theme</button>
+        <button class="btn btn-outline btn-sm" id="btnSettingsOpen">Connect Google Sheet</button>
+      </div>
+    </aside>
+
+    <!-- Main Viewport -->
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Focus</h1>
+          <p class="muted" id="pageSub"></p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-primary" id="btnQuickAddTask">+ Task</button>
+          <button class="btn btn-outline" id="btnQuickAddTxn">+ Txn</button>
+        </div>
+      </header>
+
+      <div id="viewRoot" class="view-root"></div>
+    </main>
+
+    <!-- Mobile Bottom Nav -->
+    <nav class="mobile-nav" id="mobileNav">
+      <button class="mnav-item active" data-route="focus">Focus</button>
+      <button class="mnav-item" data-route="inbox">Inbox</button>
+      <button class="mnav-item" data-route="tasks">Tasks</button>
+      <button class="mnav-item" data-route="finance">Finance</button>
+      <button class="mnav-item" id="btnMobileSettings">Setup</button>
+    </nav>
+  </div>
+
+  <!-- Slide-over Drawer (Task Detail / Split Transaction / Settings) -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="drawer">
+    <div class="drawer-head">
+      <h2 id="drawerTitle">Detail</h2>
+      <button class="btn-icon" id="drawerClose" aria-label="Close">&times;</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+
+  <!-- Command Palette -->
+  <div class="cmd-backdrop hidden" id="cmdBackdrop">
+    <div class="cmd-box">
+      <input type="search" id="cmdInput" placeholder="Type to jump to views, tasks, or transactions..." />
+      <div class="cmd-results" id="cmdResults"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

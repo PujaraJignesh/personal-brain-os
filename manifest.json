@@ -1,0 +1,17 @@
+{
+  "name": "Personal Brain OS",
+  "short_name": "Brain OS",
+  "description": "Local-first, BYO-storage Personal Cognitive OS for Inbox, Tasks, and Finance Splits.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#F4F5F0",
+  "theme_color": "#234F43",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
