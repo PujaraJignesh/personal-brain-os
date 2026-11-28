@@ -39,7 +39,12 @@ function toast(msg) {
 
 async function initAdapter() {
   const mode = localStorage.getItem("pbos_mode") || "demo";
-  const clientId = localStorage.getItem("pbos_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID;
+  let storedCid = (localStorage.getItem("pbos_google_client_id") || "").trim();
+  if (storedCid && !/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(storedCid)) {
+    storedCid = "";
+    localStorage.removeItem("pbos_google_client_id");
+  }
+  const clientId = storedCid || DEFAULT_GOOGLE_CLIENT_ID;
   if (mode === "google" && clientId) {
     try {
       const g = new GoogleSheetsAdapter(clientId);
