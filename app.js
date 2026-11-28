@@ -4,6 +4,13 @@ import { GoogleSheetsAdapter } from "./adapters/google_sheets.js";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
+function getCleanClientId(raw) {
+  const val = (raw ?? localStorage.getItem("pbos_google_client_id") ?? "").trim();
+  if (/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(val)) return val;
+  localStorage.removeItem("pbos_google_client_id");
+  return DEFAULT_GOOGLE_CLIENT_ID;
+}
+
 const state = {
   adapter: null,
   route: "focus",
@@ -39,12 +46,7 @@ function toast(msg) {
 
 async function initAdapter() {
   const mode = localStorage.getItem("pbos_mode") || "demo";
-  let storedCid = (localStorage.getItem("pbos_google_client_id") || "").trim();
-  if (storedCid && !/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/i.test(storedCid)) {
-    storedCid = "";
-    localStorage.removeItem("pbos_google_client_id");
-  }
-  const clientId = storedCid || DEFAULT_GOOGLE_CLIENT_ID;
+  const clientId = getCleanClientId();
   if (mode === "google" && clientId) {
     try {
       const g = new GoogleSheetsAdapter(clientId);
@@ -619,7 +621,7 @@ function openNewAccountDrawer() {
 
 function openSettingsDrawer() {
   const mode = localStorage.getItem("pbos_mode") || "demo";
-  const cid = localStorage.getItem("pbos_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID;
+  const cid = getCleanClientId();
   openDrawer("Storage & Google Sheet Setup", `
     <p class="muted">Zero-cost BYO storage: use Demo Mode locally or sign in with Google to sync with your own private Google Sheet.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -649,7 +651,7 @@ function openSettingsDrawer() {
   `);
   $("stQuickGoogle").onclick = async () => {
     localStorage.setItem("pbos_mode", "google");
-    localStorage.setItem("pbos_google_client_id", $("stCid").value.trim() || DEFAULT_GOOGLE_CLIENT_ID);
+    localStorage.setItem("pbos_google_client_id", getCleanClientId($("stCid").value));
     closeDrawer();
     await initAdapter();
     await loadAll();
