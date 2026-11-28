@@ -76,6 +76,28 @@ export class LocalDemoAdapter {
     seedIfEmpty();
   }
 
+  async deduplicate() {
+    const tasks = readTab("Tasks");
+    const seenT = new Set();
+    const cleanT = tasks.filter((t) => {
+      const k = (t.title || "").trim().toLowerCase();
+      if (!k || seenT.has(k)) return false;
+      seenT.add(k);
+      return true;
+    });
+    const accs = readTab("Accounts");
+    const seenA = new Set();
+    const cleanA = accs.filter((a) => {
+      const k = (a.name || "").trim().toLowerCase();
+      if (!k || seenA.has(k)) return false;
+      seenA.add(k);
+      return true;
+    });
+    writeTab("Tasks", cleanT);
+    writeTab("Accounts", cleanA);
+    return (tasks.length - cleanT.length) + (accs.length - cleanA.length);
+  }
+
   async listInbox() {
     return readTab("Inbox").sort((a, b) => b.created_at.localeCompare(a.created_at));
   }

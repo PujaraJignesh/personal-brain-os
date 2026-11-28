@@ -270,4 +270,26 @@ export class GoogleSheetsAdapter {
     await this._overwriteTab("ExpenseSplits", [...cleaned, ...allSplits]);
     return { txn, splits: cleaned };
   }
+
+  async deduplicate() {
+    const tasks = await this._readTab("Tasks");
+    const seenT = new Set();
+    const cleanT = tasks.filter((t) => {
+      const k = (t.title || "").trim().toLowerCase();
+      if (!k || seenT.has(k)) return false;
+      seenT.add(k);
+      return true;
+    });
+    const accs = await this._readTab("Accounts");
+    const seenA = new Set();
+    const cleanA = accs.filter((a) => {
+      const k = (a.name || "").trim().toLowerCase();
+      if (!k || seenA.has(k)) return false;
+      seenA.add(k);
+      return true;
+    });
+    if (cleanT.length !== tasks.length) await this._overwriteTab("Tasks", cleanT);
+    if (cleanA.length !== accs.length) await this._overwriteTab("Accounts", cleanA);
+    return (tasks.length - cleanT.length) + (accs.length - cleanA.length);
+  }
 }

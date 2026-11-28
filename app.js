@@ -647,6 +647,7 @@ function openSettingsDrawer() {
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-outline btn-sm" id="stImportBtn">Import File</button>
       <button class="btn btn-outline btn-sm" id="stExportBtn">Export All JSON</button>
+      <button class="btn btn-outline btn-sm" id="stDedupBtn">Remove Duplicates</button>
     </div>
   `);
   $("stQuickGoogle").onclick = async () => {
@@ -682,33 +683,59 @@ function openSettingsDrawer() {
     a.click();
   };
   $("stImportBtn").onclick = async () => {
+    const btn = $("stImportBtn");
     const file = $("stImportFile").files?.[0];
     if (!file) return toast("Select a JSON file first");
-    const data = JSON.parse(await file.text());
-    let added = 0;
-    const existingTasks = new Set(state.tasks.map((t) => t.title.toLowerCase()));
-    const existingAccs = new Set(state.accounts.map((a) => a.name.toLowerCase()));
-    for (const a of data.accounts || []) {
-      if (a.name && !existingAccs.has(a.name.toLowerCase())) {
-        await state.adapter.addAccount(a);
-        added++;
+    btn.disabled = true;
+    btn.textContent = "Importing...";
+    try {
+      const data = JSON.parse(await file.text());
+      let added = 0;
+      const existingTasks = new Set(state.tasks.map((t) => t.title.trim().toLowerCase()));
+      const existingAccs = new Set(state.accounts.map((a) => a.name.trim().toLowerCase()));
+      for (const a of data.accounts || []) {
+        const k = (a.name || "").trim().toLowerCase();
+        if (k && !existingAccs.has(k)) {
+          await state.adapter.addAccount(a);
+          existingAccs.add(k);
+          added++;
+        }
       }
-    }
-    for (const t of data.tasks || []) {
-      if (t.title && !existingTasks.has(t.title.toLowerCase())) {
-        await state.adapter.addTask(t);
-        added++;
+      for (const t of data.tasks || []) {
+        const k = (t.title || "").trim().toLowerCase();
+        if (k && !existingTasks.has(k)) {
+          await state.adapter.addTask(t);
+          existingTasks.add(k);
+          added++;
+        }
       }
-    }
-    for (const i of data.inbox || []) {
-      if (i.raw_text) {
-        await state.adapter.addInbox(i.raw_text, i.source || "import");
-        added++;
+      for (const i of data.inbox || []) {
+        if (i.raw_text) {
+          await state.adapter.addInbox(i.raw_text, i.source || "import");
+          added++;
+        }
       }
+      closeDrawer();
+      toast(`Imported ${added} items`);
+      await loadAll();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Import File";
     }
-    closeDrawer();
-    toast(`Imported ${added} items`);
-    await loadAll();
+  };
+  $("stDedupBtn").onclick = async () => {
+    const btn = $("stDedupBtn");
+    btn.disabled = true;
+    btn.textContent = "Cleaning...";
+    try {
+      const removed = await state.adapter.deduplicate();
+      closeDrawer();
+      toast(`Removed ${removed} duplicate(s)`);
+      await loadAll();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Remove Duplicates";
+    }
   };
 }
 
