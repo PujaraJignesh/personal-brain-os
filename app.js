@@ -2,6 +2,8 @@ import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, SPLIT_OWNERS, todayISO } from 
 import { LocalDemoAdapter } from "./adapters/local_demo.js";
 import { GoogleSheetsAdapter } from "./adapters/google_sheets.js";
 
+const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
+
 const state = {
   adapter: null,
   route: "focus",
@@ -37,13 +39,14 @@ function toast(msg) {
 
 async function initAdapter() {
   const mode = localStorage.getItem("pbos_mode") || "demo";
-  const clientId = localStorage.getItem("pbos_google_client_id") || "";
+  const clientId = localStorage.getItem("pbos_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID;
   if (mode === "google" && clientId) {
     try {
       const g = new GoogleSheetsAdapter(clientId);
       const info = await g.init();
       state.adapter = g;
       $("storageBadge").textContent = info.label;
+      $("btnSettingsOpen").textContent = "Sheet Settings";
       return;
     } catch (err) {
       toast("Google auth needed — falling back to Demo Mode");
@@ -54,6 +57,7 @@ async function initAdapter() {
   const info = await demo.init();
   state.adapter = demo;
   $("storageBadge").textContent = info.label;
+  $("btnSettingsOpen").textContent = "Sign in with Google";
 }
 
 async function loadAll() {
@@ -610,20 +614,23 @@ function openNewAccountDrawer() {
 
 function openSettingsDrawer() {
   const mode = localStorage.getItem("pbos_mode") || "demo";
-  const cid = localStorage.getItem("pbos_google_client_id") || "";
+  const cid = localStorage.getItem("pbos_google_client_id") || DEFAULT_GOOGLE_CLIENT_ID;
   openDrawer("Storage & Google Sheet Setup", `
-    <p class="muted">Zero-cost BYO storage: use Demo Mode locally or connect your own private Google Sheet via Google OAuth.</p>
+    <p class="muted">Zero-cost BYO storage: use Demo Mode locally or sign in with Google to sync with your own private Google Sheet.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="btn btn-primary" id="stQuickGoogle">Sign in with Google</button>
+    </div>
     <div class="form-row"><label>Storage Mode</label>
       <select id="stMode">
         <option value="demo" ${mode === "demo" ? "selected" : ""}>Local Demo (Browser)</option>
         <option value="google" ${mode === "google" ? "selected" : ""}>Google Sheets (Private OAuth)</option>
       </select>
     </div>
-    <div class="form-row"><label>Google OAuth Client ID</label>
+    <div class="form-row"><label>Google OAuth Client ID (pre-configured)</label>
       <input type="text" id="stCid" value="${esc(cid)}" placeholder="12345-xxxx.apps.googleusercontent.com" />
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button class="btn btn-primary" id="stSave">Save &amp; Connect</button>
+      <button class="btn btn-outline" id="stSave">Save &amp; Connect</button>
       <button class="btn btn-outline" id="stResetDemo">Reset Demo Data</button>
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);margin:8px 0;" />
@@ -635,6 +642,14 @@ function openSettingsDrawer() {
       <button class="btn btn-outline btn-sm" id="stExportBtn">Export All JSON</button>
     </div>
   `);
+  $("stQuickGoogle").onclick = async () => {
+    localStorage.setItem("pbos_mode", "google");
+    localStorage.setItem("pbos_google_client_id", $("stCid").value.trim() || DEFAULT_GOOGLE_CLIENT_ID);
+    closeDrawer();
+    await initAdapter();
+    await loadAll();
+    toast("Connected to Google Sheet");
+  };
   $("stSave").onclick = async () => {
     localStorage.setItem("pbos_mode", $("stMode").value);
     localStorage.setItem("pbos_google_client_id", $("stCid").value.trim());
