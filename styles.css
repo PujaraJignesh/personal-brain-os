@@ -154,10 +154,13 @@ kbd {
   font-family: "IBM Plex Mono", monospace; font-size: 11px; font-weight: 600;
   padding: 2px 8px; border-radius: 5px; text-transform: uppercase; display: inline-block;
 }
-.tag-Urgent, .tag-unsplit { background: var(--over-bg); color: var(--over); }
+.tag-Urgent, .tag-unsplit, .tag-payable { background: var(--over-bg); color: var(--over); }
 .tag-High, .tag-partial { background: var(--soon-bg); color: var(--soon); }
 .tag-Medium, .tag-split, .tag-self { background: var(--ok-bg); color: var(--ok); }
 .tag-Low, .tag-shared, .tag-receivable { background: var(--surface-2); color: var(--ink-2); }
+.pill-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.pill { font: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink-2); cursor: pointer; }
+.pill.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th { text-align: left; font-family: "IBM Plex Mono", monospace; font-size: 11px; text-transform: uppercase; color: var(--ink-3); padding: 10px 12px; border-bottom: 1px solid var(--rule); }

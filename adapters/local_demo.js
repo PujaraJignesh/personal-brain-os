@@ -1,4 +1,4 @@
-import { HEADERS, uid, todayISO, nowISO } from "./storage.js";
+import { HEADERS, DEFAULT_TAG_GROUPS, uid, todayISO, nowISO } from "./storage.js";
 
 const PREFIX = "pbos_v1_";
 
@@ -16,47 +16,56 @@ function writeTab(name, rows) {
 }
 
 function seedIfEmpty() {
+  if (!localStorage.getItem(PREFIX + "TagGroups")) {
+    writeTab("TagGroups", DEFAULT_TAG_GROUPS);
+  }
   if (localStorage.getItem(PREFIX + "seeded")) return;
 
   const today = todayISO();
   const now = nowISO();
 
   writeTab("Accounts", [
-    { account_id: "acc_icici", name: "ICICI Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active" },
-    { account_id: "acc_axis", name: "Axis Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active" },
-    { account_id: "acc_yes", name: "Yes Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active" },
-    { account_id: "acc_sbi", name: "SBI (Emergency)", type: "bank", opening_balance: 0, currency: "INR", status: "active" },
-    { account_id: "acc_cash", name: "Cash", type: "cash", opening_balance: 0, currency: "INR", status: "active" },
+    { account_id: "acc_icici", name: "ICICI Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
+    { account_id: "acc_axis", name: "Axis Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
+    { account_id: "acc_yes", name: "Yes Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
+    { account_id: "acc_sbi", name: "SBI (Emergency)", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
+    { account_id: "acc_cash", name: "Cash", type: "cash", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
   ]);
+
+  writeTab("People", [
+    { person_id: "per_rahul", name: "Rahul", note: "", status: "active" },
+  ]);
+
+  writeTab("Groups", [
+    { group_id: "grp_home", name: "Household", type: "household", status: "active" },
+  ]);
+
+  writeTab("TagGroups", DEFAULT_TAG_GROUPS);
+  writeTab("BalanceCheckpoints", []);
+  writeTab("Attachments", []);
 
   writeTab("Inbox", [
     { id: "inb_1", created_at: now, raw_text: "5-min review of v4 meal plan rota with wife this weekend", source: "quick", status: "unprocessed", converted_ref: "" },
-    { id: "inb_2", created_at: now, raw_text: "Paid 1850 at D-Mart — 1200 groceries + 650 household items", source: "quick", status: "unprocessed", converted_ref: "" },
-    { id: "inb_3", created_at: now, raw_text: "List books borrowed by friends before forgetting", source: "quick", status: "unprocessed", converted_ref: "" },
+    { id: "inb_2", created_at: now, raw_text: "Paid 1850 at Blinkit — 1200 groceries + 650 snacks", source: "quick", status: "unprocessed", converted_ref: "" },
   ]);
 
   writeTab("Tasks", [
     { id: "tsk_1", title: "Review v4 household meal plan rota with wife", next_action: "5-min check: strike dishes we don't make and pick Day 1", priority: "High", domain: "Health", project: "Personal", status: "open", due_date: today, created_at: now, updated_at: now },
     { id: "tsk_2", title: "Close Yes Bank account", next_action: "Transfer remaining balance, unlink UPI/autopay, submit closure", priority: "Medium", domain: "Finance", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
-    { id: "tsk_3", title: "Passport reissue (lost-passport track)", next_action: "File lost-passport FIR → notarise Annexure F → book POPSK", priority: "High", domain: "Admin", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
-    { id: "tsk_4", title: "List of books borrowed by friends", next_action: "Record book name, borrower, and date lent", priority: "Low", domain: "Learning", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
-    { id: "tsk_5", title: "Local-language Daily Dose + Positive News ideas", next_action: "Pick language & test 3 sample scripts", priority: "Low", domain: "Ideas", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
-    { id: "tsk_6", title: "Order washing machine tub cleaner & laundry basket", next_action: "Order online together", priority: "Medium", domain: "Home", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
+    { id: "tsk_3", title: "Passport reissue (lost-passport track)", next_action: "File lost-passport FIR -> notarise Annexure F -> book POPSK", priority: "High", domain: "Admin", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
   ]);
 
   writeTab("BankTransactions", [
-    { txn_id: "txn_demo1", date: today, account_id: "acc_icici", amount: 2400, direction: "debit", raw_description: "UPI/Swiggy Dinner + Friend Share", source: "manual", reconcile_status: "unsplit" },
-    { txn_id: "txn_demo2", date: today, account_id: "acc_axis", amount: 1450, direction: "debit", raw_description: "UPI/Reliance Fresh Groceries", source: "manual", reconcile_status: "split" },
+    { txn_id: "txn_demo1", date: today, account_id: "acc_icici", amount: 2400, direction: "debit", raw_description: "UPI/Swiggy Dinner + Rahul Share", source: "manual", reconcile_status: "unsplit", type: "expense", merchant: "Swiggy", group_id: "" },
+    { txn_id: "txn_demo2", date: today, account_id: "acc_axis", amount: 1450, direction: "debit", raw_description: "UPI/Blinkit Order", source: "manual", reconcile_status: "split", type: "expense", merchant: "Blinkit", group_id: "grp_home" },
   ]);
 
   writeTab("ExpenseSplits", [
-    { split_id: "spl_demo1", txn_id: "txn_demo2", date: today, category: "Groceries", subcategory: "Vegetables & Dairy", title: "Weekly groceries", amount: 1450, owner: "self", person: "", note: "" },
+    { split_id: "spl_demo1", txn_id: "txn_demo2", date: today, category: "Groceries", subcategory: "", title: "Vegetables & Milk", amount: 1000, owner: "self", person: "", note: "", need_tier: "Essential", tags: "Channel:quick-commerce", group_id: "grp_home", settled_status: "open" },
+    { split_id: "spl_demo2", txn_id: "txn_demo2", date: today, category: "Food", subcategory: "", title: "Evening Snacks", amount: 450, owner: "self", person: "", note: "", need_tier: "Lifestyle", tags: "Meal:snacks,Channel:quick-commerce", group_id: "grp_home", settled_status: "open" },
   ]);
 
-  writeTab("Meta", [
-    { key: "schema_version", value: "1", updated_at: now },
-  ]);
-
+  writeTab("Meta", [{ key: "schema_version", value: "2", updated_at: now }]);
   localStorage.setItem(PREFIX + "seeded", "1");
 }
 
@@ -113,12 +122,10 @@ export class LocalDemoAdapter {
   async updateInboxStatus(id, status, convertedRef = "") {
     const rows = readTab("Inbox");
     const idx = rows.findIndex((r) => r.id === id);
-    if (idx >= 0) {
-      rows[idx] = { ...rows[idx], status, converted_ref: convertedRef };
-      writeTab("Inbox", rows);
-      return rows[idx];
-    }
-    return null;
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], status, converted_ref: convertedRef };
+    writeTab("Inbox", rows);
+    return rows[idx];
   }
 
   async listTasks() {
@@ -129,16 +136,9 @@ export class LocalDemoAdapter {
     const rows = readTab("Tasks");
     const now = nowISO();
     const row = {
-      id: uid("tsk"),
-      title: task.title.trim(),
-      next_action: (task.next_action || "").trim(),
-      priority: task.priority || "Medium",
-      domain: task.domain || "Personal",
-      project: task.project || "Personal",
-      status: "open",
-      due_date: task.due_date || "",
-      created_at: now,
-      updated_at: now,
+      id: uid("tsk"), title: task.title.trim(), next_action: (task.next_action || "").trim(),
+      priority: task.priority || "Medium", domain: task.domain || "Personal", project: task.project || "Personal",
+      status: "open", due_date: task.due_date || "", created_at: now, updated_at: now,
     };
     rows.unshift(row);
     writeTab("Tasks", rows);
@@ -161,12 +161,9 @@ export class LocalDemoAdapter {
   async addAccount(acc) {
     const rows = readTab("Accounts");
     const row = {
-      account_id: uid("acc"),
-      name: acc.name.trim(),
-      type: acc.type || "bank",
-      opening_balance: Number(acc.opening_balance || 0),
-      currency: acc.currency || "INR",
-      status: "active",
+      account_id: uid("acc"), name: acc.name.trim(), type: acc.type || "bank",
+      opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
+      credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
     };
     rows.push(row);
     writeTab("Accounts", rows);
@@ -182,56 +179,16 @@ export class LocalDemoAdapter {
     return rows[idx];
   }
 
-  async addTransfer({ date, from_account_id, to_account_id, amount, note }) {
+  async addTransfer({ date, from_account_id, to_account_id, amount, note, type = "transfer" }) {
     const txns = readTab("BankTransactions");
     const d = date || todayISO();
     const amt = Number(amount);
-    const outTxn = { txn_id: uid("txn"), date: d, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `Transfer out${note ? ": " + note : ""}`, source: "transfer", reconcile_status: "ignored" };
-    const inTxn = { txn_id: uid("txn"), date: d, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `Transfer in${note ? ": " + note : ""}`, source: "transfer", reconcile_status: "ignored" };
+    const label = type === "cc_payment" ? "CC Bill Payment" : "Transfer";
+    const outTxn = { txn_id: uid("txn"), date: d, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "" };
+    const inTxn = { txn_id: uid("txn"), date: d, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "" };
     txns.unshift(inTxn, outTxn);
     writeTab("BankTransactions", txns);
     return [outTxn, inTxn];
-  }
-
-  async addBankTransactionsBatch(items) {
-    const rows = readTab("BankTransactions");
-    const created = items.map((t) => ({
-      txn_id: uid("txn"),
-      date: t.date || todayISO(),
-      account_id: t.account_id || "acc_icici",
-      amount: Number(t.amount),
-      direction: t.direction || "debit",
-      raw_description: (t.raw_description || "").trim(),
-      source: t.source || "csv",
-      reconcile_status: t.reconcile_status || "unsplit",
-    }));
-    writeTab("BankTransactions", [...created, ...rows]);
-    return created;
-  }
-
-  async settlePerson(personName, accountId) {
-    const splits = readTab("ExpenseSplits");
-    let settledAmt = 0;
-    const key = personName.trim().toLowerCase();
-    splits.forEach((s) => {
-      if (s.owner === "receivable" && (s.person || "").trim().toLowerCase() === key) {
-        settledAmt += Number(s.amount || 0);
-        s.owner = "settled";
-      }
-    });
-    writeTab("ExpenseSplits", splits);
-    if (settledAmt > 0 && accountId) {
-      await this.addBankTransaction({
-        date: todayISO(),
-        account_id: accountId,
-        amount: settledAmt,
-        direction: "credit",
-        raw_description: `Settlement from ${personName}`,
-        source: "settlement",
-        reconcile_status: "ignored",
-      });
-    }
-    return settledAmt;
   }
 
   async listBankTransactions() {
@@ -241,18 +198,27 @@ export class LocalDemoAdapter {
   async addBankTransaction(txn) {
     const rows = readTab("BankTransactions");
     const row = {
-      txn_id: uid("txn"),
-      date: txn.date || todayISO(),
-      account_id: txn.account_id || "acc_icici",
-      amount: Number(txn.amount),
-      direction: txn.direction || "debit",
-      raw_description: (txn.raw_description || "").trim(),
-      source: txn.source || "manual",
-      reconcile_status: txn.reconcile_status || "unsplit",
+      txn_id: uid("txn"), date: txn.date || todayISO(), account_id: txn.account_id || "",
+      amount: Number(txn.amount), direction: txn.direction || "debit",
+      raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
+      reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
+      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "",
     };
     rows.unshift(row);
     writeTab("BankTransactions", rows);
     return row;
+  }
+
+  async addBankTransactionsBatch(items) {
+    const rows = readTab("BankTransactions");
+    const created = items.map((t) => ({
+      txn_id: uid("txn"), date: t.date || todayISO(), account_id: t.account_id || "acc_icici",
+      amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
+      source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
+      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "",
+    }));
+    writeTab("BankTransactions", [...created, ...rows]);
+    return created;
   }
 
   async listExpenseSplits(txnId = null) {
@@ -267,27 +233,103 @@ export class LocalDemoAdapter {
 
     const allSplits = readTab("ExpenseSplits").filter((s) => s.txn_id !== txnId);
     const cleaned = newSplits.map((s) => ({
-      split_id: s.split_id || uid("spl"),
-      txn_id: txnId,
-      date: s.date || txn.date,
-      category: s.category || "Other",
-      subcategory: s.subcategory || "",
-      title: (s.title || txn.raw_description).trim(),
-      amount: Number(s.amount),
-      owner: s.owner || "self",
-      person: (s.person || "").trim(),
-      note: (s.note || "").trim(),
+      split_id: s.split_id || uid("spl"), txn_id: txnId, date: s.date || txn.date,
+      category: s.category || "Other", subcategory: s.subcategory || "",
+      title: (s.title || txn.raw_description).trim(), amount: Number(s.amount),
+      owner: s.owner || "self", person: (s.person || "").trim(), note: (s.note || "").trim(),
+      need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),
+      group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
     }));
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);
-    let status = "unsplit";
-    if (cleaned.length > 0) {
-      status = Math.abs(totalSplit - Number(txn.amount)) < 0.01 ? "split" : "partial";
-    }
-
-    txn.reconcile_status = status;
+    txn.reconcile_status = cleaned.length === 0 ? "unsplit" : (Math.abs(totalSplit - Number(txn.amount)) < 0.01 ? "split" : "partial");
     writeTab("BankTransactions", txns);
     writeTab("ExpenseSplits", [...cleaned, ...allSplits]);
     return { txn, splits: cleaned };
+  }
+
+  async listPeople() { return readTab("People"); }
+  async addPerson(name, note = "") {
+    const rows = readTab("People");
+    const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+    if (existing) return existing;
+    const row = { person_id: uid("per"), name: name.trim(), note, status: "active" };
+    rows.push(row);
+    writeTab("People", rows);
+    return row;
+  }
+
+  async listGroups() { return readTab("Groups"); }
+  async addGroup(name, type = "trip") {
+    const rows = readTab("Groups");
+    const row = { group_id: uid("grp"), name: name.trim(), type, status: "active" };
+    rows.push(row);
+    writeTab("Groups", rows);
+    return row;
+  }
+
+  async listTagGroups() { return readTab("TagGroups"); }
+  async addTagGroup({ name, values, suggested_categories = "" }) {
+    const rows = readTab("TagGroups");
+    const row = { tag_group_id: uid("tg"), name: name.trim(), values: values.trim(), suggested_categories: suggested_categories.trim() };
+    rows.push(row);
+    writeTab("TagGroups", rows);
+    return row;
+  }
+
+  async listCheckpoints() {
+    return readTab("BalanceCheckpoints").sort((a, b) => b.as_of_date.localeCompare(a.as_of_date));
+  }
+  async addCheckpoint({ account_id, as_of_date, recorded_balance, note = "" }) {
+    const rows = readTab("BalanceCheckpoints");
+    const row = { checkpoint_id: uid("chk"), account_id, as_of_date, recorded_balance: Number(recorded_balance), note: note.trim(), created_at: nowISO() };
+    rows.unshift(row);
+    writeTab("BalanceCheckpoints", rows);
+    return row;
+  }
+
+  async listAttachments(parentId = null) {
+    const rows = readTab("Attachments");
+    return parentId ? rows.filter((a) => a.parent_id === parentId) : rows;
+  }
+  async uploadAttachment(parentType, parentId, file) {
+    const rows = readTab("Attachments");
+    const dataUrl = await new Promise((res) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result);
+      r.readAsDataURL(file);
+    });
+    const row = {
+      attachment_id: uid("att"), parent_type: parentType, parent_id: parentId,
+      file_name: file.name, mime_type: file.type || "application/octet-stream",
+      drive_file_id: "demo_local", drive_url: String(dataUrl).slice(0, 60000), uploaded_at: nowISO(),
+    };
+    rows.unshift(row);
+    writeTab("Attachments", rows);
+    return row;
+  }
+
+  async settlePerson(personName, accountId, direction = "receive") {
+    const splits = readTab("ExpenseSplits");
+    let net = 0;
+    const key = personName.trim().toLowerCase();
+    splits.forEach((s) => {
+      const isOpen = (s.settled_status || "open") !== "settled";
+      if ((s.person || "").trim().toLowerCase() === key && isOpen && (s.owner === "receivable" || s.owner === "payable")) {
+        net += s.owner === "receivable" ? Number(s.amount || 0) : -Number(s.amount || 0);
+        s.settled_status = "settled";
+      }
+    });
+    writeTab("ExpenseSplits", splits);
+    const absAmt = Math.abs(net);
+    if (absAmt > 0 && accountId) {
+      await this.addBankTransaction({
+        date: todayISO(), account_id: accountId, amount: absAmt,
+        direction: net >= 0 ? "credit" : "debit",
+        raw_description: `Settlement ${net >= 0 ? "from" : "to"} ${personName}`,
+        source: "settlement", reconcile_status: "ignored", type: "settlement",
+      });
+    }
+    return net;
   }
 }

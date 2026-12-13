@@ -1,19 +1,19 @@
-import { HEADERS, uid, todayISO, nowISO } from "./storage.js";
+import { HEADERS, DEFAULT_TAG_GROUPS, uid, todayISO, nowISO } from "./storage.js";
 
 const SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE_BASE = "https://www.googleapis.com/drive/v3/files";
+const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const SPREADSHEET_NAME = "PersonalBrainOS";
+const ATTACH_FOLDER_NAME = "PersonalBrainOS_Attachments";
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+const NUM_COLS = new Set(["amount", "opening_balance", "credit_limit", "recorded_balance"]);
 
 function rowToObj(headers, row) {
   const obj = {};
   headers.forEach((h, i) => {
     const val = row[i] ?? "";
-    if (h === "amount" || h === "opening_balance") {
-      obj[h] = val === "" ? 0 : Number(val);
-    } else {
-      obj[h] = val;
-    }
+    obj[h] = NUM_COLS.has(h) ? (val === "" ? 0 : Number(val)) : val;
   });
   return obj;
 }
@@ -28,23 +28,19 @@ export class GoogleSheetsAdapter {
     this.clientId = clientId;
     this.token = null;
     this.spreadsheetId = localStorage.getItem("pbos_sheet_id") || null;
+    this.attachFolderId = localStorage.getItem("pbos_attach_folder_id") || null;
   }
 
   async _auth() {
     if (this.token) return this.token;
-    if (!window.google?.accounts?.oauth2) {
-      throw new Error("Google Identity Services script not loaded.");
-    }
+    if (!window.google?.accounts?.oauth2) throw new Error("Google Identity Services script not loaded.");
     return new Promise((resolve, reject) => {
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: this.clientId,
         scope: SCOPE,
         callback: (resp) => {
           if (resp.error) reject(new Error(resp.error));
-          else {
-            this.token = resp.access_token;
-            resolve(this.token);
-          }
+          else { this.token = resp.access_token; resolve(this.token); }
         },
       });
       client.requestAccessToken({ prompt: "" });
@@ -53,11 +49,12 @@ export class GoogleSheetsAdapter {
 
   async _fetch(url, options = {}) {
     const token = await this._auth();
+    const isForm = options.body instanceof FormData;
     const res = await fetch(url, {
       ...options,
       headers: {
         Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
+        ...(isForm ? {} : { "Content-Type": "application/json" }),
         ...(options.headers || {}),
       },
     });
@@ -75,7 +72,8 @@ export class GoogleSheetsAdapter {
   async _ensureSpreadsheet() {
     if (this.spreadsheetId) {
       try {
-        await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=spreadsheetId`);
+        const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=spreadsheetId,sheets.properties.title`);
+        await this._ensureMissingTabs(meta.sheets.map((s) => s.properties.title));
         return this.spreadsheetId;
       } catch {
         this.spreadsheetId = null;
@@ -88,10 +86,11 @@ export class GoogleSheetsAdapter {
     if (found.files && found.files.length > 0) {
       this.spreadsheetId = found.files[0].id;
       localStorage.setItem("pbos_sheet_id", this.spreadsheetId);
+      const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=sheets.properties.title`);
+      await this._ensureMissingTabs(meta.sheets.map((s) => s.properties.title));
       return this.spreadsheetId;
     }
 
-    // Create fresh PersonalBrainOS spreadsheet with all tabs
     const created = await this._fetch(SHEETS_BASE, {
       method: "POST",
       body: JSON.stringify({
@@ -102,28 +101,51 @@ export class GoogleSheetsAdapter {
     this.spreadsheetId = created.spreadsheetId;
     localStorage.setItem("pbos_sheet_id", this.spreadsheetId);
 
-    // Write headers + default Accounts
-    const data = Object.entries(HEADERS).map(([tab, cols]) => ({
-      range: `${tab}!A1`,
-      values: [cols],
-    }));
+    const data = Object.entries(HEADERS).map(([tab, cols]) => ({ range: `${tab}!A1`, values: [cols] }));
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values:batchUpdate`, {
       method: "POST",
       body: JSON.stringify({ valueInputOption: "RAW", data }),
     });
 
-    const defaultAccounts = [
-      ["acc_icici", "ICICI Bank", "bank", "0", "INR", "active"],
-      ["acc_axis", "Axis Bank", "bank", "0", "INR", "active"],
-      ["acc_yes", "Yes Bank", "bank", "0", "INR", "active"],
-      ["acc_cash", "Cash", "cash", "0", "INR", "active"],
-    ];
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/Accounts!A2:append?valueInputOption=RAW`, {
       method: "POST",
-      body: JSON.stringify({ values: defaultAccounts }),
+      body: JSON.stringify({
+        values: [
+          ["acc_icici", "ICICI Bank", "bank", "0", "INR", "active", "0", "", ""],
+          ["acc_axis", "Axis Bank", "bank", "0", "INR", "active", "0", "", ""],
+          ["acc_yes", "Yes Bank", "bank", "0", "INR", "active", "0", "", ""],
+          ["acc_cash", "Cash", "cash", "0", "INR", "active", "0", "", ""],
+        ],
+      }),
+    });
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/TagGroups!A2:append?valueInputOption=RAW`, {
+      method: "POST",
+      body: JSON.stringify({ values: DEFAULT_TAG_GROUPS.map((g) => objToRow(HEADERS.TagGroups, g)) }),
     });
 
     return this.spreadsheetId;
+  }
+
+  async _ensureMissingTabs(existingTitles) {
+    const existing = new Set(existingTitles);
+    const missing = Object.keys(HEADERS).filter((t) => !existing.has(t));
+    if (missing.length === 0) return;
+
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}:batchUpdate`, {
+      method: "POST",
+      body: JSON.stringify({ requests: missing.map((title) => ({ addSheet: { properties: { title } } })) }),
+    });
+    const data = missing.map((tab) => ({ range: `${tab}!A1`, values: [HEADERS[tab]] }));
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values:batchUpdate`, {
+      method: "POST",
+      body: JSON.stringify({ valueInputOption: "RAW", data }),
+    });
+    if (missing.includes("TagGroups")) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/TagGroups!A2:append?valueInputOption=RAW`, {
+        method: "POST",
+        body: JSON.stringify({ values: DEFAULT_TAG_GROUPS.map((g) => objToRow(HEADERS.TagGroups, g)) }),
+      });
+    }
   }
 
   async init() {
@@ -150,6 +172,10 @@ export class GoogleSheetsAdapter {
 
   async _overwriteTab(tab, objects) {
     const cols = HEADERS[tab];
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A1`, {
+      method: "PUT",
+      body: JSON.stringify({ values: [cols] }),
+    });
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:Z:clear`, { method: "POST", body: "{}" });
     if (objects.length > 0) {
       await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2?valueInputOption=RAW`, {
@@ -163,11 +189,9 @@ export class GoogleSheetsAdapter {
     const rows = await this._readTab("Inbox");
     return rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
-
   async addInbox(rawText, source = "manual") {
     return this._appendRow("Inbox", { id: uid("inb"), created_at: nowISO(), raw_text: rawText.trim(), source, status: "unprocessed", converted_ref: "" });
   }
-
   async updateInboxStatus(id, status, convertedRef = "") {
     const rows = await this._readTab("Inbox");
     const idx = rows.findIndex((r) => r.id === id);
@@ -177,26 +201,15 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
 
-  async listTasks() {
-    return this._readTab("Tasks");
-  }
-
+  async listTasks() { return this._readTab("Tasks"); }
   async addTask(task) {
     const now = nowISO();
     return this._appendRow("Tasks", {
-      id: uid("tsk"),
-      title: task.title.trim(),
-      next_action: (task.next_action || "").trim(),
-      priority: task.priority || "Medium",
-      domain: task.domain || "Personal",
-      project: task.project || "Personal",
-      status: "open",
-      due_date: task.due_date || "",
-      created_at: now,
-      updated_at: now,
+      id: uid("tsk"), title: task.title.trim(), next_action: (task.next_action || "").trim(),
+      priority: task.priority || "Medium", domain: task.domain || "Personal", project: task.project || "Personal",
+      status: "open", due_date: task.due_date || "", created_at: now, updated_at: now,
     });
   }
-
   async updateTask(id, patch) {
     const rows = await this._readTab("Tasks");
     const idx = rows.findIndex((r) => r.id === id);
@@ -206,21 +219,14 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
 
-  async listAccounts() {
-    return this._readTab("Accounts");
-  }
-
+  async listAccounts() { return this._readTab("Accounts"); }
   async addAccount(acc) {
     return this._appendRow("Accounts", {
-      account_id: uid("acc"),
-      name: acc.name.trim(),
-      type: acc.type || "bank",
-      opening_balance: Number(acc.opening_balance || 0),
-      currency: acc.currency || "INR",
-      status: "active",
+      account_id: uid("acc"), name: acc.name.trim(), type: acc.type || "bank",
+      opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
+      credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
     });
   }
-
   async updateAccount(accountId, patch) {
     const rows = await this._readTab("Accounts");
     const idx = rows.findIndex((a) => a.account_id === accountId);
@@ -230,27 +236,37 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
 
-  async addTransfer({ date, from_account_id, to_account_id, amount, note }) {
+  async addTransfer({ date, from_account_id, to_account_id, amount, note, type = "transfer" }) {
     const d = date || todayISO();
     const amt = Number(amount);
+    const label = type === "cc_payment" ? "CC Bill Payment" : "Transfer";
     return this.addBankTransactionsBatch([
-      { date: d, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `Transfer out${note ? ": " + note : ""}`, source: "transfer", reconcile_status: "ignored" },
-      { date: d, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `Transfer in${note ? ": " + note : ""}`, source: "transfer", reconcile_status: "ignored" },
+      { date: d, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
+      { date: d, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
     ]);
   }
 
+  async listBankTransactions() {
+    const rows = await this._readTab("BankTransactions");
+    return rows.sort((a, b) => b.date.localeCompare(a.date));
+  }
+  async addBankTransaction(txn) {
+    return this._appendRow("BankTransactions", {
+      txn_id: uid("txn"), date: txn.date || todayISO(), account_id: txn.account_id || "",
+      amount: Number(txn.amount), direction: txn.direction || "debit",
+      raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
+      reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
+      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "",
+    });
+  }
   async addBankTransactionsBatch(items) {
     if (!items.length) return [];
     const cols = HEADERS.BankTransactions;
     const created = items.map((t) => ({
-      txn_id: uid("txn"),
-      date: t.date || todayISO(),
-      account_id: t.account_id || "acc_icici",
-      amount: Number(t.amount),
-      direction: t.direction || "debit",
-      raw_description: (t.raw_description || "").trim(),
-      source: t.source || "csv",
-      reconcile_status: t.reconcile_status || "unsplit",
+      txn_id: uid("txn"), date: t.date || todayISO(), account_id: t.account_id || "acc_icici",
+      amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
+      source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
+      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "",
     }));
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:Z:append?valueInputOption=RAW`, {
       method: "POST",
@@ -259,54 +275,10 @@ export class GoogleSheetsAdapter {
     return created;
   }
 
-  async settlePerson(personName, accountId) {
-    const splits = await this._readTab("ExpenseSplits");
-    let settledAmt = 0;
-    const key = personName.trim().toLowerCase();
-    splits.forEach((s) => {
-      if (s.owner === "receivable" && (s.person || "").trim().toLowerCase() === key) {
-        settledAmt += Number(s.amount || 0);
-        s.owner = "settled";
-      }
-    });
-    await this._overwriteTab("ExpenseSplits", splits);
-    if (settledAmt > 0 && accountId) {
-      await this.addBankTransaction({
-        date: todayISO(),
-        account_id: accountId,
-        amount: settledAmt,
-        direction: "credit",
-        raw_description: `Settlement from ${personName}`,
-        source: "settlement",
-        reconcile_status: "ignored",
-      });
-    }
-    return settledAmt;
-  }
-
-  async listBankTransactions() {
-    const rows = await this._readTab("BankTransactions");
-    return rows.sort((a, b) => b.date.localeCompare(a.date));
-  }
-
-  async addBankTransaction(txn) {
-    return this._appendRow("BankTransactions", {
-      txn_id: uid("txn"),
-      date: txn.date || todayISO(),
-      account_id: txn.account_id || "acc_icici",
-      amount: Number(txn.amount),
-      direction: txn.direction || "debit",
-      raw_description: (txn.raw_description || "").trim(),
-      source: txn.source || "manual",
-      reconcile_status: txn.reconcile_status || "unsplit",
-    });
-  }
-
   async listExpenseSplits(txnId = null) {
     const rows = await this._readTab("ExpenseSplits");
     return txnId ? rows.filter((r) => r.txn_id === txnId) : rows;
   }
-
   async saveTransactionSplits(txnId, newSplits) {
     const txns = await this._readTab("BankTransactions");
     const txn = txns.find((t) => t.txn_id === txnId);
@@ -314,24 +286,106 @@ export class GoogleSheetsAdapter {
 
     const allSplits = (await this._readTab("ExpenseSplits")).filter((s) => s.txn_id !== txnId);
     const cleaned = newSplits.map((s) => ({
-      split_id: s.split_id || uid("spl"),
-      txn_id: txnId,
-      date: s.date || txn.date,
-      category: s.category || "Other",
-      subcategory: s.subcategory || "",
-      title: (s.title || txn.raw_description).trim(),
-      amount: Number(s.amount),
-      owner: s.owner || "self",
-      person: (s.person || "").trim(),
-      note: (s.note || "").trim(),
+      split_id: s.split_id || uid("spl"), txn_id: txnId, date: s.date || txn.date,
+      category: s.category || "Other", subcategory: s.subcategory || "",
+      title: (s.title || txn.raw_description).trim(), amount: Number(s.amount),
+      owner: s.owner || "self", person: (s.person || "").trim(), note: (s.note || "").trim(),
+      need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),
+      group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
     }));
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);
     txn.reconcile_status = cleaned.length === 0 ? "unsplit" : (Math.abs(totalSplit - Number(txn.amount)) < 0.01 ? "split" : "partial");
-
     await this._overwriteTab("BankTransactions", txns);
     await this._overwriteTab("ExpenseSplits", [...cleaned, ...allSplits]);
     return { txn, splits: cleaned };
+  }
+
+  async listPeople() { return this._readTab("People"); }
+  async addPerson(name, note = "") {
+    const rows = await this._readTab("People");
+    const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+    if (existing) return existing;
+    return this._appendRow("People", { person_id: uid("per"), name: name.trim(), note, status: "active" });
+  }
+
+  async listGroups() { return this._readTab("Groups"); }
+  async addGroup(name, type = "trip") {
+    return this._appendRow("Groups", { group_id: uid("grp"), name: name.trim(), type, status: "active" });
+  }
+
+  async listTagGroups() { return this._readTab("TagGroups"); }
+  async addTagGroup({ name, values, suggested_categories = "" }) {
+    return this._appendRow("TagGroups", { tag_group_id: uid("tg"), name: name.trim(), values: values.trim(), suggested_categories: suggested_categories.trim() });
+  }
+
+  async listCheckpoints() {
+    const rows = await this._readTab("BalanceCheckpoints");
+    return rows.sort((a, b) => b.as_of_date.localeCompare(a.as_of_date));
+  }
+  async addCheckpoint({ account_id, as_of_date, recorded_balance, note = "" }) {
+    return this._appendRow("BalanceCheckpoints", {
+      checkpoint_id: uid("chk"), account_id, as_of_date, recorded_balance: Number(recorded_balance),
+      note: note.trim(), created_at: nowISO(),
+    });
+  }
+
+  async listAttachments(parentId = null) {
+    const rows = await this._readTab("Attachments");
+    return parentId ? rows.filter((a) => a.parent_id === parentId) : rows;
+  }
+  async _ensureAttachFolder() {
+    if (this.attachFolderId) return this.attachFolderId;
+    const q = encodeURIComponent(`name='${ATTACH_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const found = await this._fetch(`${DRIVE_BASE}?q=${q}&fields=files(id)`);
+    if (found.files && found.files.length > 0) {
+      this.attachFolderId = found.files[0].id;
+    } else {
+      const created = await this._fetch(DRIVE_BASE, {
+        method: "POST",
+        body: JSON.stringify({ name: ATTACH_FOLDER_NAME, mimeType: "application/vnd.google-apps.folder" }),
+      });
+      this.attachFolderId = created.id;
+    }
+    localStorage.setItem("pbos_attach_folder_id", this.attachFolderId);
+    return this.attachFolderId;
+  }
+  async uploadAttachment(parentType, parentId, file) {
+    const folderId = await this._ensureAttachFolder();
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify({ name: file.name, parents: [folderId] })], { type: "application/json" }));
+    form.append("file", file);
+    const uploaded = await this._fetch(`${DRIVE_UPLOAD}?uploadType=multipart&fields=id,webViewLink`, { method: "POST", body: form });
+    return this._appendRow("Attachments", {
+      attachment_id: uid("att"), parent_type: parentType, parent_id: parentId,
+      file_name: file.name, mime_type: file.type || "application/octet-stream",
+      drive_file_id: uploaded.id, drive_url: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+      uploaded_at: nowISO(),
+    });
+  }
+
+  async settlePerson(personName, accountId) {
+    const splits = await this._readTab("ExpenseSplits");
+    let net = 0;
+    const key = personName.trim().toLowerCase();
+    splits.forEach((s) => {
+      const isOpen = (s.settled_status || "open") !== "settled";
+      if ((s.person || "").trim().toLowerCase() === key && isOpen && (s.owner === "receivable" || s.owner === "payable")) {
+        net += s.owner === "receivable" ? Number(s.amount || 0) : -Number(s.amount || 0);
+        s.settled_status = "settled";
+      }
+    });
+    await this._overwriteTab("ExpenseSplits", splits);
+    const absAmt = Math.abs(net);
+    if (absAmt > 0 && accountId) {
+      await this.addBankTransaction({
+        date: todayISO(), account_id: accountId, amount: absAmt,
+        direction: net >= 0 ? "credit" : "debit",
+        raw_description: `Settlement ${net >= 0 ? "from" : "to"} ${personName}`,
+        source: "settlement", reconcile_status: "ignored", type: "settlement",
+      });
+    }
+    return net;
   }
 
   async deduplicate() {
