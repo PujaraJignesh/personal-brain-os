@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=24";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=24";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=24";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=25";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=25";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=25";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1405,41 +1405,148 @@ function serializePersonLinks(arr) {
   }).map((l) => `${l.type}:${l.targetId}`).join(",");
 }
 
+function buildRelationshipGraph() {
+  const active = state.people.filter((p) => (p.status || "active") !== "archived");
+  const pMap = Object.fromEntries(active.map((p) => [p.person_id, p]));
+  const parents = Object.fromEntries(active.map((p) => [p.person_id, new Set()]));
+  const children = Object.fromEntries(active.map((p) => [p.person_id, new Set()]));
+  const spouses = Object.fromEntries(active.map((p) => [p.person_id, new Set()]));
+  const siblings = Object.fromEntries(active.map((p) => [p.person_id, new Set()]));
+  const other = Object.fromEntries(active.map((p) => [p.person_id, []]));
+
+  const addUndir = (map, a, b) => { if (pMap[a] && pMap[b] && a !== b) { map[a].add(b); map[b].add(a); } };
+  const addParent = (childId, parentId) => {
+    if (pMap[childId] && pMap[parentId] && childId !== parentId) {
+      parents[childId].add(parentId);
+      children[parentId].add(childId);
+    }
+  };
+
+  // 1. Explicit links from every person
+  active.forEach((p) => {
+    parsePersonLinks(p.links).forEach((l) => {
+      if (!pMap[l.targetId] || l.targetId === p.person_id) return;
+      if (l.type === "child_of") addParent(p.person_id, l.targetId);
+      else if (l.type === "parent_of") addParent(l.targetId, p.person_id);
+      else if (l.type === "spouse_of") addUndir(spouses, p.person_id, l.targetId);
+      else if (l.type === "sibling_of") addUndir(siblings, p.person_id, l.targetId);
+      else other[p.person_id].push({ type: l.type, targetId: l.targetId, direct: true });
+    });
+  });
+
+  // 2. Infer direct family edges from profile `relationship` relative to Self
+  const selfPerson = active.find((p) => (p.relationship || "").trim().toLowerCase() === "self");
+  if (selfPerson) {
+    active.forEach((p) => {
+      if (p.person_id === selfPerson.person_id) return;
+      const rel = (p.relationship || "").trim().toLowerCase();
+      if (rel === "spouse") addUndir(spouses, selfPerson.person_id, p.person_id);
+      else if (rel === "parent") addParent(selfPerson.person_id, p.person_id);
+      else if (rel === "child") addParent(p.person_id, selfPerson.person_id);
+      else if (rel === "sibling") addUndir(siblings, selfPerson.person_id, p.person_id);
+    });
+  }
+
+  // 3. Infer siblings from shared parents
+  active.forEach((a) => {
+    parents[a.person_id].forEach((parId) => {
+      children[parId].forEach((bId) => {
+        if (bId !== a.person_id) addUndir(siblings, a.person_id, bId);
+      });
+    });
+  });
+
+  return { pMap, parents, children, spouses, siblings, other };
+}
+
 function getAllLinksFor(personId) {
-  const pMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
-  const p = pMap[personId];
+  const g = buildRelationshipGraph();
+  const p = g.pMap[personId];
+  if (!p) return [];
+  const directSet = new Set(parsePersonLinks(p.links).map((l) => `${l.type}:${l.targetId}`));
   const out = [];
   const seen = new Set();
-  const push = (type, targetId, direct) => {
-    const t = pMap[targetId];
-    if (!t || (t.status || "active") === "archived") return;
+  const push = (type, targetId) => {
+    const t = g.pMap[targetId];
+    if (!t) return;
     const k = `${type}:${targetId}`;
     if (seen.has(k)) return;
     seen.add(k);
-    out.push({ type, targetId, target: t, direct });
+    out.push({ type, targetId, target: t, direct: directSet.has(k) });
   };
-  if (p) parsePersonLinks(p.links).forEach((l) => push(l.type, l.targetId, true));
-  const inv = { child_of: "parent_of", parent_of: "child_of", spouse_of: "spouse_of", sibling_of: "sibling_of" };
-  state.people.forEach((other) => {
-    if (other.person_id === personId || (other.status || "active") === "archived") return;
-    parsePersonLinks(other.links).forEach((l) => {
-      if (l.targetId === personId && inv[l.type]) push(inv[l.type], other.person_id, false);
-    });
-  });
-  // Infer direct family links from profile `relationship` relative to Self
-  const relMapToSelf = { spouse: "spouse_of", parent: "child_of", child: "parent_of", sibling: "sibling_of" };
-  const pRel = (p?.relationship || "").trim().toLowerCase();
-  if (pRel === "self") {
-    state.people.forEach((other) => {
-      if (other.person_id === personId || (other.status || "active") === "archived") return;
-      const oRel = (other.relationship || "").trim().toLowerCase();
-      if (relMapToSelf[oRel]) push(relMapToSelf[oRel], other.person_id, false);
-    });
-  } else if (relMapToSelf[pRel]) {
-    const selfPerson = state.people.find((x) => (x.status || "active") !== "archived" && (x.relationship || "").trim().toLowerCase() === "self");
-    if (selfPerson) push(inv[relMapToSelf[pRel]], selfPerson.person_id, false);
-  }
+  g.spouses[personId]?.forEach((id) => push("spouse_of", id));
+  g.parents[personId]?.forEach((id) => push("child_of", id));
+  g.children[personId]?.forEach((id) => push("parent_of", id));
+  g.siblings[personId]?.forEach((id) => push("sibling_of", id));
+  g.other[personId]?.forEach((l) => push(l.type, l.targetId));
   return out;
+}
+
+function computeFamilyTree(focusId) {
+  const g = buildRelationshipGraph();
+  const f = g.pMap[focusId];
+  if (!f) return null;
+  const toArr = (ids, exclude = new Set()) => [...ids].filter((id) => !exclude.has(id) && g.pMap[id]).map((id) => g.pMap[id]);
+  const unionSets = (ids, fn) => {
+    const res = new Set();
+    ids.forEach((id) => fn(id).forEach((x) => res.add(x)));
+    return res;
+  };
+
+  const fSpouses = g.spouses[focusId];
+  const fParents = g.parents[focusId];
+  const fInLawParents = unionSets(fSpouses, (id) => g.parents[id]);
+  const fSiblings = g.siblings[focusId];
+  const fSpouseSiblings = unionSets(fSpouses, (id) => g.siblings[id]);
+  const fChildrenIds = new Set([...g.children[focusId], ...unionSets(fSpouses, (id) => g.children[id])]);
+  const fGrandparents = unionSets(fParents, (id) => g.parents[id]);
+  const fSpouseGrandparents = unionSets(fInLawParents, (id) => g.parents[id]);
+  const fAuntsUncles = unionSets(fParents, (id) => g.siblings[id]);
+  const fNiecesNephews = unionSets(fSiblings, (id) => g.children[id]);
+  const fGrandchildrenIds = new Set([...unionSets(fChildrenIds, (id) => g.children[id]), ...unionSets(unionSets(fChildrenIds, (id) => g.spouses[id]), (id) => g.children[id])]);
+
+  const seenGen = new Set([focusId]);
+  const take = (ids, label) => {
+    const items = toArr(ids, seenGen);
+    items.forEach((p) => seenGen.add(p.person_id));
+    return items.map((p) => ({ person: p, label }));
+  };
+
+  const spItems = take(fSpouses, "Spouse");
+  const sibItems = take(fSiblings, "Sibling");
+  const spSibItems = take(fSpouseSiblings, "In-Law");
+  const parItems = take(fParents, "Parent");
+  const inLawParItems = take(fInLawParents, "Parent-in-Law");
+  const auntItems = take(fAuntsUncles, "Aunt / Uncle");
+  const gpItems = take(fGrandparents, "Grandparent");
+  const spGpItems = take(fSpouseGrandparents, "In-Law Grandparent");
+  const childPeople = toArr(fChildrenIds, seenGen);
+  childPeople.forEach((c) => seenGen.add(c.person_id));
+  const nieceItems = take(fNiecesNephews, "Niece / Nephew");
+  const gcItems = take(fGrandchildrenIds, "Grandchild");
+
+  const linkLabel = (t) => LINK_TYPES.find((x) => x.id === t)?.label || t;
+  const otherItems = g.other[focusId].map((l) => ({ person: g.pMap[l.targetId], label: linkLabel(l.type) })).filter((x) => x.person);
+
+  return {
+    g,
+    focus: f,
+    genM2: [...gpItems, ...spGpItems],
+    genM1: [...parItems, ...inLawParItems, ...auntItems],
+    spItems,
+    sibItems: sibItems.map((it) => ({
+      ...it,
+      spouses: toArr(g.spouses[it.person.person_id], seenGen).map((sp) => { seenGen.add(sp.person_id); return sp; }),
+    })),
+    spSibItems,
+    childGroups: childPeople.map((c) => ({
+      person: c,
+      spouses: toArr(g.spouses[c.person_id], seenGen).map((sp) => { seenGen.add(sp.person_id); return sp; }),
+    })),
+    nieceItems,
+    genP2: gcItems,
+    otherItems,
+  };
 }
 
 function renderTreeNodeCard(p, badge = "", highlight = false) {
@@ -1463,16 +1570,7 @@ function renderPeopleTree() {
     || active[0];
 
   if (!focus) return `<div class="card"><p class="muted">Add people or companies first to view your Relationship Tree.</p></div>`;
-
-  const links = getAllLinksFor(focus.person_id);
-  const spouses = links.filter((l) => l.type === "spouse_of").map((l) => l.target);
-  const parents = links.filter((l) => l.type === "child_of").map((l) => l.target);
-  const inLaws = spouses.flatMap((sp) => getAllLinksFor(sp.person_id).filter((l) => l.type === "child_of").map((l) => l.target))
-    .filter((x, i, a) => a.findIndex((y) => y.person_id === x.person_id) === i && !parents.some((p) => p.person_id === x.person_id));
-  const siblings = links.filter((l) => l.type === "sibling_of").map((l) => l.target);
-  const children = links.filter((l) => l.type === "parent_of").map((l) => l.target);
-  const otherLinks = links.filter((l) => !["spouse_of", "child_of", "sibling_of", "parent_of"].includes(l.type));
-  const linkLabel = (t) => LINK_TYPES.find((x) => x.id === t)?.label || t;
+  const tree = computeFamilyTree(focus.person_id);
 
   return `
     <div class="stack" style="gap:14px;">
@@ -1487,12 +1585,20 @@ function renderPeopleTree() {
       </div>
 
       <div class="card stack" style="gap:16px;align-items:center;padding:20px;">
-        ${(parents.length || inLaws.length) ? `
+        ${tree.genM2.length ? `
           <div class="stack" style="gap:6px;align-items:center;">
-            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Parents &amp; In-Laws</span>
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Grandparents</span>
             <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
-              ${parents.map((p) => renderTreeNodeCard(p, "Parent")).join("")}
-              ${inLaws.map((p) => renderTreeNodeCard(p, "In-Law")).join("")}
+              ${tree.genM2.map((x) => renderTreeNodeCard(x.person, x.label)).join("")}
+            </div>
+            <div class="muted">│</div>
+          </div>` : ""}
+
+        ${tree.genM1.length ? `
+          <div class="stack" style="gap:6px;align-items:center;">
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Parents · In-Laws · Aunts &amp; Uncles</span>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              ${tree.genM1.map((x) => renderTreeNodeCard(x.person, x.label)).join("")}
             </div>
             <div class="muted">│</div>
           </div>` : ""}
@@ -1501,28 +1607,36 @@ function renderPeopleTree() {
           <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Focus · Spouse · Siblings</span>
           <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center;">
             ${renderTreeNodeCard(focus, focus.relationship || "Focus", true)}
-            ${spouses.map((sp) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(sp, "Spouse")}`).join("")}
-            ${siblings.map((sb) => `<span class="muted">·</span>${renderTreeNodeCard(sb, "Sibling")}`).join("")}
+            ${tree.spItems.map((x) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(x.person, x.label)}`).join("")}
+            ${tree.sibItems.map((x) => `<span class="muted">·</span>${renderTreeNodeCard(x.person, x.label)}${x.spouses.map((sp) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(sp, "Sibling-in-Law")}`).join("")}`).join("")}
+            ${tree.spSibItems.map((x) => `<span class="muted">·</span>${renderTreeNodeCard(x.person, x.label)}`).join("")}
           </div>
         </div>
 
-        ${children.length ? `
+        ${(tree.childGroups.length || tree.nieceItems.length) ? `
           <div class="stack" style="gap:6px;align-items:center;">
             <div class="muted">│</div>
             <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Children &amp; Spouses (In-Laws)</span>
             <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center;">
-              ${children.map((c) => {
-                const cSpouses = getAllLinksFor(c.person_id).filter((l) => l.type === "spouse_of").map((l) => l.target);
-                return `${renderTreeNodeCard(c, "Child")}${cSpouses.map((cs) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(cs, "Child-in-Law")}`).join("")}`;
-              }).join(`<span class="muted">·</span>`)}
+              ${tree.childGroups.map((cg) => `${renderTreeNodeCard(cg.person, "Child")}${cg.spouses.map((cs) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(cs, "Child-in-Law")}`).join("")}`).join(`<span class="muted">·</span>`)}
+              ${tree.nieceItems.map((x) => `<span class="muted">·</span>${renderTreeNodeCard(x.person, x.label)}`).join("")}
             </div>
           </div>` : ""}
 
-        ${otherLinks.length ? `
+        ${tree.genP2.length ? `
+          <div class="stack" style="gap:6px;align-items:center;">
+            <div class="muted">│</div>
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Grandchildren</span>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              ${tree.genP2.map((x) => renderTreeNodeCard(x.person, x.label)).join("")}
+            </div>
+          </div>` : ""}
+
+        ${tree.otherItems.length ? `
           <div class="stack" style="gap:6px;align-items:center;width:100%;border-top:1px solid var(--rule);padding-top:12px;">
             <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Other Connections</span>
             <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
-              ${otherLinks.map((l) => renderTreeNodeCard(l.target, linkLabel(l.type))).join("")}
+              ${tree.otherItems.map((x) => renderTreeNodeCard(x.person, x.label)).join("")}
             </div>
           </div>` : ""}
       </div>
