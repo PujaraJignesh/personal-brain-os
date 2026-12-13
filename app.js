@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js?v=3";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=3";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=3";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js?v=4";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=4";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=4";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -407,13 +407,40 @@ function computeAccountBalances(asOfDate = null) {
   return Object.values(map);
 }
 
-function getCheckpointDrift(accountId) {
-  const cp = state.checkpoints.find((c) => c.account_id === accountId);
-  if (!cp) return null;
-  const atDate = computeAccountBalances(cp.as_of_date).find((a) => a.account_id === accountId);
-  if (!atDate) return null;
-  const delta = atDate.balance - Number(cp.recorded_balance);
-  return { ...cp, calculated: atDate.balance, delta, mismatch: Math.abs(delta) >= 0.01 };
+function getAccountCheckpointWindows(accountId) {
+  const acc = state.accounts.find((a) => a.account_id === accountId);
+  if (!acc) return [];
+  const cps = state.checkpoints
+    .filter((c) => c.account_id === accountId)
+    .slice()
+    .sort((a, b) => a.as_of_date.localeCompare(b.as_of_date));
+  let prevDate = null;
+  let prevBal = Number(acc.opening_balance || 0);
+  const windows = [];
+  for (const cp of cps) {
+    let loggedNet = 0;
+    for (const t of state.txns) {
+      if (t.account_id !== accountId || t.type === "iou_paid_by_other") continue;
+      if (t.date > cp.as_of_date) continue;
+      if (prevDate !== null && t.date <= prevDate) continue;
+      const amt = Number(t.amount || 0);
+      loggedNet += t.direction === "credit" ? amt : -amt;
+    }
+    const expectedNet = Number(cp.recorded_balance) - prevBal;
+    const missing = expectedNet - loggedNet;
+    windows.push({
+      ...cp,
+      prevDate,
+      prevBal,
+      expectedNet,
+      loggedNet,
+      missing,
+      mismatch: Math.abs(missing) >= 0.01,
+    });
+    prevDate = cp.as_of_date;
+    prevBal = Number(cp.recorded_balance);
+  }
+  return windows.reverse();
 }
 
 function renderFinance(root) {
@@ -424,7 +451,9 @@ function renderFinance(root) {
   const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"));
   const netIOU = openIOUs.reduce((s, x) => s + (x.owner === "receivable" ? x.amount : -x.amount), 0);
   const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;
-  const driftAlerts = state.accounts.map((a) => ({ acc: a, drift: getCheckpointDrift(a.account_id) })).filter((x) => x.drift?.mismatch);
+  const driftAlerts = state.accounts
+    .map((a) => ({ acc: a, bad: getAccountCheckpointWindows(a.account_id).filter((w) => w.mismatch) }))
+    .filter((x) => x.bad.length > 0);
 
   let bodyHtml = "";
   if (state.financeView === "ledger") {
@@ -456,7 +485,8 @@ function renderFinance(root) {
     bodyHtml = `
       <div class="grid-3">
         ${balances.map((a) => {
-          const drift = getCheckpointDrift(a.account_id);
+          const wins = getAccountCheckpointWindows(a.account_id);
+          const bad = wins.filter((w) => w.mismatch);
           return `
           <div class="card" style="display:flex;flex-direction:column;gap:8px;opacity:${a.status === "closed" ? "0.6" : "1"};">
             <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -466,7 +496,7 @@ function renderFinance(root) {
             <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
             <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
             ${a.type === "credit_card" && a.credit_limit ? `<div class="muted">Limit: ${fmtINR(a.credit_limit)} · Due day ${esc(a.due_day || "—")}</div>` : ""}
-            ${drift ? `<div class="muted" style="color:${drift.mismatch ? "var(--over)" : "var(--ok)"};">Checkpoint ${esc(drift.as_of_date)}: ${drift.mismatch ? `DRIFT ${fmtINR(drift.delta)}` : "OK"}</div>` : ""}
+            ${wins.length ? `<div class="muted" style="color:${bad.length ? "var(--over)" : "var(--ok)"};">${wins.length} checkpoint(s): ${bad.length ? `${bad.length} need entries` : "All OK"}</div>` : ""}
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               <button class="btn btn-outline btn-sm" data-edit-acc="${esc(a.account_id)}">Edit</button>
               <button class="btn btn-outline btn-sm" data-chk-acc="${esc(a.account_id)}">Check-in</button>
@@ -535,7 +565,7 @@ function renderFinance(root) {
     <div class="stack">
       ${driftAlerts.length ? `
         <div class="awareness-banner warn">
-          <strong>Checkpoint Drift Detected:</strong> ${driftAlerts.map((d) => `${esc(d.acc.name)} (${esc(d.drift.as_of_date)}) off by ${fmtINR(d.drift.delta)}`).join(" · ")}
+          <strong>Checkpoints Needing Entries / Review:</strong> ${driftAlerts.map((d) => `${esc(d.acc.name)} (${d.bad.length} window${d.bad.length > 1 ? "s" : ""})`).join(" · ")}
         </div>` : ""}
       <div class="strip">
         <div class="stat-card"><b>${fmtINR(netWorth)}</b><span>Total Across Accounts</span></div>
@@ -890,9 +920,9 @@ function openCheckpointDrawer(accountId) {
   const acc = state.accounts.find((a) => a.account_id === accountId);
   if (!acc) return;
   const calc = computeAccountBalances(todayISO()).find((a) => a.account_id === accountId)?.balance ?? 0;
-  const history = state.checkpoints.filter((c) => c.account_id === accountId);
+  const windows = getAccountCheckpointWindows(accountId);
   openDrawer(`Balance Check-in — ${acc.name}`, `
-    <p class="muted">Lock an EOD balance from your bank app. If past entries are edited later, Brain OS flags the exact drift.</p>
+    <p class="muted">Lock an EOD balance from your bank app. Each checkpoint validates its own window independently.</p>
     <div class="grid-2">
       <div class="form-row"><label>As of Date</label><input type="date" id="cpDate" value="${todayISO()}" /></div>
       <div class="form-row"><label>Actual Bank Balance (INR)</label><input type="number" step="0.01" id="cpBal" value="${calc}" /></div>
@@ -900,9 +930,17 @@ function openCheckpointDrawer(accountId) {
     <div class="form-row"><label>Note</label><input type="text" id="cpNote" placeholder="e.g., Dec EOD check" /></div>
     <button class="btn btn-primary" id="cpSave">Save Checkpoint</button>
     <hr style="border:0;border-top:1px solid var(--rule);" />
-    <strong style="font-size:13px;">Past Checkpoints</strong>
-    <div class="stack" style="gap:6px;">
-      ${history.length === 0 ? `<span class="muted">None yet.</span>` : history.map((h) => `<div style="display:flex;justify-content:space-between;font-size:13px;"><span>${esc(h.as_of_date)} ${esc(h.note)}</span><strong>${fmtINR(h.recorded_balance)}</strong></div>`).join("")}
+    <strong style="font-size:13px;">Checkpoint Windows</strong>
+    <div class="stack" style="gap:8px;">
+      ${windows.length === 0 ? `<span class="muted">None yet.</span>` : windows.map((w) => `
+        <div class="card" style="padding:10px;box-shadow:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${w.prevDate ? `${esc(w.prevDate)} → ${esc(w.as_of_date)}` : `Up to ${esc(w.as_of_date)}`}</strong>
+            <span class="tag ${w.mismatch ? "tag-Urgent" : "tag-Medium"}">${w.mismatch ? `Missing ${w.missing >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.missing))}` : "OK"}</span>
+          </div>
+          <div class="muted">Recorded: ${fmtINR(w.recorded_balance)} · Expected net: ${w.expectedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.expectedNet))} · Logged net: ${w.loggedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.loggedNet))}</div>
+          ${w.note ? `<div class="muted">${esc(w.note)}</div>` : ""}
+        </div>`).join("")}
     </div>
   `);
   $("cpSave").onclick = async () => {
