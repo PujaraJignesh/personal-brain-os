@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=12";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=12";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=12";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=13";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=13";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=13";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -700,6 +700,14 @@ function computeAnchoredNetWorth(asOfDate) {
   return total;
 }
 
+function fmtCompactINR(n) {
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 100000) return `${sign}₹${(abs / 100000).toFixed(2)}L`;
+  if (abs >= 1000) return `${sign}₹${(abs / 1000).toFixed(1)}k`;
+  return `${sign}₹${Math.round(abs)}`;
+}
+
 function renderNetWorthSvg(fromD, toD) {
   const pts = getSamplePoints(fromD, toD).map((p) => {
     const ledgerBals = computeAccountBalances(p.asOf).filter((a) => a.status !== "closed");
@@ -712,22 +720,36 @@ function renderNetWorthSvg(fromD, toD) {
   const vals = pts.flatMap((p) => [p.ledger, p.anchored]);
   const minV = Math.min(...vals, 0), maxV = Math.max(...vals, 1);
   const span = Math.max(1, maxV - minV);
-  const W = 540, H = 150, padX = 34, padY = 20;
-  const toY = (v) => H - padY - ((v - minV) / span) * (H - padY * 2);
-  const toX = (i) => padX + (i / Math.max(1, pts.length - 1)) * (W - padX * 2);
+  const W = 880, H = 190, padL = 56, padR = 26, padT = 26, padB = 30;
+  const toY = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
+  const toX = (i) => padL + (i / Math.max(1, pts.length - 1)) * (W - padL - padR);
 
   const anchPoly = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.anchored).toFixed(1)}`).join(" ");
   const ledgPoly = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.ledger).toFixed(1)}`).join(" ");
+  const labelStep = pts.length > 10 ? 2 : 1;
+  const gridVals = [minV, minV + span / 2, maxV];
+
   return `
-    <svg class="chart-svg" viewBox="0 0 ${W} ${H + 26}">
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+      ${gridVals.map((gv) => `
+        <line x1="${padL}" y1="${toY(gv).toFixed(1)}" x2="${W - padR}" y2="${toY(gv).toFixed(1)}" stroke="var(--rule)" stroke-width="1" />
+        <text x="${padL - 8}" y="${(toY(gv) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--ink-3)">${fmtCompactINR(gv)}</text>
+      `).join("")}
       <polyline fill="none" stroke="var(--soon)" stroke-width="2" stroke-dasharray="5,4" points="${ledgPoly}" />
       <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${anchPoly}" />
-      ${pts.map((p, i) => `
-        <circle cx="${toX(i).toFixed(1)}" cy="${toY(p.anchored).toFixed(1)}" r="3.8" fill="var(--accent)" />
-        <circle cx="${toX(i).toFixed(1)}" cy="${toY(p.ledger).toFixed(1)}" r="3" fill="var(--soon)" />
-        <text x="${toX(i).toFixed(1)}" y="${(toY(p.anchored) - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="var(--ink-2)">${fmtINR(Math.round(p.anchored))}</text>
-        <text x="${toX(i).toFixed(1)}" y="${H + 14}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${esc(p.label)}</text>
-      `).join("")}
+      ${pts.map((p, i) => {
+        const showX = i % labelStep === 0 || i === pts.length - 1;
+        const showVal = pts.length <= 10 || i === 0 || i === pts.length - 1 || i % 2 === 0;
+        const cx = toX(i).toFixed(1), cyA = toY(p.anchored).toFixed(1), cyL = toY(p.ledger).toFixed(1);
+        return `
+        <g>
+          <title>${esc(p.label)} (${esc(p.asOf)}): Anchored ${fmtINR(p.anchored)} | Ledger ${fmtINR(p.ledger)}</title>
+          <circle cx="${cx}" cy="${cyL}" r="3.2" fill="var(--soon)" />
+          <circle cx="${cx}" cy="${cyA}" r="4.2" fill="var(--accent)" />
+          ${showVal ? `<text x="${cx}" y="${(Number(cyA) - 9).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--ink-2)">${fmtCompactINR(p.anchored)}</text>` : ""}
+          ${showX ? `<text x="${cx}" y="${H - 6}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${esc(p.label)}</text>` : ""}
+        </g>`;
+      }).join("")}
     </svg>`;
 }
 
