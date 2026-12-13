@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=17";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=17";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=17";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=18";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=18";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=18";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1458,6 +1458,72 @@ function openNewTxnDrawer(prefillDesc = "", prefillAmt = "", inboxId = null) {
   };
 }
 
+function openEditTxnDrawer(txnId) {
+  const txn = state.txns.find((t) => t.txn_id === txnId);
+  if (!txn) return;
+  const activeAccs = state.accounts.filter((a) => a.status !== "closed" || a.account_id === txn.account_id);
+  openDrawer("Edit Transaction", `
+    <div class="grid-3">
+      <div class="form-row"><label>Date</label><input type="date" id="etxDate" value="${esc(txn.date)}" /></div>
+      <div class="form-row"><label>Time</label><input type="time" id="etxTime" value="${esc(txn.time || "")}" /></div>
+      <div class="form-row"><label>Direction</label>
+        <select id="etxType">
+          <option value="expense" ${txn.type === "expense" ? "selected" : ""}>Money Out (Debit)</option>
+          <option value="income" ${txn.type === "income" ? "selected" : ""}>Money In (Credit)</option>
+          <option value="iou_paid_by_other" ${txn.type === "iou_paid_by_other" ? "selected" : ""}>Paid by Someone Else (IOU)</option>
+          ${["transfer", "cc_payment", "settlement"].includes(txn.type) ? `<option value="${esc(txn.type)}" selected>${esc(txn.type)}</option>` : ""}
+        </select>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Account</label><select id="etxAcc" ${txn.type === "iou_paid_by_other" ? "disabled" : ""}>${activeAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === txn.account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div>
+      <div class="form-row"><label>Amount (INR)</label><input type="number" id="etxAmt" step="0.01" value="${esc(txn.amount)}" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Merchant (optional)</label><input type="text" id="etxMerch" value="${esc(txn.merchant || "")}" /></div>
+      <div class="form-row"><label>Group (optional)</label><select id="etxGrp"><option value="">None</option>${state.groups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === txn.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
+    </div>
+    <div class="form-row"><label>Raw Description</label><input type="text" id="etxDesc" value="${esc(txn.raw_description || "")}" /></div>
+    <div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;">
+      <button class="btn btn-ghost" id="etxDelete" style="color:var(--over);">Delete Transaction</button>
+      <div style="display:flex;gap:8px;">
+        <button class="btn btn-outline" id="etxBack">Back to Splits</button>
+        <button class="btn btn-primary" id="etxSave">Save Changes</button>
+      </div>
+    </div>
+  `);
+  $("etxType").onchange = () => {
+    $("etxAcc").disabled = $("etxType").value === "iou_paid_by_other";
+  };
+  $("etxBack").onclick = () => openSplitDrawer(txnId);
+  $("etxSave").onclick = async () => {
+    const amt = Number($("etxAmt").value);
+    const tType = $("etxType").value;
+    if (!amt || amt <= 0) return toast("Enter a valid amount");
+    await state.adapter.updateBankTransaction(txnId, {
+      date: $("etxDate").value,
+      time: $("etxTime").value,
+      type: tType,
+      direction: tType === "income" ? "credit" : (tType === "expense" || tType === "iou_paid_by_other" ? "debit" : txn.direction),
+      account_id: tType === "iou_paid_by_other" ? "" : $("etxAcc").value,
+      amount: amt,
+      merchant: $("etxMerch").value.trim(),
+      group_id: $("etxGrp").value,
+      raw_description: $("etxDesc").value.trim(),
+    });
+    toast("Transaction updated");
+    await loadAll();
+    openSplitDrawer(txnId);
+  };
+  $("etxDelete").onclick = async () => {
+    if (!confirm("Delete this transaction and all its splits?")) return;
+    await state.adapter.deleteBankTransaction(txnId);
+    closeDrawer();
+    toast("Transaction deleted");
+    await loadAll();
+  };
+}
+
 function openSplitDrawer(txnId) {
   const txn = state.txns.find((t) => t.txn_id === txnId);
   if (!txn) return;
@@ -1494,9 +1560,14 @@ function openSplitDrawer(txnId) {
     $("drawerBody").innerHTML = `
       <datalist id="peopleList">${peopleOpts}</datalist>
       <div class="card" style="background:var(--bg);box-shadow:none;">
-        <div class="muted">${esc(txn.date)}${txn.time ? ` · ${esc(txn.time)}` : ""} · ${isIncome ? "Income Entry" : isPaidByOther ? "Paid by Someone Else" : "Raw Statement Entry"}${txn.merchant ? ` · ${esc(txn.merchant)}` : ""}</div>
-        <strong>${esc(txn.raw_description)}</strong>
-        <div style="font-family:'IBM Plex Mono',monospace;font-size:18px;margin-top:4px;">${fmtINR(txn.amount)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <div class="muted">${esc(txn.date)}${txn.time ? ` · ${esc(txn.time)}` : ""} · ${isIncome ? "Income Entry" : isPaidByOther ? "Paid by Someone Else" : "Raw Statement Entry"}${txn.merchant ? ` · ${esc(txn.merchant)}` : ""}</div>
+            <strong>${esc(txn.raw_description)}</strong>
+            <div style="font-family:'IBM Plex Mono',monospace;font-size:18px;margin-top:4px;">${fmtINR(txn.amount)}</div>
+          </div>
+          <button class="btn btn-outline btn-sm" id="btnEditTxn">Edit Txn</button>
+        </div>
       </div>
 
       <div class="awareness-banner ${Math.abs(rem) < 0.01 ? "ok" : "warn"}">
@@ -1567,6 +1638,8 @@ function openSplitDrawer(txnId) {
         </div>
       </div>
     `;
+
+    $("btnEditTxn").onclick = () => openEditTxnDrawer(txnId);
 
     $("drawerBody").querySelectorAll(".split-row").forEach((el) => {
       const idx = Number(el.dataset.idx);

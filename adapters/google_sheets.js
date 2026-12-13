@@ -281,6 +281,31 @@ export class GoogleSheetsAdapter {
       merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(),
     });
   }
+  async updateBankTransaction(txnId, patch) {
+    const rows = await this._readTab("BankTransactions");
+    const t = rows.find((x) => x.txn_id === txnId);
+    if (!t) throw new Error("Transaction not found");
+    Object.assign(t, patch, { updated_at: nowISO() });
+    if (patch.amount !== undefined) t.amount = Number(patch.amount);
+    const splits = await this._readTab("ExpenseSplits");
+    const txnSplits = splits.filter((s) => s.txn_id === txnId);
+    if (txnSplits.length > 0 && t.reconcile_status !== "ignored") {
+      const totalSplit = txnSplits.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+      t.reconcile_status = Math.abs(totalSplit - Number(t.amount)) < 0.01 ? "split" : "partial";
+    }
+    await this._overwriteTab("BankTransactions", rows);
+    if (patch.date && txnSplits.length > 0) {
+      splits.forEach((s) => { if (s.txn_id === txnId) s.date = t.date; });
+      await this._overwriteTab("ExpenseSplits", splits);
+    }
+    return t;
+  }
+  async deleteBankTransaction(txnId) {
+    const rows = await this._readTab("BankTransactions");
+    await this._overwriteTab("BankTransactions", rows.filter((x) => x.txn_id !== txnId));
+    const splits = await this._readTab("ExpenseSplits");
+    await this._overwriteTab("ExpenseSplits", splits.filter((s) => s.txn_id !== txnId));
+  }
   async addBankTransactionsBatch(items) {
     if (!items.length) return [];
     const cols = HEADERS.BankTransactions;

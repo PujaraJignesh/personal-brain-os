@@ -214,6 +214,31 @@ export class LocalDemoAdapter {
     return row;
   }
 
+  async updateBankTransaction(txnId, patch) {
+    const rows = readTab("BankTransactions");
+    const t = rows.find((x) => x.txn_id === txnId);
+    if (!t) throw new Error("Transaction not found");
+    Object.assign(t, patch, { updated_at: nowISO() });
+    if (patch.amount !== undefined) t.amount = Number(patch.amount);
+    const splits = readTab("ExpenseSplits");
+    const txnSplits = splits.filter((s) => s.txn_id === txnId);
+    if (txnSplits.length > 0 && t.reconcile_status !== "ignored") {
+      const totalSplit = txnSplits.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+      t.reconcile_status = Math.abs(totalSplit - Number(t.amount)) < 0.01 ? "split" : "partial";
+    }
+    if (patch.date) {
+      splits.forEach((s) => { if (s.txn_id === txnId) s.date = t.date; });
+      writeTab("ExpenseSplits", splits);
+    }
+    writeTab("BankTransactions", rows);
+    return t;
+  }
+
+  async deleteBankTransaction(txnId) {
+    writeTab("BankTransactions", readTab("BankTransactions").filter((x) => x.txn_id !== txnId));
+    writeTab("ExpenseSplits", readTab("ExpenseSplits").filter((s) => s.txn_id !== txnId));
+  }
+
   async addBankTransactionsBatch(items) {
     const rows = readTab("BankTransactions");
     const created = items.map((t) => ({
