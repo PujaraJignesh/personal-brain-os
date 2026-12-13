@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=11";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=11";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=11";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=12";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=12";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=12";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -19,9 +19,9 @@ const state = {
   taskFilterPriority: "All",
   taskSearch: "",
   showSnoozed: false,
-  financeView: "ledger", // ledger | dashboard | reports | accounts | receivables
+  financeView: "dashboard", // dashboard | ledger | reports | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
-  dashPeriod: "month", // month | last_month | quarter | last_quarter | year | last_year | lifetime
+  dashPeriod: "lifetime", // lifetime | month | last_month | quarter | last_quarter | year | last_year
   dashPieMode: "category", // category | need_tier
   repPeriod: "month", // month | last_month | 3m | year | custom | all
   repFrom: "",
@@ -796,7 +796,7 @@ function renderFinanceDashboard(balances) {
   return `
     <div class="stack">
       <div class="toolbar" style="margin-bottom:0;">
-        ${[["month", "This Month"], ["last_month", "Last Month"], ["quarter", "This Quarter"], ["last_quarter", "Last Quarter"], ["year", "This Year"], ["last_year", "Last Year"], ["lifetime", "Lifetime"]].map(([v, l]) =>
+        ${[["lifetime", "Lifetime"], ["month", "This Month"], ["last_month", "Last Month"], ["quarter", "This Quarter"], ["last_quarter", "Last Quarter"], ["year", "This Year"], ["last_year", "Last Year"]].map(([v, l]) =>
           `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
         ).join("")}
       </div>
@@ -1118,8 +1118,8 @@ function renderFinance(root) {
       </div>
 
       <div class="toolbar">
-        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Ledger &amp; Splits</button>
         <button class="chip ${state.financeView === "dashboard" ? "active" : ""}" data-fview="dashboard">Dashboard</button>
+        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Ledger &amp; Splits</button>
         <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
         <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">People &amp; Groups</button>
