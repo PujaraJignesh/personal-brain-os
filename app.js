@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=27";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=27";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=27";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=28";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=28";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=28";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1948,10 +1948,11 @@ function openPersonDetailDrawer(personId) {
 }
 
 /* ---------------- DRAWERS ---------------- */
-function openDrawer(title, html) {
+function openDrawer(title, html, wide = false) {
   if (!history.state?.drawer) {
     history.pushState({ route: state.route, drawer: true }, "", `#${state.route}`);
   }
+  $("drawer").classList.toggle("wide", Boolean(wide));
   $("drawerTitle").textContent = title;
   $("drawerBody").innerHTML = html;
   $("drawerBackdrop").classList.remove("hidden");
@@ -1960,6 +1961,7 @@ function openDrawer(title, html) {
 
 function closeDrawer(fromPop = false) {
   if ($("drawer").classList.contains("hidden")) return;
+  $("drawer").classList.remove("wide");
   $("drawerBackdrop").classList.add("hidden");
   $("drawer").classList.add("hidden");
   if (!fromPop && history.state?.drawer) {
@@ -2959,7 +2961,7 @@ function parseBankPdfPages(pagesItems) {
           .replace(dateRe, "")
           .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
           .replace(/\s+/g, " ")
-          .trim() || "PDF Transaction";
+          .trim();
 
         txns.push({ date: dateVal, description: desc, amount, direction, include: amount > 0 });
       } else if (txns.length > 0 && fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
@@ -2969,7 +2971,7 @@ function parseBankPdfPages(pagesItems) {
       }
     }
   }
-  return txns.filter((t) => t.amount > 0);
+  return txns.filter((t) => t.amount > 0).map((t) => ({ ...t, description: t.description || "PDF Transaction" }));
 }
 
 function openCsvImportDrawer() {
@@ -2994,7 +2996,7 @@ function openCsvImportDrawer() {
       <div class="form-row"><label>CSV File</label><input type="file" id="csvFile" accept=".csv,text/csv" /></div>
       <div id="csvMapper" class="stack"></div>
     </div>
-  `);
+  `, true);
 
   const switchMode = (m) => {
     mode = m;
@@ -3044,34 +3046,53 @@ function openCsvImportDrawer() {
         r.include = !r.isDup;
       });
 
+      let hideDups = false;
       const renderPdfPreview = () => {
-        const selCount = rows.filter((r) => r.include).length;
+        const selected = rows.filter((r) => r.include);
         const dupCount = rows.filter((r) => r.isDup).length;
+        const totDeb = selected.filter((r) => r.direction === "debit").reduce((s, r) => s + Number(r.amount || 0), 0);
+        const totCred = selected.filter((r) => r.direction === "credit").reduce((s, r) => s + Number(r.amount || 0), 0);
+        const visible = hideDups ? rows.map((r, i) => ({ r, i })).filter(({ r }) => !r.isDup) : rows.map((r, i) => ({ r, i }));
         $("pdfPreview").innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <span class="muted" style="font-size:12px;">Parsed <strong>${rows.length}</strong> rows (${dupCount} duplicate${dupCount === 1 ? "" : "s"} unchecked)</span>
-            <button class="btn btn-primary btn-sm" id="pdfImportBtn">Import ${selCount} Selected</button>
+          <div class="card" style="background:var(--bg);box-shadow:none;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;">
+              <span>Selected: <strong>${selected.length} / ${rows.length}</strong>${dupCount ? ` (${dupCount} dup)` : ""}</span>
+              <span>Debits: <strong style="color:var(--over);">${fmtINR(totDeb)}</strong></span>
+              <span>Credits: <strong style="color:var(--ok);">${fmtINR(totCred)}</strong></span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button class="btn btn-ghost btn-sm" id="pdfSelAll">${selected.length === rows.length ? "Deselect All" : "Select All"}</button>
+              ${dupCount ? `<button class="btn btn-ghost btn-sm" id="pdfHideDup">${hideDups ? "Show Dups" : "Hide Dups"}</button>` : ""}
+              <button class="btn btn-primary btn-sm" id="pdfImportBtn">Import ${selected.length} Selected</button>
+            </div>
           </div>
-          <div style="max-height:320px;overflow:auto;border:1px solid var(--rule);border-radius:8px;">
-            <table style="font-size:12px;">
-              <thead><tr><th></th><th>Date</th><th>Description</th><th>Type</th><th class="num">Amount</th></tr></thead>
+          <div style="max-height:58vh;overflow-y:auto;border:1px solid var(--rule);border-radius:8px;">
+            <table style="font-size:12.5px;width:100%;">
+              <thead><tr><th style="width:32px;"></th><th style="width:130px;">Date</th><th>Description</th><th style="width:92px;">Type</th><th class="num" style="width:110px;">Amount</th></tr></thead>
               <tbody>
-                ${rows.map((r, i) => `
+                ${visible.map(({ r, i }) => `
                   <tr style="opacity:${r.include ? "1" : "0.5"};">
                     <td><input type="checkbox" data-pchk="${i}" ${r.include ? "checked" : ""} /></td>
-                    <td><input type="date" data-pdate="${i}" value="${esc(r.date)}" style="padding:3px 5px;font-size:11.5px;" /></td>
-                    <td><input type="text" data-pdesc="${i}" value="${esc(r.description)}" style="padding:3px 5px;font-size:11.5px;min-width:160px;" />${r.isDup ? `<span class="tag tag-partial">DUP</span>` : ""}</td>
-                    <td><select data-pdir="${i}" style="padding:3px 5px;font-size:11.5px;"><option value="debit" ${r.direction === "debit" ? "selected" : ""}>Debit</option><option value="credit" ${r.direction === "credit" ? "selected" : ""}>Credit</option></select></td>
-                    <td class="num"><input type="number" step="0.01" data-pamt="${i}" value="${esc(r.amount)}" style="padding:3px 5px;font-size:11.5px;width:86px;text-align:right;" /></td>
+                    <td><input type="date" data-pdate="${i}" value="${esc(r.date)}" style="padding:4px 6px;font-size:12px;width:124px;" /></td>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <input type="text" data-pdesc="${i}" value="${esc(r.description)}" style="padding:4px 6px;font-size:12px;width:100%;" />
+                        ${r.isDup ? `<span class="tag tag-partial" style="flex-shrink:0;">DUP</span>` : ""}
+                      </div>
+                    </td>
+                    <td><select data-pdir="${i}" style="padding:4px 6px;font-size:12px;"><option value="debit" ${r.direction === "debit" ? "selected" : ""}>Debit</option><option value="credit" ${r.direction === "credit" ? "selected" : ""}>Credit</option></select></td>
+                    <td class="num"><input type="number" step="0.01" data-pamt="${i}" value="${esc(r.amount)}" style="padding:4px 6px;font-size:12px;width:100px;text-align:right;" /></td>
                   </tr>`).join("")}
               </tbody>
             </table>
           </div>`;
 
+        $("pdfSelAll").onclick = () => { const next = selected.length !== rows.length; rows.forEach((r) => { r.include = next; }); renderPdfPreview(); };
+        if ($("pdfHideDup")) $("pdfHideDup").onclick = () => { hideDups = !hideDups; renderPdfPreview(); };
         $("pdfPreview").querySelectorAll("[data-pchk]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pchk)].include = el.checked; renderPdfPreview(); }; });
         $("pdfPreview").querySelectorAll("[data-pdate]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pdate)].date = el.value; }; });
         $("pdfPreview").querySelectorAll("[data-pdesc]").forEach((el) => { el.oninput = () => { rows[Number(el.dataset.pdesc)].description = el.value; }; });
-        $("pdfPreview").querySelectorAll("[data-pdir]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pdir)].direction = el.value; }; });
+        $("pdfPreview").querySelectorAll("[data-pdir]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pdir)].direction = el.value; renderPdfPreview(); }; });
         $("pdfPreview").querySelectorAll("[data-pamt]").forEach((el) => { el.oninput = () => { rows[Number(el.dataset.pamt)].amount = Number(el.value || 0); }; });
 
         $("pdfImportBtn").onclick = async () => {
