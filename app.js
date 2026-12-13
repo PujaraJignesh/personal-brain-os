@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=19";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=19";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=19";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=20";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=20";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=20";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1666,10 +1666,9 @@ function openSplitDrawer(txnId) {
     const totalSplit = rows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const rem = Number(txn.amount) - totalSplit;
     const atts = state.attachments.filter((a) => a.parent_id === txnId);
-    const peopleOpts = state.people.filter((p) => (p.status || "active") !== "archived").map((p) => `<option value="${esc(p.name)}">${esc(p.kind && p.kind !== "person" ? `(${p.kind})` : "")}</option>`).join("");
+    const activePeople = state.people.filter((p) => (p.status || "active") !== "archived").sort((a, b) => a.name.localeCompare(b.name));
 
     $("drawerBody").innerHTML = `
-      <datalist id="peopleList">${peopleOpts}</datalist>
       <div class="card" style="background:var(--bg);box-shadow:none;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
           <div>
@@ -1717,7 +1716,12 @@ function openSplitDrawer(txnId) {
               ${isSelf && !isIncome
                 ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
                 : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Owner</label><input type="text" value="${esc(r.owner)}" disabled /></div>`}
-              <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person || "")}" placeholder="${isIncome ? "e.g., Company Name" : isSelf ? "Optional (e.g., Landlord)" : "Who?"}" /></div>
+              <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><select data-f="person">
+                <option value="">None</option>
+                ${activePeople.map((p) => `<option value="${esc(p.name)}" ${p.name === r.person ? "selected" : ""}>${esc(p.name)}${p.kind && p.kind !== "person" ? ` (${esc(p.kind)})` : ""}</option>`).join("")}
+                ${r.person && !activePeople.some((p) => p.name === r.person) ? `<option value="${esc(r.person)}" selected>${esc(r.person)}</option>` : ""}
+                <option value="__new_person__">+ Add person / entity...</option>
+              </select></div>
               <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             </div>
             ${relevantGroups.map((g) => `
@@ -1756,6 +1760,15 @@ function openSplitDrawer(txnId) {
       const idx = Number(el.dataset.idx);
       el.querySelectorAll("[data-f]").forEach((inp) => {
         const handler = async () => {
+          if (inp.dataset.f === "person" && inp.value === "__new_person__") {
+            const name = prompt(`New ${isIncome ? "company / entity" : "person / entity"} name:`);
+            if (!name || !name.trim()) { rows[idx].person = ""; renderSplitBody(); return; }
+            await state.adapter.addPerson(name.trim(), "", isIncome ? "company" : "person");
+            state.people = await state.adapter.listPeople();
+            rows[idx].person = name.trim();
+            renderSplitBody();
+            return;
+          }
           if (inp.dataset.f === "subcategory" && inp.value === "__new__") {
             const name = prompt(`New subcategory under ${rows[idx].category}:`);
             if (!name || !name.trim()) { rows[idx].subcategory = ""; renderSplitBody(); return; }
