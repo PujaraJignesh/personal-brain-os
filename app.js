@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=26";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=26";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=26";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=27";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=27";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=27";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1317,7 +1317,7 @@ function renderFinance(root) {
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" id="btnCategories">Categories</button>
           <button class="btn btn-outline btn-sm" id="btnTagGroups">Tag Groups</button>
-          <button class="btn btn-outline btn-sm" id="btnImportCsv">Import CSV</button>
+          <button class="btn btn-outline btn-sm" id="btnImportCsv">Import CSV / PDF</button>
           <button class="btn btn-outline btn-sm" id="btnAddTransfer">+ Transfer</button>
           <button class="btn btn-outline btn-sm" id="btnAddAccount">+ Account</button>
         </div>
@@ -2852,14 +2852,263 @@ function parseCSVText(text) {
   return rows;
 }
 
+function normalizeStmtDate(raw) {
+  const s = String(raw || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m1 = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m1) {
+    const d = m1[1].padStart(2, "0"), mo = m1[2].padStart(2, "0");
+    const y = m1[3].length === 2 ? `20${m1[3]}` : m1[3];
+    return `${y}-${mo}-${d}`;
+  }
+  const months = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
+  const m2 = s.match(/^(\d{1,2})[\s\-\/]([A-Za-z]{3})[\s\-\/](\d{2,4})$/);
+  if (m2) {
+    const mo = months[m2[2].toLowerCase()];
+    if (mo) {
+      const y = m2[3].length === 2 ? `20${m2[3]}` : m2[3];
+      return `${y}-${mo}-${m2[1].padStart(2, "0")}`;
+    }
+  }
+  return "";
+}
+
+function parseBankPdfPages(pagesItems) {
+  const dateRe = /^(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
+  const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
+  const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|total\s+|brought\s+forward|carried\s+forward|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
+
+  let colX = { debit: null, credit: null, balance: null };
+  const txns = [];
+  let prevBal = null;
+
+  for (const items of pagesItems) {
+    const rowsMap = new Map();
+    for (const it of items) {
+      const str = (it.str || "").trim();
+      if (!str) continue;
+      const yKey = Math.round(it.y / 3) * 3;
+      if (!rowsMap.has(yKey)) rowsMap.set(yKey, []);
+      rowsMap.get(yKey).push({ x: it.x, str });
+    }
+    const lines = [...rowsMap.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .map(([, cells]) => cells.sort((a, b) => a.x - b.x));
+
+    for (const cells of lines) {
+      const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
+      if (!fullText) continue;
+
+      // Detect header column X-positions
+      const lower = fullText.toLowerCase();
+      if ((lower.includes("withdrawal") || lower.includes("debit")) && (lower.includes("deposit") || lower.includes("credit"))) {
+        cells.forEach((c) => {
+          const cl = c.str.toLowerCase();
+          if (cl.includes("withdrawal") || cl.includes("debit")) colX.debit = c.x;
+          if (cl.includes("deposit") || cl.includes("credit")) colX.credit = c.x;
+          if (cl.includes("balance")) colX.balance = c.x;
+        });
+        continue;
+      }
+      if (skipRe.test(fullText)) continue;
+
+      const dm = fullText.match(dateRe);
+      if (dm) {
+        const dateVal = normalizeStmtDate(dm[1]);
+        if (!dateVal) continue;
+        // Extract amount tokens with their cell X-positions
+        const numTokens = [];
+        cells.forEach((c) => {
+          let m;
+          const re = new RegExp(amtRe.source, "gi");
+          while ((m = re.exec(c.str)) !== null) {
+            const val = Number(m[1].replace(/,/g, ""));
+            if (!Number.isNaN(val)) numTokens.push({ x: c.x, val, tag: (m[2] || "").toLowerCase(), raw: m[0] });
+          }
+        });
+
+        let amount = 0, direction = "debit", curBal = null;
+        if (numTokens.length >= 1) {
+          if (colX.debit !== null && colX.credit !== null) {
+            const balTok = colX.balance !== null && numTokens.length >= 2
+              ? numTokens.reduce((best, t) => Math.abs(t.x - colX.balance) < Math.abs(best.x - colX.balance) ? t : best)
+              : null;
+            if (balTok) curBal = balTok.val;
+            const txnToks = numTokens.filter((t) => t !== balTok && t.val > 0);
+            if (txnToks.length) {
+              const pick = txnToks[0];
+              amount = pick.val;
+              if (pick.tag === "cr") direction = "credit";
+              else if (pick.tag === "dr") direction = "debit";
+              else direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
+            }
+          } else {
+            if (numTokens.length >= 2) curBal = numTokens[numTokens.length - 1].val;
+            const pick = numTokens.find((t) => t.val > 0 && t !== (numTokens.length >= 2 ? numTokens[numTokens.length - 1] : null)) || numTokens[0];
+            amount = pick.val;
+            if (pick.tag === "cr") direction = "credit";
+            else if (pick.tag === "dr") direction = "debit";
+            else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
+            else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
+            else if (/\b(cr|credit|salary|refund|interest|neft.*in|imps.*in)\b/i.test(fullText)) direction = "credit";
+          }
+          if (curBal !== null) prevBal = curBal;
+        }
+
+        const desc = fullText
+          .replace(dateRe, "")
+          .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
+          .replace(/\s+/g, " ")
+          .trim() || "PDF Transaction";
+
+        txns.push({ date: dateVal, description: desc, amount, direction, include: amount > 0 });
+      } else if (txns.length > 0 && fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
+        // Multi-line narration continuation
+        const prev = txns[txns.length - 1];
+        if (prev.description.length < 180) prev.description = `${prev.description} ${fullText}`.trim();
+      }
+    }
+  }
+  return txns.filter((t) => t.amount > 0);
+}
+
 function openCsvImportDrawer() {
   const active = state.accounts.filter((a) => a.status !== "closed");
-  openDrawer("Import Bank / Cashew CSV", `
-    <p class="muted">Upload a Bank Statement or Cashew CSV. Duplicates (same date + amount + description) are skipped.</p>
+  let mode = "pdf";
+  openDrawer("Import Statement (PDF / CSV)", `
+    <div class="toolbar" style="margin-bottom:4px;">
+      <button class="chip active" id="impTabPdf">PDF Statement</button>
+      <button class="chip" id="impTabCsv">CSV / Cashew</button>
+    </div>
     <div class="form-row"><label>Target Account</label><select id="csvAcc">${active.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}</select></div>
-    <div class="form-row"><label>CSV File</label><input type="file" id="csvFile" accept=".csv,text/csv" /></div>
-    <div id="csvMapper" class="stack"></div>
+    <div id="impPdfPane" class="stack">
+      <p class="muted">Runs 100% in your browser via <code>pdf.js</code>. Supports password-protected bank/CC PDFs and skips duplicates.</p>
+      <div class="grid-2">
+        <div class="form-row"><label>PDF Statement</label><input type="file" id="pdfFile" accept=".pdf,application/pdf" /></div>
+        <div class="form-row"><label>PDF Password (if locked)</label><input type="password" id="pdfPass" placeholder="Optional" /></div>
+      </div>
+      <div id="pdfPreview" class="stack"></div>
+    </div>
+    <div id="impCsvPane" class="stack hidden">
+      <p class="muted">Upload a Bank Statement or Cashew CSV. Duplicates (same date + amount + description) are skipped.</p>
+      <div class="form-row"><label>CSV File</label><input type="file" id="csvFile" accept=".csv,text/csv" /></div>
+      <div id="csvMapper" class="stack"></div>
+    </div>
   `);
+
+  const switchMode = (m) => {
+    mode = m;
+    $("impTabPdf").classList.toggle("active", m === "pdf");
+    $("impTabCsv").classList.toggle("active", m === "csv");
+    $("impPdfPane").classList.toggle("hidden", m !== "pdf");
+    $("impCsvPane").classList.toggle("hidden", m !== "csv");
+  };
+  $("impTabPdf").onclick = () => switchMode("pdf");
+  $("impTabCsv").onclick = () => switchMode("csv");
+
+  async function parseSelectedPdf() {
+    const f = $("pdfFile").files?.[0];
+    if (!f) return;
+    $("pdfPreview").innerHTML = `<p class="muted">Loading PDF parser...</p>`;
+    try {
+      const pdfjsLib = await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs");
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
+      const data = await f.arrayBuffer();
+      let password = $("pdfPass").value || undefined;
+      let doc;
+      try {
+        doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
+      } catch (err) {
+        if (err?.name === "PasswordException") {
+          password = prompt("This PDF is password-protected. Enter PDF password:");
+          if (!password) { $("pdfPreview").innerHTML = `<p class="muted">Cancelled (password required).</p>`; return; }
+          $("pdfPass").value = password;
+          doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
+        } else throw err;
+      }
+      const pagesItems = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        const content = await page.getTextContent();
+        pagesItems.push(content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })));
+      }
+      const rows = parseBankPdfPages(pagesItems);
+      if (!rows.length) {
+        $("pdfPreview").innerHTML = `<p class="muted">No transaction rows detected (this PDF may be scanned/image-only or use an unsupported layout).</p>`;
+        return;
+      }
+      const existing = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${t.raw_description.toLowerCase()}`));
+      rows.forEach((r) => {
+        const k = `${r.date}|${Number(r.amount)}|${r.description.toLowerCase()}`;
+        r.isDup = existing.has(k);
+        r.include = !r.isDup;
+      });
+
+      const renderPdfPreview = () => {
+        const selCount = rows.filter((r) => r.include).length;
+        const dupCount = rows.filter((r) => r.isDup).length;
+        $("pdfPreview").innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <span class="muted" style="font-size:12px;">Parsed <strong>${rows.length}</strong> rows (${dupCount} duplicate${dupCount === 1 ? "" : "s"} unchecked)</span>
+            <button class="btn btn-primary btn-sm" id="pdfImportBtn">Import ${selCount} Selected</button>
+          </div>
+          <div style="max-height:320px;overflow:auto;border:1px solid var(--rule);border-radius:8px;">
+            <table style="font-size:12px;">
+              <thead><tr><th></th><th>Date</th><th>Description</th><th>Type</th><th class="num">Amount</th></tr></thead>
+              <tbody>
+                ${rows.map((r, i) => `
+                  <tr style="opacity:${r.include ? "1" : "0.5"};">
+                    <td><input type="checkbox" data-pchk="${i}" ${r.include ? "checked" : ""} /></td>
+                    <td><input type="date" data-pdate="${i}" value="${esc(r.date)}" style="padding:3px 5px;font-size:11.5px;" /></td>
+                    <td><input type="text" data-pdesc="${i}" value="${esc(r.description)}" style="padding:3px 5px;font-size:11.5px;min-width:160px;" />${r.isDup ? `<span class="tag tag-partial">DUP</span>` : ""}</td>
+                    <td><select data-pdir="${i}" style="padding:3px 5px;font-size:11.5px;"><option value="debit" ${r.direction === "debit" ? "selected" : ""}>Debit</option><option value="credit" ${r.direction === "credit" ? "selected" : ""}>Credit</option></select></td>
+                    <td class="num"><input type="number" step="0.01" data-pamt="${i}" value="${esc(r.amount)}" style="padding:3px 5px;font-size:11.5px;width:86px;text-align:right;" /></td>
+                  </tr>`).join("")}
+              </tbody>
+            </table>
+          </div>`;
+
+        $("pdfPreview").querySelectorAll("[data-pchk]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pchk)].include = el.checked; renderPdfPreview(); }; });
+        $("pdfPreview").querySelectorAll("[data-pdate]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pdate)].date = el.value; }; });
+        $("pdfPreview").querySelectorAll("[data-pdesc]").forEach((el) => { el.oninput = () => { rows[Number(el.dataset.pdesc)].description = el.value; }; });
+        $("pdfPreview").querySelectorAll("[data-pdir]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pdir)].direction = el.value; }; });
+        $("pdfPreview").querySelectorAll("[data-pamt]").forEach((el) => { el.oninput = () => { rows[Number(el.dataset.pamt)].amount = Number(el.value || 0); }; });
+
+        $("pdfImportBtn").onclick = async () => {
+          const picked = rows.filter((r) => r.include && Number(r.amount) > 0);
+          if (!picked.length) return toast("Select at least one row");
+          const btn = $("pdfImportBtn");
+          btn.disabled = true;
+          btn.textContent = "Importing...";
+          try {
+            const accId = $("csvAcc").value;
+            const toAdd = picked.map((r) => ({
+              date: r.date || todayISO(),
+              account_id: accId,
+              amount: Math.abs(Number(r.amount)),
+              direction: r.direction,
+              raw_description: r.description.trim(),
+              source: "pdf",
+              reconcile_status: "unsplit",
+              type: r.direction === "credit" ? "income" : "expense",
+            }));
+            for (let k = 0; k < toAdd.length; k += 200) {
+              await state.adapter.addBankTransactionsBatch(toAdd.slice(k, k + 200));
+            }
+            closeDrawer();
+            toast(`Imported ${toAdd.length} PDF transactions`);
+            await loadAll();
+          } finally {
+            if ($("pdfImportBtn")) { $("pdfImportBtn").disabled = false; $("pdfImportBtn").textContent = `Import ${picked.length} Selected`; }
+          }
+        };
+      };
+      renderPdfPreview();
+    } catch (err) {
+      $("pdfPreview").innerHTML = `<p class="muted" style="color:var(--over);">PDF parse error: ${esc(err?.message || err)}</p>`;
+    }
+  }
+  $("pdfFile").onchange = parseSelectedPdf;
   $("csvFile").onchange = async () => {
     const f = $("csvFile").files?.[0];
     if (!f) return;
