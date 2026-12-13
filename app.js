@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=25";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=25";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=25";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=26";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=26";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=26";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1389,20 +1389,44 @@ function renderFinance(root) {
 
 /* ---------------- PEOPLE & ENTITIES OS ---------------- */
 function parsePersonLinks(str) {
-  return String(str || "").split(",").map((s) => s.trim()).filter(Boolean).map((tok) => {
+  const s = String(str || "").trim();
+  if (!s) return [];
+  if (s.startsWith("[")) {
+    try {
+      const arr = JSON.parse(s);
+      if (Array.isArray(arr)) return arr.filter((l) => l && l.type && l.targetId);
+    } catch {}
+  }
+  return s.split(",").map((x) => x.trim()).filter(Boolean).map((tok) => {
     const idx = tok.indexOf(":");
     return idx > 0 ? { type: tok.slice(0, idx).trim(), targetId: tok.slice(idx + 1).trim() } : null;
   }).filter(Boolean);
 }
 
 function serializePersonLinks(arr) {
-  const seen = new Set();
-  return arr.filter((l) => {
-    const k = `${l.type}:${l.targetId}`;
-    if (!l.type || !l.targetId || seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  }).map((l) => `${l.type}:${l.targetId}`).join(",");
+  const map = new Map();
+  arr.forEach((l) => {
+    if (!l || !l.type || !l.targetId) return;
+    const clean = { type: l.type, targetId: l.targetId };
+    if (l.start_date) clean.start_date = l.start_date;
+    if (l.end_date) clean.end_date = l.end_date;
+    if (l.is_current) clean.is_current = true;
+    if (l.role) clean.role = l.role;
+    map.set(`${l.type}:${l.targetId}`, clean);
+  });
+  return map.size ? JSON.stringify([...map.values()]) : "";
+}
+
+function formatLinkMeta(l) {
+  if (!l) return "";
+  const parts = [];
+  if (l.role) parts.push(l.role);
+  if (l.type === "spouse_of" && l.start_date) parts.push(`💍 ${l.start_date}`);
+  else if (l.start_date || l.end_date || l.is_current) {
+    const end = l.is_current ? "Current" : (l.end_date || "");
+    parts.push([l.start_date || "?", end].filter(Boolean).join(" → "));
+  }
+  return parts.join(" · ");
 }
 
 function buildRelationshipGraph() {
@@ -1463,7 +1487,18 @@ function getAllLinksFor(personId) {
   const g = buildRelationshipGraph();
   const p = g.pMap[personId];
   if (!p) return [];
-  const directSet = new Set(parsePersonLinks(p.links).map((l) => `${l.type}:${l.targetId}`));
+  const directLinks = parsePersonLinks(p.links);
+  const directMap = Object.fromEntries(directLinks.map((l) => [`${l.type}:${l.targetId}`, l]));
+  const invType = { child_of: "parent_of", parent_of: "child_of", spouse_of: "spouse_of", sibling_of: "sibling_of" };
+  const findMeta = (type, targetId) => {
+    const d = directMap[`${type}:${targetId}`];
+    if (d) return d;
+    const t = g.pMap[targetId];
+    if (t && invType[type]) {
+      return parsePersonLinks(t.links).find((l) => l.type === invType[type] && l.targetId === personId) || {};
+    }
+    return {};
+  };
   const out = [];
   const seen = new Set();
   const push = (type, targetId) => {
@@ -1472,7 +1507,8 @@ function getAllLinksFor(personId) {
     const k = `${type}:${targetId}`;
     if (seen.has(k)) return;
     seen.add(k);
-    out.push({ type, targetId, target: t, direct: directSet.has(k) });
+    const meta = findMeta(type, targetId);
+    out.push({ type, targetId, target: t, direct: Boolean(directMap[k]), start_date: meta.start_date || "", end_date: meta.end_date || "", is_current: Boolean(meta.is_current), role: meta.role || "" });
   };
   g.spouses[personId]?.forEach((id) => push("spouse_of", id));
   g.parents[personId]?.forEach((id) => push("child_of", id));
@@ -1646,7 +1682,10 @@ function renderPeopleTree() {
           <h3>Companies &amp; Entities Network</h3>
           <div class="grid-3">
             ${companies.map((c) => {
-              const members = active.filter((p) => parsePersonLinks(p.links).some((l) => l.targetId === c.person_id));
+              const members = active.map((p) => {
+                const match = parsePersonLinks(p.links).find((l) => l.targetId === c.person_id);
+                return match ? { p, meta: formatLinkMeta(match) } : null;
+              }).filter(Boolean);
               return `
               <div class="card stack clickable" data-node-per="${esc(c.person_id)}" style="gap:6px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -1654,7 +1693,7 @@ function renderPeopleTree() {
                   <span class="tag tag-Low">${esc(c.relationship || c.kind)}</span>
                 </div>
                 <div class="muted" style="font-size:12px;">
-                  ${members.length ? `Connected: ${members.map((m) => esc(m.name)).join(", ")}` : "No linked people yet"}
+                  ${members.length ? `Connected: ${members.map((m) => `${esc(m.p.name)}${m.meta ? ` (${esc(m.meta)})` : ""}`).join(", ")}` : "No linked people yet"}
                 </div>
               </div>`;
             }).join("")}
@@ -1795,16 +1834,25 @@ function openPersonDetailDrawer(personId) {
 
     <div class="stack" style="gap:6px;">
       <strong style="font-size:13px;">Relationships &amp; Links (${allLinks.length})</strong>
-      ${allLinks.length === 0 ? `<span class="muted" style="font-size:12px;">No relationships linked yet.</span>` : allLinks.map((l) => `
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;padding:6px 8px;border:1px solid var(--rule);border-radius:6px;">
-          <span class="clickable" data-jump-per="${esc(l.targetId)}">${esc(linkLabel(l.type))}: <strong>${esc(l.target.name)}</strong></span>
-          ${l.direct ? `<button class="btn btn-ghost btn-sm" data-del-link="${esc(l.type)}:${esc(l.targetId)}">Remove</button>` : `<span class="muted" style="font-size:11px;">(auto)</span>`}
-        </div>`).join("")}
+      ${allLinks.length === 0 ? `<span class="muted" style="font-size:12px;">No relationships linked yet.</span>` : allLinks.map((l) => {
+        const meta = formatLinkMeta(l);
+        return `
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;padding:6px 8px;border:1px solid var(--rule);border-radius:6px;gap:8px;">
+          <div class="clickable" data-jump-per="${esc(l.targetId)}">
+            ${esc(linkLabel(l.type))}: <strong>${esc(l.target.name)}</strong>
+            ${meta ? `<div class="muted" style="font-size:11px;">${esc(meta)}</div>` : ""}
+          </div>
+          ${l.direct ? `<div style="display:flex;gap:4px;"><button class="btn btn-ghost btn-sm" data-ed-link="${esc(l.type)}:${esc(l.targetId)}">Edit</button><button class="btn btn-ghost btn-sm" data-del-link="${esc(l.type)}:${esc(l.targetId)}">Remove</button></div>` : `<span class="muted" style="font-size:11px;">(auto)</span>`}
+        </div>`;
+      }).join("")}
       ${others.length ? `
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
-          <select id="pdLinkType" style="max-width:170px;">${LINK_TYPES.map((lt) => `<option value="${lt.id}">${esc(lt.label)}</option>`).join("")}</select>
-          <select id="pdLinkTarget" style="flex:1;min-width:140px;">${others.map((o) => `<option value="${esc(o.person_id)}">${esc(o.name)}</option>`).join("")}</select>
-          <button class="btn btn-outline btn-sm" id="pdAddLink">+ Link</button>
+        <div class="card stack" style="gap:8px;background:var(--bg);box-shadow:none;padding:10px;margin-top:4px;">
+          <div class="grid-2">
+            <div class="form-row"><label>Relationship</label><select id="pdLinkType">${LINK_TYPES.map((lt) => `<option value="${lt.id}">${esc(lt.label)}</option>`).join("")}</select></div>
+            <div class="form-row"><label>Person / Company</label><select id="pdLinkTarget">${others.map((o) => `<option value="${esc(o.person_id)}">${esc(o.name)}</option>`).join("")}</select></div>
+          </div>
+          <div id="pdLinkMetaFields"></div>
+          <button class="btn btn-outline btn-sm" id="pdAddLink" style="align-self:flex-start;">+ Save Link</button>
         </div>` : ""}
     </div>
 
@@ -1829,6 +1877,50 @@ function openPersonDetailDrawer(personId) {
   $("drawerBody").querySelectorAll("[data-jump-per]").forEach((el) => {
     el.onclick = () => openPersonDetailDrawer(el.dataset.jumpPer);
   });
+  function renderLinkMetaInputs(prefill = {}) {
+    const host = $("pdLinkMetaFields");
+    if (!host) return;
+    const t = $("pdLinkType").value;
+    if (t === "spouse_of") {
+      host.innerHTML = `
+        <div class="grid-2">
+          <div class="form-row"><label>Marriage Date</label><input type="date" id="pdStart" value="${esc(prefill.start_date || "")}" /></div>
+          <div class="form-row"><label>Note (optional)</label><input type="text" id="pdRole" value="${esc(prefill.role || "")}" placeholder="e.g., Anniversary note" /></div>
+        </div>`;
+    } else if (t === "works_at") {
+      const isCur = prefill.is_current !== undefined ? prefill.is_current : true;
+      host.innerHTML = `
+        <div class="grid-2">
+          <div class="form-row"><label>Role / Designation</label><input type="text" id="pdRole" value="${esc(prefill.role || "")}" placeholder="e.g., Software Engineer" /></div>
+          <div class="form-row"><label>Joining Date</label><input type="date" id="pdStart" value="${esc(prefill.start_date || "")}" /></div>
+        </div>
+        <div class="grid-2" style="align-items:center;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="pdCur" ${isCur ? "checked" : ""} /> Currently working here</label>
+          <div class="form-row"><label>Separation Date</label><input type="date" id="pdEnd" value="${esc(prefill.end_date || "")}" ${isCur ? "disabled" : ""} /></div>
+        </div>`;
+      $("pdCur").onchange = () => { $("pdEnd").disabled = $("pdCur").checked; if ($("pdCur").checked) $("pdEnd").value = ""; };
+    } else {
+      host.innerHTML = `
+        <div class="grid-2">
+          <div class="form-row"><label>Start Date (optional)</label><input type="date" id="pdStart" value="${esc(prefill.start_date || "")}" /></div>
+          <div class="form-row"><label>Note / Context (optional)</label><input type="text" id="pdRole" value="${esc(prefill.role || "")}" placeholder="e.g., College friend, Landlord" /></div>
+        </div>`;
+    }
+  }
+  if ($("pdLinkType")) {
+    renderLinkMetaInputs();
+    $("pdLinkType").onchange = () => renderLinkMetaInputs();
+  }
+  $("drawerBody").querySelectorAll("[data-ed-link]").forEach((b) => {
+    b.onclick = () => {
+      const [t, tid] = b.dataset.edLink.split(":");
+      const existing = parsePersonLinks(p.links).find((l) => l.type === t && l.targetId === tid);
+      if (!existing || !$("pdLinkType")) return;
+      $("pdLinkType").value = existing.type;
+      $("pdLinkTarget").value = existing.targetId;
+      renderLinkMetaInputs(existing);
+    };
+  });
   $("drawerBody").querySelectorAll("[data-del-link]").forEach((b) => {
     b.onclick = async () => {
       const [t, tid] = b.dataset.delLink.split(":");
@@ -1839,9 +1931,17 @@ function openPersonDetailDrawer(personId) {
     };
   });
   if ($("pdAddLink")) $("pdAddLink").onclick = async () => {
-    const next = [...parsePersonLinks(p.links), { type: $("pdLinkType").value, targetId: $("pdLinkTarget").value }];
+    const newLink = {
+      type: $("pdLinkType").value,
+      targetId: $("pdLinkTarget").value,
+      start_date: $("pdStart")?.value || "",
+      end_date: $("pdEnd")?.value || "",
+      is_current: Boolean($("pdCur")?.checked),
+      role: $("pdRole")?.value.trim() || "",
+    };
+    const next = [...parsePersonLinks(p.links), newLink];
     await state.adapter.updatePerson(personId, { links: serializePersonLinks(next) });
-    toast("Relationship linked");
+    toast("Relationship saved");
     await loadAll();
     openPersonDetailDrawer(personId);
   };
