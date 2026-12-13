@@ -359,7 +359,7 @@ export class GoogleSheetsAdapter {
       person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person",
       relationship: extra.relationship || "", phone: extra.phone || "", email: extra.email || "",
       upi_id: extra.upi_id || "", tax_id: extra.tax_id || "", important_date: extra.important_date || "",
-      address: extra.address || "", website: extra.website || "",
+      address: extra.address || "", website: extra.website || "", links: extra.links || "",
     });
   }
   async updatePerson(personId, patch) {

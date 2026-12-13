@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=21";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=21";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=21";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=22";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=22";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=22";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -50,8 +50,10 @@ const state = {
   checkpoints: [],
   attachments: [],
   meta: [],
+  peopleView: "cards", // cards | tree
   peopleFilter: "all",
   peopleSearch: "",
+  treeFocusId: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1386,6 +1388,151 @@ function renderFinance(root) {
 }
 
 /* ---------------- PEOPLE & ENTITIES OS ---------------- */
+function parsePersonLinks(str) {
+  return String(str || "").split(",").map((s) => s.trim()).filter(Boolean).map((tok) => {
+    const idx = tok.indexOf(":");
+    return idx > 0 ? { type: tok.slice(0, idx).trim(), targetId: tok.slice(idx + 1).trim() } : null;
+  }).filter(Boolean);
+}
+
+function serializePersonLinks(arr) {
+  const seen = new Set();
+  return arr.filter((l) => {
+    const k = `${l.type}:${l.targetId}`;
+    if (!l.type || !l.targetId || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).map((l) => `${l.type}:${l.targetId}`).join(",");
+}
+
+function getAllLinksFor(personId) {
+  const pMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
+  const p = pMap[personId];
+  const out = [];
+  const seen = new Set();
+  const push = (type, targetId, direct) => {
+    const t = pMap[targetId];
+    if (!t || (t.status || "active") === "archived") return;
+    const k = `${type}:${targetId}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ type, targetId, target: t, direct });
+  };
+  if (p) parsePersonLinks(p.links).forEach((l) => push(l.type, l.targetId, true));
+  const inv = { child_of: "parent_of", parent_of: "child_of", spouse_of: "spouse_of", sibling_of: "sibling_of" };
+  state.people.forEach((other) => {
+    if (other.person_id === personId || (other.status || "active") === "archived") return;
+    parsePersonLinks(other.links).forEach((l) => {
+      if (l.targetId === personId && inv[l.type]) push(inv[l.type], other.person_id, false);
+    });
+  });
+  return out;
+}
+
+function renderTreeNodeCard(p, badge = "", highlight = false) {
+  return `
+    <div class="card clickable" data-node-per="${esc(p.person_id)}" style="padding:10px 14px;min-width:160px;${highlight ? "border:2px solid var(--accent);background:var(--bg);" : ""}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+        <strong>${esc(p.name)}</strong>
+        <span class="tag tag-${highlight ? "self" : "Low"}">${esc(badge || p.relationship || p.kind || "person")}</span>
+      </div>
+      ${p.important_date || p.phone ? `<div class="muted" style="font-size:11px;margin-top:3px;">${[p.important_date && `📅 ${p.important_date}`, p.phone].filter(Boolean).map(esc).join(" · ")}</div>` : ""}
+    </div>`;
+}
+
+function renderPeopleTree() {
+  const active = state.people.filter((p) => (p.status || "active") !== "archived");
+  const persons = active.filter((p) => (p.kind || "person") === "person");
+  const companies = active.filter((p) => p.kind === "company" || p.kind === "entity");
+  const focus = active.find((p) => p.person_id === state.treeFocusId)
+    || persons.find((p) => (p.relationship || "").toLowerCase() === "self")
+    || persons[0]
+    || active[0];
+
+  if (!focus) return `<div class="card"><p class="muted">Add people or companies first to view your Relationship Tree.</p></div>`;
+
+  const links = getAllLinksFor(focus.person_id);
+  const spouses = links.filter((l) => l.type === "spouse_of").map((l) => l.target);
+  const parents = links.filter((l) => l.type === "child_of").map((l) => l.target);
+  const inLaws = spouses.flatMap((sp) => getAllLinksFor(sp.person_id).filter((l) => l.type === "child_of").map((l) => l.target))
+    .filter((x, i, a) => a.findIndex((y) => y.person_id === x.person_id) === i && !parents.some((p) => p.person_id === x.person_id));
+  const siblings = links.filter((l) => l.type === "sibling_of").map((l) => l.target);
+  const children = links.filter((l) => l.type === "parent_of").map((l) => l.target);
+  const otherLinks = links.filter((l) => !["spouse_of", "child_of", "sibling_of", "parent_of"].includes(l.type));
+  const linkLabel = (t) => LINK_TYPES.find((x) => x.id === t)?.label || t;
+
+  return `
+    <div class="stack" style="gap:14px;">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <strong style="font-size:13px;">Focus Tree On:</strong>
+          <select id="treeFocusSel" style="max-width:220px;">
+            ${active.map((p) => `<option value="${esc(p.person_id)}" ${p.person_id === focus.person_id ? "selected" : ""}>${esc(p.name)}${p.relationship ? ` (${esc(p.relationship)})` : ""}</option>`).join("")}
+          </select>
+        </div>
+        <span class="muted" style="font-size:12px;">Click any node to view profile, accounts, IOUs, or add relationship links</span>
+      </div>
+
+      <div class="card stack" style="gap:16px;align-items:center;padding:20px;">
+        ${(parents.length || inLaws.length) ? `
+          <div class="stack" style="gap:6px;align-items:center;">
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Parents &amp; In-Laws</span>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              ${parents.map((p) => renderTreeNodeCard(p, "Parent")).join("")}
+              ${inLaws.map((p) => renderTreeNodeCard(p, "In-Law")).join("")}
+            </div>
+            <div class="muted">│</div>
+          </div>` : ""}
+
+        <div class="stack" style="gap:6px;align-items:center;">
+          <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Focus · Spouse · Siblings</span>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center;">
+            ${renderTreeNodeCard(focus, focus.relationship || "Focus", true)}
+            ${spouses.map((sp) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(sp, "Spouse")}`).join("")}
+            ${siblings.map((sb) => `<span class="muted">·</span>${renderTreeNodeCard(sb, "Sibling")}`).join("")}
+          </div>
+        </div>
+
+        ${children.length ? `
+          <div class="stack" style="gap:6px;align-items:center;">
+            <div class="muted">│</div>
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Children</span>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              ${children.map((c) => renderTreeNodeCard(c, "Child")).join("")}
+            </div>
+          </div>` : ""}
+
+        ${otherLinks.length ? `
+          <div class="stack" style="gap:6px;align-items:center;width:100%;border-top:1px solid var(--rule);padding-top:12px;">
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Other Connections</span>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+              ${otherLinks.map((l) => renderTreeNodeCard(l.target, linkLabel(l.type))).join("")}
+            </div>
+          </div>` : ""}
+      </div>
+
+      ${companies.length ? `
+        <div class="stack" style="gap:8px;">
+          <h3>Companies &amp; Entities Network</h3>
+          <div class="grid-3">
+            ${companies.map((c) => {
+              const members = active.filter((p) => parsePersonLinks(p.links).some((l) => l.targetId === c.person_id));
+              return `
+              <div class="card stack clickable" data-node-per="${esc(c.person_id)}" style="gap:6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong>${esc(c.name)}</strong>
+                  <span class="tag tag-Low">${esc(c.relationship || c.kind)}</span>
+                </div>
+                <div class="muted" style="font-size:12px;">
+                  ${members.length ? `Connected: ${members.map((m) => esc(m.name)).join(", ")}` : "No linked people yet"}
+                </div>
+              </div>`;
+            }).join("")}
+          </div>
+        </div>` : ""}
+    </div>`;
+}
+
 function renderPeople(root) {
   const active = state.people.filter((p) => (p.status || "active") !== "archived");
   const countKind = (k) => active.filter((p) => (p.kind || "person") === k).length;
@@ -1410,55 +1557,65 @@ function renderPeople(root) {
       </div>
 
       <div class="toolbar">
-        ${[["all", "All"], ["person", "People"], ["company", "Companies"], ["entity", "Entities"], ["archived", "Archived"]].map(([v, l]) =>
-          `<button class="chip ${state.peopleFilter === v ? "active" : ""}" data-pfil="${v}">${l}</button>`
-        ).join("")}
-        <input type="text" id="peopleSearch" value="${esc(state.peopleSearch)}" placeholder="Search name or note..." style="max-width:220px;margin-left:auto;" />
+        <button class="chip ${state.peopleView === "cards" ? "active" : ""}" data-pview="cards">Directory</button>
+        <button class="chip ${state.peopleView === "tree" ? "active" : ""}" data-pview="tree">Relationship Tree</button>
+        ${state.peopleView === "cards" ? `
+          <span class="muted">|</span>
+          ${[["all", "All"], ["person", "People"], ["company", "Companies"], ["entity", "Entities"], ["archived", "Archived"]].map(([v, l]) =>
+            `<button class="chip ${state.peopleFilter === v ? "active" : ""}" data-pfil="${v}">${l}</button>`
+          ).join("")}
+          <input type="text" id="peopleSearch" value="${esc(state.peopleSearch)}" placeholder="Search name, relationship..." style="max-width:210px;margin-left:auto;" />` : `<div style="margin-left:auto;"></div>`}
         <button class="btn btn-primary btn-sm" id="btnAddPersonOS">+ Add Person / Entity</button>
       </div>
 
-      ${list.length === 0
-        ? `<div class="card"><p class="muted">No matching people or entities.</p></div>`
-        : `<div class="grid-3">
-            ${list.map((p) => {
-              const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
-              const incSum = linked.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
-              const expSum = linked.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
-              const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"))
-                .reduce((a, b) => a + (b.owner === "receivable" ? Number(b.amount || 0) : -Number(b.amount || 0)), 0);
-              const archived = (p.status || "active") === "archived";
-              return `
-                <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                    <strong>${esc(p.name)}</strong>
-                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                      ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
-                      <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+      ${state.peopleView === "tree"
+        ? renderPeopleTree()
+        : (list.length === 0
+          ? `<div class="card"><p class="muted">No matching people or entities.</p></div>`
+          : `<div class="grid-3">
+              ${list.map((p) => {
+                const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
+                const incSum = linked.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
+                const expSum = linked.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+                const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"))
+                  .reduce((a, b) => a + (b.owner === "receivable" ? Number(b.amount || 0) : -Number(b.amount || 0)), 0);
+                const archived = (p.status || "active") === "archived";
+                return `
+                  <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                      <strong class="clickable" data-node-per="${esc(p.person_id)}">${esc(p.name)}</strong>
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                        ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
+                        <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+                      </div>
                     </div>
-                  </div>
-                  ${p.note ? `<div class="muted" style="font-size:12.5px;">${esc(p.note)}</div>` : ""}
-                  ${[p.phone && `📞 ${p.phone}`, p.email && `✉ ${p.email}`, p.upi_id && `UPI: ${p.upi_id}`, p.tax_id && `ID: ${p.tax_id}`, p.important_date && `📅 ${p.important_date}`, p.address && `📍 ${p.address}`].filter(Boolean).length
-                    ? `<div class="muted" style="font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px;">${[p.phone && `📞 ${esc(p.phone)}`, p.email && `✉ ${esc(p.email)}`, p.upi_id && `UPI: ${esc(p.upi_id)}`, p.tax_id && `ID: ${esc(p.tax_id)}`, p.important_date && `📅 ${esc(p.important_date)}`, p.address && `📍 ${esc(p.address)}`].filter(Boolean).join(" · ")}</div>`
-                    : ""}
-                  ${p.website ? `<div><a href="${esc(p.website)}" target="_blank" rel="noopener" style="font-size:11.5px;color:var(--accent);">${esc(p.website)}</a></div>` : ""}
-                  <div class="muted" style="font-size:12px;">
-                    ${incSum > 0 ? `Income: ${fmtINR(incSum)} · ` : ""}
-                    ${expSum > 0 ? `Spend: ${fmtINR(expSum)} · ` : ""}
-                    ${iouNet !== 0 ? `IOU: <strong style="color:${iouNet > 0 ? "var(--ok)" : "var(--over)"};">${iouNet > 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}</strong> · ` : ""}
-                    ${linked.length} linked split${linked.length === 1 ? "" : "s"}
-                  </div>
-                  <div style="display:flex;gap:6px;margin-top:auto;">
-                    <button class="btn btn-outline btn-sm" data-os-ed-per="${esc(p.person_id)}">Edit</button>
-                    <button class="btn btn-ghost btn-sm" data-os-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
-                  </div>
-                </div>`;
-            }).join("")}
-          </div>`}
+                    ${p.note ? `<div class="muted" style="font-size:12.5px;">${esc(p.note)}</div>` : ""}
+                    ${[p.phone && `📞 ${p.phone}`, p.email && `✉ ${p.email}`, p.upi_id && `UPI: ${p.upi_id}`, p.tax_id && `ID: ${p.tax_id}`, p.important_date && `📅 ${p.important_date}`, p.address && `📍 ${p.address}`].filter(Boolean).length
+                      ? `<div class="muted" style="font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px;">${[p.phone && `📞 ${esc(p.phone)}`, p.email && `✉ ${esc(p.email)}`, p.upi_id && `UPI: ${esc(p.upi_id)}`, p.tax_id && `ID: ${esc(p.tax_id)}`, p.important_date && `📅 ${esc(p.important_date)}`, p.address && `📍 ${esc(p.address)}`].filter(Boolean).join(" · ")}</div>`
+                      : ""}
+                    ${p.website ? `<div><a href="${esc(p.website)}" target="_blank" rel="noopener" style="font-size:11.5px;color:var(--accent);">${esc(p.website)}</a></div>` : ""}
+                    <div class="muted" style="font-size:12px;">
+                      ${incSum > 0 ? `Income: ${fmtINR(incSum)} · ` : ""}
+                      ${expSum > 0 ? `Spend: ${fmtINR(expSum)} · ` : ""}
+                      ${iouNet !== 0 ? `IOU: <strong style="color:${iouNet > 0 ? "var(--ok)" : "var(--over)"};">${iouNet > 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}</strong> · ` : ""}
+                      ${linked.length} linked split${linked.length === 1 ? "" : "s"}
+                    </div>
+                    <div style="display:flex;gap:6px;margin-top:auto;">
+                      <button class="btn btn-outline btn-sm" data-node-per="${esc(p.person_id)}">Details</button>
+                      <button class="btn btn-outline btn-sm" data-os-ed-per="${esc(p.person_id)}">Edit</button>
+                      <button class="btn btn-ghost btn-sm" data-os-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>`)}
     </div>`;
 
+  root.querySelectorAll("[data-pview]").forEach((b) => { b.onclick = () => { state.peopleView = b.dataset.pview; render(); }; });
   root.querySelectorAll("[data-pfil]").forEach((b) => { b.onclick = () => { state.peopleFilter = b.dataset.pfil; render(); }; });
-  $("peopleSearch").oninput = (e) => { state.peopleSearch = e.target.value; render(); };
+  if ($("peopleSearch")) $("peopleSearch").oninput = (e) => { state.peopleSearch = e.target.value; render(); };
+  if ($("treeFocusSel")) $("treeFocusSel").onchange = (e) => { state.treeFocusId = e.target.value; render(); };
   $("btnAddPersonOS").onclick = () => openPeopleDrawer();
+  root.querySelectorAll("[data-node-per]").forEach((el) => { el.onclick = () => openPersonDetailDrawer(el.dataset.nodePer); });
   root.querySelectorAll("[data-os-ed-per]").forEach((b) => {
     b.onclick = () => openEditPersonDrawer(b.dataset.osEdPer);
   });
@@ -1469,6 +1626,95 @@ function renderPeople(root) {
       await loadAll();
     };
   });
+}
+
+function openPersonDetailDrawer(personId) {
+  const p = state.people.find((x) => x.person_id === personId);
+  if (!p) return;
+  const allLinks = getAllLinksFor(personId);
+  const linkLabel = (t) => LINK_TYPES.find((x) => x.id === t)?.label || t;
+  const others = state.people.filter((x) => x.person_id !== personId && (x.status || "active") !== "archived");
+  const balances = computeAccountBalances();
+  const isSelfRel = (p.relationship || "").toLowerCase() === "self";
+  const ownedAccs = balances.filter((a) => (a.owner_person || "Self").toLowerCase() === p.name.trim().toLowerCase() || (isSelfRel && (a.owner_person || "Self") === "Self"));
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const linkedSplits = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
+  const incSum = linkedSplits.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
+  const expSum = linkedSplits.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+  const iouNet = linkedSplits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"))
+    .reduce((a, b) => a + (b.owner === "receivable" ? Number(b.amount || 0) : -Number(b.amount || 0)), 0);
+
+  openDrawer(p.name, `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
+      <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+      <button class="btn btn-outline btn-sm" id="pdFocusTree" style="margin-left:auto;">Focus Tree Here</button>
+      <button class="btn btn-primary btn-sm" id="pdEdit">Edit Profile</button>
+    </div>
+
+    ${p.note ? `<p class="muted">${esc(p.note)}</p>` : ""}
+    <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
+      ${[p.phone && `<div>📞 <strong>Phone:</strong> ${esc(p.phone)}</div>`,
+         p.email && `<div>✉ <strong>Email:</strong> ${esc(p.email)}</div>`,
+         p.upi_id && `<div>💳 <strong>UPI:</strong> ${esc(p.upi_id)}</div>`,
+         p.tax_id && `<div>🪪 <strong>PAN/Tax ID:</strong> ${esc(p.tax_id)}</div>`,
+         p.important_date && `<div>📅 <strong>Important Date:</strong> ${esc(p.important_date)}</div>`,
+         p.address && `<div>📍 <strong>Address:</strong> ${esc(p.address)}</div>`,
+         p.website && `<div>🔗 <strong>Portal:</strong> <a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.website)}</a></div>`].filter(Boolean).join("") || `<span class="muted">No contact or profile details added yet.</span>`}
+    </div>
+
+    <div class="stack" style="gap:6px;">
+      <strong style="font-size:13px;">Relationships &amp; Links (${allLinks.length})</strong>
+      ${allLinks.length === 0 ? `<span class="muted" style="font-size:12px;">No relationships linked yet.</span>` : allLinks.map((l) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;padding:6px 8px;border:1px solid var(--rule);border-radius:6px;">
+          <span class="clickable" data-jump-per="${esc(l.targetId)}">${esc(linkLabel(l.type))}: <strong>${esc(l.target.name)}</strong></span>
+          ${l.direct ? `<button class="btn btn-ghost btn-sm" data-del-link="${esc(l.type)}:${esc(l.targetId)}">Remove</button>` : `<span class="muted" style="font-size:11px;">(auto)</span>`}
+        </div>`).join("")}
+      ${others.length ? `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+          <select id="pdLinkType" style="max-width:170px;">${LINK_TYPES.map((lt) => `<option value="${lt.id}">${esc(lt.label)}</option>`).join("")}</select>
+          <select id="pdLinkTarget" style="flex:1;min-width:140px;">${others.map((o) => `<option value="${esc(o.person_id)}">${esc(o.name)}</option>`).join("")}</select>
+          <button class="btn btn-outline btn-sm" id="pdAddLink">+ Link</button>
+        </div>` : ""}
+    </div>
+
+    ${ownedAccs.length ? `
+      <div class="stack" style="gap:4px;">
+        <strong style="font-size:13px;">Linked Accounts (${ownedAccs.length})</strong>
+        ${ownedAccs.map((a) => `<div style="display:flex;justify-content:space-between;font-size:12.5px;"><span>${esc(a.name)}</span><span class="num">${fmtINR(a.balance)}</span></div>`).join("")}
+      </div>` : ""}
+
+    <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
+      <strong>Finance Summary:</strong> Income ${fmtINR(incSum)} · Spend ${fmtINR(expSum)} · Open IOU ${iouNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}
+    </div>
+  `);
+
+  $("pdEdit").onclick = () => openEditPersonDrawer(personId);
+  $("pdFocusTree").onclick = () => {
+    state.treeFocusId = personId;
+    state.peopleView = "tree";
+    closeDrawer();
+    render();
+  };
+  $("drawerBody").querySelectorAll("[data-jump-per]").forEach((el) => {
+    el.onclick = () => openPersonDetailDrawer(el.dataset.jumpPer);
+  });
+  $("drawerBody").querySelectorAll("[data-del-link]").forEach((b) => {
+    b.onclick = async () => {
+      const [t, tid] = b.dataset.delLink.split(":");
+      const next = parsePersonLinks(p.links).filter((l) => !(l.type === t && l.targetId === tid));
+      await state.adapter.updatePerson(personId, { links: serializePersonLinks(next) });
+      await loadAll();
+      openPersonDetailDrawer(personId);
+    };
+  });
+  if ($("pdAddLink")) $("pdAddLink").onclick = async () => {
+    const next = [...parsePersonLinks(p.links), { type: $("pdLinkType").value, targetId: $("pdLinkTarget").value }];
+    await state.adapter.updatePerson(personId, { links: serializePersonLinks(next) });
+    toast("Relationship linked");
+    await loadAll();
+    openPersonDetailDrawer(personId);
+  };
 }
 
 /* ---------------- DRAWERS ---------------- */
