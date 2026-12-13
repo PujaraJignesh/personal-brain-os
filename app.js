@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js?v=2";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=2";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=2";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js?v=3";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=3";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=3";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -112,7 +112,11 @@ function updateBadges() {
   $("badgeFinance").textContent = unsplitTxns.length;
 }
 
-function setRoute(route) {
+function setRoute(route, pushHistory = true) {
+  if (!["focus", "inbox", "tasks", "finance"].includes(route)) route = "focus";
+  if (pushHistory && route !== state.route) {
+    history.pushState({ route }, "", `#${route}`);
+  }
   state.route = route;
   document.querySelectorAll("[data-route]").forEach((b) => {
     b.classList.toggle("active", b.dataset.route === route);
@@ -571,15 +575,22 @@ function renderFinance(root) {
 
 /* ---------------- DRAWERS ---------------- */
 function openDrawer(title, html) {
+  if (!history.state?.drawer) {
+    history.pushState({ route: state.route, drawer: true }, "", `#${state.route}`);
+  }
   $("drawerTitle").textContent = title;
   $("drawerBody").innerHTML = html;
   $("drawerBackdrop").classList.remove("hidden");
   $("drawer").classList.remove("hidden");
 }
 
-function closeDrawer() {
+function closeDrawer(fromPop = false) {
+  if ($("drawer").classList.contains("hidden")) return;
   $("drawerBackdrop").classList.add("hidden");
   $("drawer").classList.add("hidden");
+  if (!fromPop && history.state?.drawer) {
+    history.back();
+  }
 }
 
 function openTaskDrawer(taskId) {
@@ -1236,14 +1247,21 @@ function openSettingsDrawer() {
 
 /* ---------------- COMMAND PALETTE ---------------- */
 function openCmd() {
+  if (!history.state?.cmd) {
+    history.pushState({ route: state.route, cmd: true }, "", `#${state.route}`);
+  }
   $("cmdBackdrop").classList.remove("hidden");
   $("cmdInput").value = "";
   renderCmd("");
   $("cmdInput").focus();
 }
 
-function closeCmd() {
+function closeCmd(fromPop = false) {
+  if ($("cmdBackdrop").classList.contains("hidden")) return;
   $("cmdBackdrop").classList.add("hidden");
+  if (!fromPop && history.state?.cmd) {
+    history.back();
+  }
 }
 
 function renderCmd(q) {
@@ -1294,9 +1312,29 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+window.addEventListener("popstate", (e) => {
+  if (!$("cmdBackdrop").classList.contains("hidden")) {
+    closeCmd(true);
+    return;
+  }
+  if (!$("drawer").classList.contains("hidden")) {
+    closeDrawer(true);
+    return;
+  }
+  const target = e.state?.route || location.hash.slice(1) || "focus";
+  setRoute(target, false);
+});
+
 if (localStorage.getItem("pbos_theme") === "dark") {
   document.documentElement.dataset.theme = "dark";
 }
+
+const initRoute = ["focus", "inbox", "tasks", "finance"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "focus";
+state.route = initRoute;
+history.replaceState({ route: initRoute }, "", `#${initRoute}`);
+document.querySelectorAll("[data-route]").forEach((b) => {
+  b.classList.toggle("active", b.dataset.route === initRoute);
+});
 
 await initAdapter();
 await loadAll();
