@@ -240,6 +240,19 @@ export class LocalDemoAdapter {
     writeTab("ExpenseSplits", readTab("ExpenseSplits").filter((s) => s.txn_id !== txnId));
   }
 
+  async deleteBankTransactionsBatch(txnIds) {
+    const idSet = new Set(txnIds);
+    writeTab("BankTransactions", readTab("BankTransactions").filter((x) => !idSet.has(x.txn_id)));
+    writeTab("ExpenseSplits", readTab("ExpenseSplits").filter((s) => !idSet.has(s.txn_id)));
+  }
+
+  async updateBankTransactionsBatch(txnIds, patch) {
+    const idSet = new Set(txnIds);
+    const now = nowISO();
+    const rows = readTab("BankTransactions").map((t) => idSet.has(t.txn_id) ? { ...t, ...patch, updated_at: now } : t);
+    writeTab("BankTransactions", rows);
+  }
+
   async addBankTransactionsBatch(items) {
     const rows = readTab("BankTransactions");
     const created = items.map((t) => ({

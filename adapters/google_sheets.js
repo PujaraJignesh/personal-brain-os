@@ -307,6 +307,19 @@ export class GoogleSheetsAdapter {
     const splits = await this._readTab("ExpenseSplits");
     await this._overwriteTab("ExpenseSplits", splits.filter((s) => s.txn_id !== txnId));
   }
+  async deleteBankTransactionsBatch(txnIds) {
+    const idSet = new Set(txnIds);
+    const rows = await this._readTab("BankTransactions");
+    await this._overwriteTab("BankTransactions", rows.filter((x) => !idSet.has(x.txn_id)));
+    const splits = await this._readTab("ExpenseSplits");
+    await this._overwriteTab("ExpenseSplits", splits.filter((s) => !idSet.has(s.txn_id)));
+  }
+  async updateBankTransactionsBatch(txnIds, patch) {
+    const idSet = new Set(txnIds);
+    const now = nowISO();
+    const rows = (await this._readTab("BankTransactions")).map((t) => idSet.has(t.txn_id) ? { ...t, ...patch, updated_at: now } : t);
+    await this._overwriteTab("BankTransactions", rows);
+  }
   async addBankTransactionsBatch(items) {
     if (!items.length) return [];
     const cols = HEADERS.BankTransactions;

@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=29";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=29";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=29";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=30";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=30";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=30";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -22,6 +22,7 @@ const state = {
   financeView: "dashboard", // dashboard | ledger | entries | reports | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
   expandedTxns: new Set(),
+  selectedTxns: new Set(),
   entryOwnerFilter: "all", // all | expense | income | iou
   entryCatFilter: "",
   entryPersonFilter: "",
@@ -1082,23 +1083,44 @@ function renderFinance(root) {
     state.splits.forEach((s) => (splitsByTxn[s.txn_id] ||= []).push(s));
     const anyWithChildren = filtered.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
     const allExpanded = anyWithChildren && filtered.every((t) => !(splitsByTxn[t.txn_id] || []).length || state.expandedTxns.has(t.txn_id));
+    const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
+    const selCount = state.selectedTxns.size;
     bodyHtml = `
       <div class="toolbar">
         ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
-        ${anyWithChildren ? `<button class="btn btn-outline btn-sm" id="btnToggleAllTxns" style="margin-left:auto;">${allExpanded ? "Collapse All" : "Expand All"}</button>` : ""}
+        <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
+          ${filtered.length ? `<button class="btn btn-outline btn-sm" id="btnSelAllTxns">${allSel ? "Deselect All" : "Select All"}</button>` : ""}
+          ${anyWithChildren ? `<button class="btn btn-outline btn-sm" id="btnToggleAllTxns">${allExpanded ? "Collapse All" : "Expand All"}</button>` : ""}
+        </div>
       </div>
+      ${selCount ? `
+        <div class="card" style="padding:10px 14px;background:var(--bg);box-shadow:none;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong>${selCount} selected</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-outline btn-sm" id="btnBulkIgnore">Mark Ignored / Transfer</button>
+            <select id="bulkGrpSel" style="max-width:150px;padding:4px 8px;font-size:12px;">
+              <option value="">Assign Group...</option>
+              ${state.groups.filter((g) => (g.status || "active") !== "archived").map((g) => `<option value="${esc(g.group_id)}">${esc(g.name)}</option>`).join("")}
+            </select>
+            <button class="btn btn-outline btn-sm" id="btnBulkGroup">Apply Group</button>
+            <button class="btn btn-outline btn-sm" id="btnBulkDelete" style="color:var(--over);border-color:var(--over);">Delete Selected</button>
+            <button class="btn btn-ghost btn-sm" id="btnBulkClear">Clear</button>
+          </div>
+        </div>` : ""}
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
-          <thead><tr><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th style="width:32px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
           <tbody>
-            ${filtered.length === 0 ? `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
+            ${filtered.length === 0 ? `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
               filtered.map((t) => {
                 const kids = splitsByTxn[t.txn_id] || [];
                 const isExp = state.expandedTxns.has(t.txn_id);
+                const isSel = state.selectedTxns.has(t.txn_id);
                 return `
-                <tr class="clickable" data-split-txn="${esc(t.txn_id)}">
+                <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="${isSel ? "background:var(--bg);" : ""}">
+                  <td><input type="checkbox" data-sel-txn="${esc(t.txn_id)}" ${isSel ? "checked" : ""} /></td>
                   <td style="text-align:center;">
                     ${kids.length
                       ? `<button class="btn btn-ghost btn-sm" data-exp-txn="${esc(t.txn_id)}" title="${isExp ? "Collapse" : "Expand"} splits" style="padding:2px 6px;font-size:12px;">${isExp ? "▾" : "▸"} ${kids.length}</button>`
@@ -1113,6 +1135,7 @@ function renderFinance(root) {
                 </tr>
                 ${isExp ? kids.map((s) => `
                   <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12.5px;">
+                    <td></td>
                     <td></td>
                     <td class="muted" style="padding-left:14px;">↳</td>
                     <td><span class="tag tag-${esc(s.owner || "self")}">${esc(s.owner || "self")}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
@@ -1329,6 +1352,49 @@ function renderFinance(root) {
 
   root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
+  root.querySelectorAll("[data-sel-txn]").forEach((cb) => {
+    cb.onclick = (e) => e.stopPropagation();
+    cb.onchange = () => {
+      const id = cb.dataset.selTxn;
+      if (cb.checked) state.selectedTxns.add(id);
+      else state.selectedTxns.delete(id);
+      render();
+    };
+  });
+  const toggleAllVisible = () => {
+    const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
+    if (allSel) filtered.forEach((t) => state.selectedTxns.delete(t.txn_id));
+    else filtered.forEach((t) => state.selectedTxns.add(t.txn_id));
+    render();
+  };
+  if ($("chkAllTxns")) $("chkAllTxns").onchange = toggleAllVisible;
+  if ($("btnSelAllTxns")) $("btnSelAllTxns").onclick = toggleAllVisible;
+  if ($("btnBulkClear")) $("btnBulkClear").onclick = () => { state.selectedTxns.clear(); render(); };
+  if ($("btnBulkIgnore")) $("btnBulkIgnore").onclick = async () => {
+    const ids = [...state.selectedTxns];
+    await state.adapter.updateBankTransactionsBatch(ids, { reconcile_status: "ignored" });
+    state.selectedTxns.clear();
+    toast(`Marked ${ids.length} as ignored`);
+    await loadAll();
+  };
+  if ($("btnBulkGroup")) $("btnBulkGroup").onclick = async () => {
+    const grp = $("bulkGrpSel").value;
+    if (!grp) return toast("Pick a group first");
+    const ids = [...state.selectedTxns];
+    await state.adapter.updateBankTransactionsBatch(ids, { group_id: grp });
+    state.selectedTxns.clear();
+    toast(`Assigned group to ${ids.length} transactions`);
+    await loadAll();
+  };
+  if ($("btnBulkDelete")) $("btnBulkDelete").onclick = async () => {
+    const ids = [...state.selectedTxns];
+    if (!confirm(`Delete ${ids.length} selected transaction(s) and their splits?`)) return;
+    await state.adapter.deleteBankTransactionsBatch(ids);
+    state.selectedTxns.clear();
+    toast(`Deleted ${ids.length} transactions`);
+    await loadAll();
+  };
   root.querySelectorAll("[data-exp-txn]").forEach((b) => {
     b.onclick = (e) => {
       e.stopPropagation();
