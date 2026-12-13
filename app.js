@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=14";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=14";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=14";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=15";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=15";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=15";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1402,9 +1402,12 @@ function openSplitDrawer(txnId) {
             <div class="grid-3">
               <div class="form-row"><label>Owner</label><select data-f="owner">${SPLIT_OWNERS.map((o) => `<option ${o === r.owner ? "selected" : ""}>${o}</option>`).join("")}</select></div>
               <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category">${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
-              ${subCats.length
-                ? `<div class="form-row"><label>Subcategory</label><select data-f="subcategory"><option value="">None</option>${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}</select></div>`
-                : `<div class="form-row"><label>Subcategory</label><input type="text" data-f="subcategory" value="${esc(r.subcategory || "")}" placeholder="Optional" /></div>`}
+              <div class="form-row"><label>Subcategory</label><select data-f="subcategory">
+                <option value="">None</option>
+                ${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
+                ${r.subcategory && !subCats.some((sc) => sc.name === r.subcategory) ? `<option selected>${esc(r.subcategory)}</option>` : ""}
+                ${selCatObj ? `<option value="__new__">+ Add subcategory...</option>` : ""}
+              </select></div>
             </div>
             <div class="grid-2">
               ${isSelf && !isIncome
@@ -1445,16 +1448,29 @@ function openSplitDrawer(txnId) {
     $("drawerBody").querySelectorAll(".split-row").forEach((el) => {
       const idx = Number(el.dataset.idx);
       el.querySelectorAll("[data-f]").forEach((inp) => {
-        const handler = () => {
+        const handler = async () => {
+          if (inp.dataset.f === "subcategory" && inp.value === "__new__") {
+            const name = prompt(`New subcategory under ${rows[idx].category}:`);
+            if (!name || !name.trim()) { rows[idx].subcategory = ""; renderSplitBody(); return; }
+            const pObj = getParentCats().find((c) => c.name === rows[idx].category);
+            if (pObj) {
+              await state.adapter.addCategory({ name: name.trim(), parent_id: pObj.category_id, kind: pObj.kind || "expense" });
+              state.categories = await state.adapter.listCategories();
+            }
+            rows[idx].subcategory = name.trim();
+            renderSplitBody();
+            return;
+          }
           rows[idx][inp.dataset.f] = inp.dataset.f === "amount" ? Number(inp.value) : inp.value;
-          if (inp.dataset.f === "category" || inp.dataset.f === "owner") { renderSplitBody(); return; }
+          if (inp.dataset.f === "category") { rows[idx].subcategory = ""; renderSplitBody(); return; }
+          if (inp.dataset.f === "owner") { renderSplitBody(); return; }
           const newRem = Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0);
           const banner = $("drawerBody").querySelector(".awareness-banner");
           banner.className = `awareness-banner ${Math.abs(newRem) < 0.01 ? "ok" : "warn"}`;
           banner.querySelector("strong").textContent = fmtINR(newRem);
         };
-        inp.oninput = handler;
         if (inp.tagName === "SELECT") inp.onchange = handler;
+        else inp.oninput = handler;
       });
     });
 
