@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=16";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=16";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=16";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=17";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=17";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=17";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -43,6 +43,8 @@ const state = {
   checkpoints: [],
   attachments: [],
   meta: [],
+  peopleFilter: "all",
+  peopleSearch: "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -279,10 +281,11 @@ function updateBadges() {
   $("badgeInbox").textContent = unprocInbox.length;
   $("badgeTasks").textContent = openTasks.length;
   $("badgeFinance").textContent = unsplitTxns.length;
+  if ($("badgePeople")) $("badgePeople").textContent = state.people.filter((p) => (p.status || "active") !== "archived").length;
 }
 
 function setRoute(route, pushHistory = true) {
-  if (!["focus", "inbox", "tasks", "finance"].includes(route)) route = "focus";
+  if (!["focus", "inbox", "tasks", "finance", "people"].includes(route)) route = "focus";
   if (pushHistory && route !== state.route) {
     history.pushState({ route }, "", `#${route}`);
   }
@@ -311,6 +314,10 @@ function render() {
     $("pageTitle").textContent = "Finance Ledger & Splits";
     $("pageSub").textContent = "Immutable Bank Transactions split into real Expense Entries & Receivables";
     renderFinance(root);
+  } else if (state.route === "people") {
+    $("pageTitle").textContent = "People & Entities";
+    $("pageSub").textContent = "OS-wide directory of friends, family, employers, companies, and entities";
+    renderPeople(root);
   }
 }
 
@@ -1099,7 +1106,7 @@ function renderFinance(root) {
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <h3>People (Bidirectional IOUs)</h3>
           <div style="display:flex;gap:6px;">
-            <button class="btn btn-outline btn-sm" id="btnManagePeople">People &amp; Entities</button>
+            <button class="btn btn-outline btn-sm" id="btnManagePeople">Manage in People OS →</button>
             <button class="btn btn-outline btn-sm" id="btnAddGroup">+ New Group</button>
           </div>
         </div>
@@ -1174,7 +1181,7 @@ function renderFinance(root) {
         <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Ledger &amp; Splits</button>
         <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
-        <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">People &amp; Groups</button>
+        <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">IOUs &amp; Groups</button>
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" id="btnCategories">Categories</button>
           <button class="btn btn-outline btn-sm" id="btnTagGroups">Tag Groups</button>
@@ -1194,7 +1201,7 @@ function renderFinance(root) {
   root.querySelectorAll("[data-edit-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.editAcc); });
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
   root.querySelectorAll("[data-settle-person]").forEach((b) => { b.onclick = () => openSettleDrawer(b.dataset.settlePerson); });
-  if ($("btnManagePeople")) $("btnManagePeople").onclick = () => openPeopleDrawer();
+  if ($("btnManagePeople")) $("btnManagePeople").onclick = () => setRoute("people");
   if ($("btnAddGroup")) $("btnAddGroup").onclick = () => openNewGroupDrawer();
   root.querySelectorAll("[data-dper]").forEach((b) => { b.onclick = () => { state.dashPeriod = b.dataset.dper; render(); }; });
   root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
@@ -1222,6 +1229,93 @@ function renderFinance(root) {
   $("btnAddAccount").onclick = () => openNewAccountDrawer();
   $("btnAddTransfer").onclick = () => openTransferDrawer();
   $("btnImportCsv").onclick = () => openCsvImportDrawer();
+}
+
+/* ---------------- PEOPLE & ENTITIES OS ---------------- */
+function renderPeople(root) {
+  const active = state.people.filter((p) => (p.status || "active") !== "archived");
+  const countKind = (k) => active.filter((p) => (p.kind || "person") === k).length;
+  const q = state.peopleSearch.trim().toLowerCase();
+  const list = state.people.filter((p) => {
+    const isArch = (p.status || "active") === "archived";
+    if (state.peopleFilter === "archived") return isArch;
+    if (isArch) return false;
+    if (state.peopleFilter !== "all" && (p.kind || "person") !== state.peopleFilter) return false;
+    if (q && !`${p.name} ${p.note || ""} ${p.kind || ""}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+
+  root.innerHTML = `
+    <div class="stack">
+      <div class="strip">
+        <div class="stat-card"><b>${active.length}</b><span>Total Active</span></div>
+        <div class="stat-card"><b>${countKind("person")}</b><span>People</span></div>
+        <div class="stat-card"><b>${countKind("company")}</b><span>Companies</span></div>
+        <div class="stat-card"><b>${countKind("entity")}</b><span>Other Entities</span></div>
+      </div>
+
+      <div class="toolbar">
+        ${[["all", "All"], ["person", "People"], ["company", "Companies"], ["entity", "Entities"], ["archived", "Archived"]].map(([v, l]) =>
+          `<button class="chip ${state.peopleFilter === v ? "active" : ""}" data-pfil="${v}">${l}</button>`
+        ).join("")}
+        <input type="text" id="peopleSearch" value="${esc(state.peopleSearch)}" placeholder="Search name or note..." style="max-width:220px;margin-left:auto;" />
+        <button class="btn btn-primary btn-sm" id="btnAddPersonOS">+ Add Person / Entity</button>
+      </div>
+
+      ${list.length === 0
+        ? `<div class="card"><p class="muted">No matching people or entities.</p></div>`
+        : `<div class="grid-3">
+            ${list.map((p) => {
+              const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
+              const incSum = linked.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
+              const expSum = linked.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+              const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"))
+                .reduce((a, b) => a + (b.owner === "receivable" ? Number(b.amount || 0) : -Number(b.amount || 0)), 0);
+              const archived = (p.status || "active") === "archived";
+              return `
+                <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <strong>${esc(p.name)}</strong>
+                    <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+                  </div>
+                  ${p.note ? `<div class="muted" style="font-size:12.5px;">${esc(p.note)}</div>` : ""}
+                  <div class="muted" style="font-size:12px;">
+                    ${incSum > 0 ? `Income: ${fmtINR(incSum)} · ` : ""}
+                    ${expSum > 0 ? `Spend: ${fmtINR(expSum)} · ` : ""}
+                    ${iouNet !== 0 ? `IOU: <strong style="color:${iouNet > 0 ? "var(--ok)" : "var(--over)"};">${iouNet > 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}</strong> · ` : ""}
+                    ${linked.length} linked split${linked.length === 1 ? "" : "s"}
+                  </div>
+                  <div style="display:flex;gap:6px;margin-top:auto;">
+                    <button class="btn btn-outline btn-sm" data-os-ed-per="${esc(p.person_id)}">Edit</button>
+                    <button class="btn btn-ghost btn-sm" data-os-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
+                  </div>
+                </div>`;
+            }).join("")}
+          </div>`}
+    </div>`;
+
+  root.querySelectorAll("[data-pfil]").forEach((b) => { b.onclick = () => { state.peopleFilter = b.dataset.pfil; render(); }; });
+  $("peopleSearch").oninput = (e) => { state.peopleSearch = e.target.value; render(); };
+  $("btnAddPersonOS").onclick = () => openPeopleDrawer();
+  root.querySelectorAll("[data-os-ed-per]").forEach((b) => {
+    b.onclick = async () => {
+      const p = state.people.find((x) => x.person_id === b.dataset.osEdPer);
+      const nextKind = prompt(`Kind for ${p.name} (${ENTITY_KINDS.join(" / ")}):`, p.kind || "person");
+      if (nextKind === null) return;
+      const nextNote = prompt(`Note for ${p.name}:`, p.note || "");
+      if (nextNote === null) return;
+      await state.adapter.updatePerson(p.person_id, { kind: ENTITY_KINDS.includes(nextKind.trim()) ? nextKind.trim() : "entity", note: nextNote.trim() });
+      await loadAll();
+    };
+  });
+  root.querySelectorAll("[data-os-arch-per]").forEach((b) => {
+    b.onclick = async () => {
+      const p = state.people.find((x) => x.person_id === b.dataset.osArchPer);
+      await state.adapter.updatePerson(p.person_id, { status: (p.status || "active") === "archived" ? "active" : "archived" });
+      await loadAll();
+    };
+  });
 }
 
 /* ---------------- DRAWERS ---------------- */
@@ -2232,6 +2326,8 @@ function renderCmd(q) {
     { label: "Go to Inbox", hint: "View", run: () => setRoute("inbox") },
     { label: "Go to Tasks OS", hint: "View", run: () => setRoute("tasks") },
     { label: "Go to Finance Ledger & Splits", hint: "View", run: () => setRoute("finance") },
+    { label: "Go to People & Entities", hint: "View", run: () => setRoute("people") },
+    ...state.people.filter((p) => (p.status || "active") !== "archived").slice(0, 30).map((p) => ({ label: p.name, hint: `Entity · ${p.kind || "person"}`, run: () => setRoute("people") })),
     ...state.tasks.slice(0, 40).map((t) => ({ label: t.title, hint: `Task · ${t.priority}`, run: () => openTaskDrawer(t.id) })),
     ...state.txns.slice(0, 20).map((t) => ({ label: `${t.raw_description} (${fmtINR(t.amount)})`, hint: "Txn", run: () => openSplitDrawer(t.txn_id) })),
   ].filter((e) => !ql || e.label.toLowerCase().includes(ql) || e.hint.toLowerCase().includes(ql));
@@ -2290,7 +2386,7 @@ if (localStorage.getItem("pbos_theme") === "dark") {
   document.documentElement.dataset.theme = "dark";
 }
 
-const initRoute = ["focus", "inbox", "tasks", "finance"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "focus";
+const initRoute = ["focus", "inbox", "tasks", "finance", "people"].includes(location.hash.slice(1)) ? location.hash.slice(1) : "focus";
 state.route = initRoute;
 history.replaceState({ route: initRoute }, "", `#${initRoute}`);
 document.querySelectorAll("[data-route]").forEach((b) => {
