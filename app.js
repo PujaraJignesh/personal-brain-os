@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=8";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=8";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=8";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=9";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=9";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=9";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1136,27 +1136,81 @@ function openCheckpointDrawer(accountId) {
     <div class="form-row"><label>Note</label><input type="text" id="cpNote" placeholder="e.g., Dec EOD check" /></div>
     <button class="btn btn-primary" id="cpSave">Save Checkpoint</button>
     <hr style="border:0;border-top:1px solid var(--rule);" />
-    <strong style="font-size:13px;">Checkpoint Windows</strong>
+    <strong style="font-size:13px;">Checkpoint Windows (${windows.length})</strong>
     <div class="stack" style="gap:8px;">
       ${windows.length === 0 ? `<span class="muted">None yet.</span>` : windows.map((w) => `
         <div class="card" style="padding:10px;box-shadow:none;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <strong>${w.prevDate ? `${esc(w.prevDate)} → ${esc(w.as_of_date)}` : `Up to ${esc(w.as_of_date)}`}</strong>
             <span class="tag ${w.mismatch ? "tag-Urgent" : "tag-Medium"}">${w.mismatch ? `Missing ${w.missing >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.missing))}` : "OK"}</span>
           </div>
           <div class="muted">Recorded: ${fmtINR(w.recorded_balance)} · Expected net: ${w.expectedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.expectedNet))} · Logged net: ${w.loggedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.loggedNet))}</div>
           ${w.note ? `<div class="muted">${esc(w.note)}</div>` : ""}
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <button class="btn btn-outline btn-sm" data-ed-cp="${esc(w.checkpoint_id)}">Edit / Move</button>
+            <button class="btn btn-ghost btn-sm" data-del-cp="${esc(w.checkpoint_id)}">Delete</button>
+          </div>
         </div>`).join("")}
     </div>
   `);
   $("cpSave").onclick = async () => {
-    await state.adapter.addCheckpoint({
-      account_id: accountId, as_of_date: $("cpDate").value,
-      recorded_balance: Number($("cpBal").value || 0), note: $("cpNote").value,
+    const btn = $("cpSave");
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    try {
+      await state.adapter.addCheckpoint({
+        account_id: accountId, as_of_date: $("cpDate").value,
+        recorded_balance: Number($("cpBal").value || 0), note: $("cpNote").value,
+      });
+      toast("Checkpoint saved");
+      await loadAll();
+      openCheckpointDrawer(accountId);
+    } finally {
+      if ($("cpSave")) { $("cpSave").disabled = false; $("cpSave").textContent = "Save Checkpoint"; }
+    }
+  };
+  $("drawerBody").querySelectorAll("[data-ed-cp]").forEach((b) => {
+    b.onclick = () => openEditCheckpointDrawer(b.dataset.edCp, accountId);
+  });
+  $("drawerBody").querySelectorAll("[data-del-cp]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("Delete this checkpoint?")) return;
+      await state.adapter.deleteCheckpoint(b.dataset.delCp);
+      toast("Checkpoint deleted");
+      await loadAll();
+      openCheckpointDrawer(accountId);
+    };
+  });
+}
+
+function openEditCheckpointDrawer(checkpointId, returnAccountId) {
+  const cp = state.checkpoints.find((c) => c.checkpoint_id === checkpointId);
+  if (!cp) return;
+  openDrawer("Edit / Move Checkpoint", `
+    <div class="form-row"><label>Account</label>
+      <select id="ecpAcc">${state.accounts.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === cp.account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>As of Date</label><input type="date" id="ecpDate" value="${esc(cp.as_of_date)}" /></div>
+      <div class="form-row"><label>Recorded Balance (INR)</label><input type="number" step="0.01" id="ecpBal" value="${esc(cp.recorded_balance)}" /></div>
+    </div>
+    <div class="form-row"><label>Note</label><input type="text" id="ecpNote" value="${esc(cp.note || "")}" /></div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-primary" id="ecpSave">Save Changes</button>
+      <button class="btn btn-outline" id="ecpBack">Back</button>
+    </div>
+  `);
+  $("ecpBack").onclick = () => openCheckpointDrawer(returnAccountId);
+  $("ecpSave").onclick = async () => {
+    await state.adapter.updateCheckpoint(checkpointId, {
+      account_id: $("ecpAcc").value,
+      as_of_date: $("ecpDate").value,
+      recorded_balance: Number($("ecpBal").value || 0),
+      note: $("ecpNote").value.trim(),
     });
-    closeDrawer();
-    toast("Checkpoint saved");
+    toast("Checkpoint updated");
     await loadAll();
+    openCheckpointDrawer(returnAccountId);
   };
 }
 

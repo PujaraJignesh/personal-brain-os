@@ -388,6 +388,18 @@ export class GoogleSheetsAdapter {
       note: note.trim(), created_at: nowISO(),
     });
   }
+  async updateCheckpoint(checkpointId, patch) {
+    const rows = await this._readTab("BalanceCheckpoints");
+    const idx = rows.findIndex((c) => c.checkpoint_id === checkpointId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    await this._overwriteTab("BalanceCheckpoints", rows);
+    return rows[idx];
+  }
+  async deleteCheckpoint(checkpointId) {
+    const rows = (await this._readTab("BalanceCheckpoints")).filter((c) => c.checkpoint_id !== checkpointId);
+    await this._overwriteTab("BalanceCheckpoints", rows);
+  }
 
   async listAttachments(parentId = null) {
     const rows = await this._readTab("Attachments");

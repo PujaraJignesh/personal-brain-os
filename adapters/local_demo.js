@@ -332,6 +332,18 @@ export class LocalDemoAdapter {
     writeTab("BalanceCheckpoints", rows);
     return row;
   }
+  async updateCheckpoint(checkpointId, patch) {
+    const rows = readTab("BalanceCheckpoints");
+    const idx = rows.findIndex((c) => c.checkpoint_id === checkpointId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("BalanceCheckpoints", rows);
+    return rows[idx];
+  }
+  async deleteCheckpoint(checkpointId) {
+    const rows = readTab("BalanceCheckpoints").filter((c) => c.checkpoint_id !== checkpointId);
+    writeTab("BalanceCheckpoints", rows);
+  }
 
   async listAttachments(parentId = null) {
     const rows = readTab("Attachments");
