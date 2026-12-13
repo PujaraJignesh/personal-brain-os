@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=23";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=23";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=23";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=24";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=24";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=24";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1509,9 +1509,12 @@ function renderPeopleTree() {
         ${children.length ? `
           <div class="stack" style="gap:6px;align-items:center;">
             <div class="muted">│</div>
-            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Children</span>
-            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
-              ${children.map((c) => renderTreeNodeCard(c, "Child")).join("")}
+            <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;">Children &amp; Spouses (In-Laws)</span>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center;">
+              ${children.map((c) => {
+                const cSpouses = getAllLinksFor(c.person_id).filter((l) => l.type === "spouse_of").map((l) => l.target);
+                return `${renderTreeNodeCard(c, "Child")}${cSpouses.map((cs) => `<span class="muted" style="font-size:16px;">♥</span>${renderTreeNodeCard(cs, "Child-in-Law")}`).join("")}`;
+              }).join(`<span class="muted">·</span>`)}
             </div>
           </div>` : ""}
 
