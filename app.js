@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=22";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=22";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=22";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=23";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=23";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=23";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1426,6 +1426,19 @@ function getAllLinksFor(personId) {
       if (l.targetId === personId && inv[l.type]) push(inv[l.type], other.person_id, false);
     });
   });
+  // Infer direct family links from profile `relationship` relative to Self
+  const relMapToSelf = { spouse: "spouse_of", parent: "child_of", child: "parent_of", sibling: "sibling_of" };
+  const pRel = (p?.relationship || "").trim().toLowerCase();
+  if (pRel === "self") {
+    state.people.forEach((other) => {
+      if (other.person_id === personId || (other.status || "active") === "archived") return;
+      const oRel = (other.relationship || "").trim().toLowerCase();
+      if (relMapToSelf[oRel]) push(relMapToSelf[oRel], other.person_id, false);
+    });
+  } else if (relMapToSelf[pRel]) {
+    const selfPerson = state.people.find((x) => (x.status || "active") !== "archived" && (x.relationship || "").trim().toLowerCase() === "self");
+    if (selfPerson) push(inv[relMapToSelf[pRel]], selfPerson.person_id, false);
+  }
   return out;
 }
 
