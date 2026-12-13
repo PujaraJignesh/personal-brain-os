@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js";
-import { LocalDemoAdapter } from "./adapters/local_demo.js";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js?v=2";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=2";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=2";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
