@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=30";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=30";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=30";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=31";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=31";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=31";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -2961,9 +2961,13 @@ function parseBankPdfPages(pagesItems) {
     }
     const lines = [...rowsMap.entries()]
       .sort((a, b) => b[0] - a[0])
-      .map(([, cells]) => cells.sort((a, b) => a.x - b.x));
+      .map(([y, cells]) => ({ y, cells: cells.sort((a, b) => a.x - b.x) }));
 
-    for (const cells of lines) {
+    let pendingPreDesc = "";
+    let afterSkip = true;
+
+    for (let li = 0; li < lines.length; li++) {
+      const { y, cells } = lines[li];
       const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
       if (!fullText) continue;
 
@@ -2976,9 +2980,15 @@ function parseBankPdfPages(pagesItems) {
           if (cl.includes("deposit") || cl.includes("credit")) colX.credit = c.x;
           if (cl.includes("balance")) colX.balance = c.x;
         });
+        pendingPreDesc = "";
+        afterSkip = true;
         continue;
       }
-      if (skipRe.test(fullText)) continue;
+      if (skipRe.test(fullText)) {
+        pendingPreDesc = "";
+        afterSkip = true;
+        continue;
+      }
 
       const dm = fullText.match(dateRe);
       if (dm) {
@@ -3023,22 +3033,33 @@ function parseBankPdfPages(pagesItems) {
           if (curBal !== null) prevBal = curBal;
         }
 
-        const desc = fullText
+        const lineDesc = fullText
           .replace(dateRe, "")
           .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
           .replace(/\s+/g, " ")
           .trim();
 
-        if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(desc)) {
+        if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
           if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
+          pendingPreDesc = "";
+          afterSkip = true;
           continue;
         }
 
+        const desc = [pendingPreDesc, lineDesc].filter(Boolean).join(" ").trim();
+        pendingPreDesc = "";
+        afterSkip = false;
         txns.push({ date: dateVal, description: desc, amount, direction, include: amount > 0 });
-      } else if (txns.length > 0 && fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
-        // Multi-line narration continuation
-        const prev = txns[txns.length - 1];
-        if (prev.description.length < 180) prev.description = `${prev.description} ${fullText}`.trim();
+      } else if (fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
+        const gapPrev = li > 0 ? Math.abs(lines[li - 1].y - y) : 999;
+        const gapNext = li + 1 < lines.length ? Math.abs(y - lines[li + 1].y) : 999;
+        const belongsToNext = afterSkip || txns.length === 0 || (gapPrev > gapNext * 1.25);
+        if (belongsToNext) {
+          if (pendingPreDesc.length < 180) pendingPreDesc = `${pendingPreDesc} ${fullText}`.trim();
+        } else {
+          const prev = txns[txns.length - 1];
+          if (prev.description.length < 180) prev.description = `${prev.description} ${fullText}`.trim();
+        }
       }
     }
   }
