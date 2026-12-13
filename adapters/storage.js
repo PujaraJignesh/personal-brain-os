@@ -22,10 +22,10 @@ export const TABS = {
 export const HEADERS = {
   Inbox: ["id", "created_at", "raw_text", "source", "status", "converted_ref"],
   Tasks: ["id", "title", "next_action", "priority", "domain", "project", "status", "due_date", "created_at", "updated_at"],
-  Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day", "checkin_cadence"],
+  Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day", "checkin_cadence", "owner_person", "exclude_net_worth"],
   BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time"],
   ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
-  People: ["person_id", "name", "note", "status", "kind"],
+  People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website"],
   Groups: ["group_id", "name", "type", "status"],
   Categories: ["category_id", "name", "parent_id", "kind", "status"],
   TagGroups: ["tag_group_id", "name", "values", "suggested_categories", "status"],
@@ -101,6 +101,7 @@ export const EXPENSE_CATEGORIES = ["Food", "Groceries", "Fuel", "Transport", "Bi
 export const NEED_TIERS = ["Essential", "Lifestyle", "Occasion"];
 export const SPLIT_OWNERS = ["self", "receivable", "payable"];
 export const ENTITY_KINDS = ["person", "company", "entity"];
+export const RELATIONSHIP_PRESETS = ["Self", "Spouse", "Parent", "Child", "Sibling", "Friend", "Colleague", "Landlord", "CA / Advisor", "Current Employer", "Past Employer", "Client", "Vendor", "Broker / Bank", "Household", "Govt / Tax"];
 export const TXN_TYPES = ["expense", "income", "transfer", "cc_payment", "iou_paid_by_other", "settlement"];
 export const CHECKIN_CADENCES = ["off", "daily", "weekly", "monthly"];
 

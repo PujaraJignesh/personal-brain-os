@@ -246,6 +246,7 @@ export class GoogleSheetsAdapter {
       opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
       credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
       checkin_cadence: acc.checkin_cadence || "off",
+      owner_person: acc.owner_person || "Self", exclude_net_worth: acc.exclude_net_worth ? "true" : "",
     });
   }
   async updateAccount(accountId, patch) {
@@ -350,11 +351,16 @@ export class GoogleSheetsAdapter {
   }
 
   async listPeople() { return this._readTab("People"); }
-  async addPerson(name, note = "", kind = "person") {
+  async addPerson(name, note = "", kind = "person", extra = {}) {
     const rows = await this._readTab("People");
     const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
     if (existing) return existing;
-    return this._appendRow("People", { person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person" });
+    return this._appendRow("People", {
+      person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person",
+      relationship: extra.relationship || "", phone: extra.phone || "", email: extra.email || "",
+      upi_id: extra.upi_id || "", tax_id: extra.tax_id || "", important_date: extra.important_date || "",
+      address: extra.address || "", website: extra.website || "",
+    });
   }
   async updatePerson(personId, patch) {
     const rows = await this._readTab("People");

@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=20";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=20";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=20";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=21";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=21";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=21";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -27,12 +27,14 @@ const state = {
   entryPersonFilter: "",
   entrySearch: "",
   dashPeriod: "lifetime", // lifetime | month | last_month | quarter | last_quarter | year | last_year
+  dashOwner: "all", // all | Self | <owner_person>
   dashPieMode: "category", // category | need_tier
   repPeriod: "month", // month | last_month | 3m | year | custom | all
   repFrom: "",
   repTo: "",
   repGroup: "",
   repAccount: "",
+  repOwner: "",
   repNeed: "",
   repBy: "category", // category | subcategory | need_tier | merchant | account | group | tag:<name>
   repDrillKey: null,
@@ -691,10 +693,23 @@ function getSamplePoints(fromD, toD) {
   return pts;
 }
 
-function computeAnchoredNetWorth(asOfDate) {
+function getAccountOwners() {
+  const owners = new Set(["Self"]);
+  state.accounts.forEach((a) => { if (a.owner_person && a.owner_person.trim()) owners.add(a.owner_person.trim()); });
+  return [...owners];
+}
+
+function accountIncluded(acc, ownerFilter = "all") {
+  if (!acc || acc.status === "closed") return false;
+  if (acc.exclude_net_worth === "true" || acc.exclude_net_worth === true) return false;
+  if (ownerFilter !== "all" && (acc.owner_person || "Self") !== ownerFilter) return false;
+  return true;
+}
+
+function computeAnchoredNetWorth(asOfDate, ownerFilter = "all") {
   let total = 0;
   for (const acc of state.accounts) {
-    if (acc.status === "closed") continue;
+    if (!accountIncluded(acc, ownerFilter)) continue;
     const cps = state.checkpoints
       .filter((c) => c.account_id === acc.account_id && c.as_of_date <= asOfDate)
       .sort((a, b) => b.as_of_date.localeCompare(a.as_of_date));
@@ -720,13 +735,13 @@ function fmtCompactINR(n) {
   return `${sign}₹${Math.round(abs)}`;
 }
 
-function renderNetWorthSvg(fromD, toD) {
+function renderNetWorthSvg(fromD, toD, ownerFilter = "all") {
   const pts = getSamplePoints(fromD, toD).map((p) => {
-    const ledgerBals = computeAccountBalances(p.asOf).filter((a) => a.status !== "closed");
+    const ledgerBals = computeAccountBalances(p.asOf).filter((a) => accountIncluded(a, ownerFilter));
     return {
       ...p,
       ledger: ledgerBals.reduce((s, a) => s + a.balance, 0),
-      anchored: computeAnchoredNetWorth(p.asOf),
+      anchored: computeAnchoredNetWorth(p.asOf, ownerFilter),
     };
   });
   const vals = pts.flatMap((p) => [p.ledger, p.anchored]);
@@ -806,15 +821,22 @@ function renderDonutSvg(entries, centerLabel, centerVal) {
 function renderFinanceDashboard(balances) {
   const [fromD, toD] = getPeriodBounds(state.dashPeriod);
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-  const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD);
-  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && t.type === "income");
+  const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
+  const matchDashOwner = (t) => {
+    if (state.dashOwner === "all") return true;
+    const acc = t?.account_id ? accObjMap[t.account_id] : null;
+    return (acc?.owner_person || "Self") === state.dashOwner;
+  };
+  const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD && matchDashOwner(txnMap[s.txn_id]));
+  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && t.type === "income" && matchDashOwner(t));
   const pIncome = pIncomeTxns.reduce((s, t) => s + Number(t.amount || 0), 0);
   const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
   const savRate = pIncome > 0 ? Math.round(((pIncome - pSpend) / pIncome) * 100) : 0;
 
-  const bankCash = balances.filter((a) => a.status !== "closed" && (a.type === "bank" || a.type === "cash")).reduce((s, a) => s + a.balance, 0);
-  const invTotal = balances.filter((a) => a.status !== "closed" && (a.type === "investment" || a.type === "tax_asset")).reduce((s, a) => s + a.balance, 0);
-  const debtTotal = balances.filter((a) => a.status !== "closed" && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
+  const bankCash = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "bank" || a.type === "cash")).reduce((s, a) => s + a.balance, 0);
+  const invTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "investment" || a.type === "tax_asset")).reduce((s, a) => s + a.balance, 0);
+  const debtTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
+  const owners = getAccountOwners();
 
   const pieBuckets = {};
   pSplits.forEach((s) => {
@@ -830,10 +852,17 @@ function renderFinanceDashboard(balances) {
 
   return `
     <div class="stack">
-      <div class="toolbar" style="margin-bottom:0;">
-        ${[["lifetime", "Lifetime"], ["month", "This Month"], ["last_month", "Last Month"], ["quarter", "This Quarter"], ["last_quarter", "Last Quarter"], ["year", "This Year"], ["last_year", "Last Year"]].map(([v, l]) =>
-          `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
-        ).join("")}
+      <div class="toolbar" style="margin-bottom:0;justify-content:space-between;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${[["lifetime", "Lifetime"], ["month", "This Month"], ["last_month", "Last Month"], ["quarter", "This Quarter"], ["last_quarter", "Last Quarter"], ["year", "This Year"], ["last_year", "Last Year"]].map(([v, l]) =>
+            `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
+          ).join("")}
+        </div>
+        ${owners.length > 1 ? `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="chip ${state.dashOwner === "all" ? "active" : ""}" data-downer="all">All Household</button>
+            ${owners.map((o) => `<button class="chip ${state.dashOwner === o ? "active" : ""}" data-downer="${esc(o)}">${esc(o)}</button>`).join("")}
+          </div>` : ""}
       </div>
 
       <div class="grid-3">
@@ -850,7 +879,7 @@ function renderFinanceDashboard(balances) {
             <span><span style="color:var(--soon);font-weight:700;">┈</span> Ledger-Calculated</span>
           </div>
         </div>
-        ${renderNetWorthSvg(fromD, toD)}
+        ${renderNetWorthSvg(fromD, toD, state.dashOwner)}
       </div>
 
       <div class="grid-2">
@@ -884,6 +913,7 @@ function renderFinanceReports() {
   const [fromD, toD] = getReportDateBounds();
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
   const grpMap = Object.fromEntries(state.groups.map((g) => [g.group_id, g.name]));
 
   const rows = state.splits.filter((s) => {
@@ -892,9 +922,11 @@ function renderFinanceReports() {
     if (s.date < fromD || s.date > toD) return false;
     if (state.repGroup && s.group_id !== state.repGroup) return false;
     if (state.repNeed && (s.need_tier || "Essential") !== state.repNeed) return false;
-    if (state.repAccount) {
-      const t = txnMap[s.txn_id] || {};
-      if (t.account_id !== state.repAccount) return false;
+    const t = txnMap[s.txn_id] || {};
+    if (state.repAccount && t.account_id !== state.repAccount) return false;
+    if (state.repOwner) {
+      const owner = (t.account_id ? accObjMap[t.account_id]?.owner_person : "") || "Self";
+      if (owner !== state.repOwner) return false;
     }
     return true;
   });
@@ -915,6 +947,7 @@ function renderFinanceReports() {
     else if (state.repBy === "merchant") addBucket(t.merchant || "No Merchant", r);
     else if (state.repBy === "person") addBucket(r.person || "Unspecified", r);
     else if (state.repBy === "account") addBucket(accMap[t.account_id] || "Paid by Other / Unknown", r);
+    else if (state.repBy === "owner") addBucket((t.account_id ? accObjMap[t.account_id]?.owner_person : "") || "Self", r);
     else if (state.repBy === "group") addBucket(grpMap[r.group_id] || "No Group", r);
     else if (state.repBy.startsWith("tag:")) {
       const tgName = state.repBy.slice(4);
@@ -950,6 +983,7 @@ function renderFinanceReports() {
               <option value="merchant" ${state.repBy === "merchant" ? "selected" : ""}>Merchant</option>
               <option value="person" ${state.repBy === "person" ? "selected" : ""}>Person / Entity</option>
               <option value="account" ${state.repBy === "account" ? "selected" : ""}>Account</option>
+              <option value="owner" ${state.repBy === "owner" ? "selected" : ""}>Account Owner</option>
               <option value="group" ${state.repBy === "group" ? "selected" : ""}>Event / Group</option>
               ${state.tagGroups.map((g) => `<option value="tag:${esc(g.name)}" ${state.repBy === "tag:" + g.name ? "selected" : ""}>Tag: ${esc(g.name)}</option>`).join("")}
             </select>
@@ -967,11 +1001,17 @@ function renderFinanceReports() {
             </select>
           </div>
         </div>
-        <div class="grid-2">
+        <div class="grid-3">
           <div class="form-row"><label>Need Tier</label>
             <select id="repNeed">
               <option value="">All Tiers</option>
               ${NEED_TIERS.map((n) => `<option value="${n}" ${state.repNeed === n ? "selected" : ""}>${n}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row"><label>Account Owner</label>
+            <select id="repOwner">
+              <option value="">All Owners</option>
+              ${getAccountOwners().map((o) => `<option value="${esc(o)}" ${state.repOwner === o ? "selected" : ""}>${esc(o)}</option>`).join("")}
             </select>
           </div>
           <div class="form-row" style="justify-content:flex-end;">
@@ -1023,7 +1063,7 @@ function renderFinanceReports() {
 function renderFinance(root) {
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
   const balances = computeAccountBalances();
-  const netWorth = balances.filter((a) => a.status !== "closed").reduce((s, a) => s + a.balance, 0);
+  const netWorth = balances.filter((a) => accountIncluded(a, "all")).reduce((s, a) => s + a.balance, 0);
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
   const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income").reduce((a, b) => a + b.amount, 0);
   const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"));
@@ -1154,10 +1194,11 @@ function renderFinance(root) {
           const bad = wins.filter((w) => w.mismatch);
           return `
           <div class="card" style="display:flex;flex-direction:column;gap:8px;opacity:${a.status === "closed" ? "0.6" : "1"};">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
               <strong>${esc(a.name)}</strong>
               <span class="tag tag-Low">${esc(a.type)}${a.status === "closed" ? " · closed" : ""}</span>
             </div>
+            <div class="muted" style="font-size:11.5px;">Owner: <strong>${esc(a.owner_person || "Self")}</strong>${(a.exclude_net_worth === "true" || a.exclude_net_worth === true) ? ` · <span style="color:var(--soon);">Excluded from Net Worth</span>` : ""}</div>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
             <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
             ${a.type === "credit_card" && a.credit_limit ? `<div class="muted">Limit: ${fmtINR(a.credit_limit)} · Due day ${esc(a.due_day || "—")}</div>` : ""}
@@ -1315,6 +1356,7 @@ function renderFinance(root) {
   if ($("btnManagePeople")) $("btnManagePeople").onclick = () => setRoute("people");
   if ($("btnAddGroup")) $("btnAddGroup").onclick = () => openNewGroupDrawer();
   root.querySelectorAll("[data-dper]").forEach((b) => { b.onclick = () => { state.dashPeriod = b.dataset.dper; render(); }; });
+  root.querySelectorAll("[data-downer]").forEach((b) => { b.onclick = () => { state.dashOwner = b.dataset.downer; render(); }; });
   root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
   root.querySelectorAll("[data-rper]").forEach((b) => { b.onclick = () => { state.repPeriod = b.dataset.rper; state.repDrillKey = null; render(); }; });
   if ($("repFrom")) $("repFrom").onchange = (e) => { state.repFrom = e.target.value; render(); };
@@ -1322,6 +1364,7 @@ function renderFinance(root) {
   if ($("repBy")) $("repBy").onchange = (e) => { state.repBy = e.target.value; state.repDrillKey = null; render(); };
   if ($("repGroup")) $("repGroup").onchange = (e) => { state.repGroup = e.target.value; state.repDrillKey = null; render(); };
   if ($("repAccount")) $("repAccount").onchange = (e) => { state.repAccount = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repOwner")) $("repOwner").onchange = (e) => { state.repOwner = e.target.value; state.repDrillKey = null; render(); };
   if ($("repNeed")) $("repNeed").onchange = (e) => { state.repNeed = e.target.value; state.repDrillKey = null; render(); };
   root.querySelectorAll("[data-rdrill]").forEach((el) => { el.onclick = () => { state.repDrillKey = el.dataset.rdrill; render(); }; });
   if ($("repClearDrill")) $("repClearDrill").onclick = () => { state.repDrillKey = null; render(); };
@@ -1352,7 +1395,7 @@ function renderPeople(root) {
     if (state.peopleFilter === "archived") return isArch;
     if (isArch) return false;
     if (state.peopleFilter !== "all" && (p.kind || "person") !== state.peopleFilter) return false;
-    if (q && !`${p.name} ${p.note || ""} ${p.kind || ""}`.toLowerCase().includes(q)) return false;
+    if (q && !`${p.name} ${p.note || ""} ${p.kind || ""} ${p.relationship || ""} ${p.phone || ""} ${p.email || ""} ${p.upi_id || ""} ${p.tax_id || ""}`.toLowerCase().includes(q)) return false;
     return true;
   });
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
@@ -1388,9 +1431,16 @@ function renderPeople(root) {
                 <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
                     <strong>${esc(p.name)}</strong>
-                    <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                      ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
+                      <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+                    </div>
                   </div>
                   ${p.note ? `<div class="muted" style="font-size:12.5px;">${esc(p.note)}</div>` : ""}
+                  ${[p.phone && `📞 ${p.phone}`, p.email && `✉ ${p.email}`, p.upi_id && `UPI: ${p.upi_id}`, p.tax_id && `ID: ${p.tax_id}`, p.important_date && `📅 ${p.important_date}`, p.address && `📍 ${p.address}`].filter(Boolean).length
+                    ? `<div class="muted" style="font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px;">${[p.phone && `📞 ${esc(p.phone)}`, p.email && `✉ ${esc(p.email)}`, p.upi_id && `UPI: ${esc(p.upi_id)}`, p.tax_id && `ID: ${esc(p.tax_id)}`, p.important_date && `📅 ${esc(p.important_date)}`, p.address && `📍 ${esc(p.address)}`].filter(Boolean).join(" · ")}</div>`
+                    : ""}
+                  ${p.website ? `<div><a href="${esc(p.website)}" target="_blank" rel="noopener" style="font-size:11.5px;color:var(--accent);">${esc(p.website)}</a></div>` : ""}
                   <div class="muted" style="font-size:12px;">
                     ${incSum > 0 ? `Income: ${fmtINR(incSum)} · ` : ""}
                     ${expSum > 0 ? `Spend: ${fmtINR(expSum)} · ` : ""}
@@ -1410,15 +1460,7 @@ function renderPeople(root) {
   $("peopleSearch").oninput = (e) => { state.peopleSearch = e.target.value; render(); };
   $("btnAddPersonOS").onclick = () => openPeopleDrawer();
   root.querySelectorAll("[data-os-ed-per]").forEach((b) => {
-    b.onclick = async () => {
-      const p = state.people.find((x) => x.person_id === b.dataset.osEdPer);
-      const nextKind = prompt(`Kind for ${p.name} (${ENTITY_KINDS.join(" / ")}):`, p.kind || "person");
-      if (nextKind === null) return;
-      const nextNote = prompt(`Note for ${p.name}:`, p.note || "");
-      if (nextNote === null) return;
-      await state.adapter.updatePerson(p.person_id, { kind: ENTITY_KINDS.includes(nextKind.trim()) ? nextKind.trim() : "entity", note: nextNote.trim() });
-      await loadAll();
-    };
+    b.onclick = () => openEditPersonDrawer(b.dataset.osEdPer);
   });
   root.querySelectorAll("[data-os-arch-per]").forEach((b) => {
     b.onclick = async () => {
@@ -1852,9 +1894,19 @@ function openSplitDrawer(txnId) {
   renderSplitBody();
 }
 
+function renderOwnerOptions(selected = "Self") {
+  const names = new Set(["Self"]);
+  state.people.filter((p) => (p.status || "active") !== "archived").forEach((p) => names.add(p.name));
+  if (selected) names.add(selected);
+  return [...names].map((n) => `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n)}</option>`).join("");
+}
+
 function openNewAccountDrawer() {
   openDrawer("Add Account", `
-    <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., HDFC Credit Card" /></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., HDFC Credit Card" /></div>
+      <div class="form-row"><label>Account Owner</label><select id="acOwner">${renderOwnerOptions("Self")}</select></div>
+    </div>
     <div class="grid-3">
       <div class="form-row"><label>Type</label><select id="acType"><option value="bank">Bank</option><option value="credit_card">Credit Card</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="investment">Investment</option><option value="loan">Loan</option></select></div>
       <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="acOpen" value="0" /></div>
@@ -1865,6 +1917,7 @@ function openNewAccountDrawer() {
       <div class="form-row"><label>Billing Day</label><input type="number" id="acBill" placeholder="e.g. 15" /></div>
       <div class="form-row"><label>Due Day</label><input type="number" id="acDue" placeholder="e.g. 5" /></div>
     </div>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="acExcl" /> Exclude from Net Worth</label>
     <button class="btn btn-primary" id="acSave">Add Account</button>
   `);
   $("acSave").onclick = async () => {
@@ -1873,7 +1926,7 @@ function openNewAccountDrawer() {
     await state.adapter.addAccount({
       name, type: $("acType").value, opening_balance: Number($("acOpen").value || 0),
       credit_limit: Number($("acLim").value || 0), billing_day: $("acBill").value, due_day: $("acDue").value,
-      checkin_cadence: $("acCad").value,
+      checkin_cadence: $("acCad").value, owner_person: $("acOwner").value, exclude_net_worth: $("acExcl").checked,
     });
     closeDrawer();
     toast("Account added");
@@ -2128,85 +2181,122 @@ function openTagGroupsDrawer() {
   };
 }
 
-function openPeopleDrawer() {
-  openDrawer("People & Entities", `
-    <p class="muted">Manage friends, family, companies (e.g., employer for Salary), landlords, or other entities.</p>
-    <div class="stack" style="gap:8px;max-height:320px;overflow-y:auto;">
-      ${state.people.length === 0 ? `<p class="muted">No people or entities yet.</p>` : state.people.map((p) => {
-        const archived = (p.status || "active") === "archived";
-        return `
-        <div class="card" style="padding:10px;opacity:${archived ? "0.55" : "1"};display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div>
-            <strong>${esc(p.name)}</strong>
-            <span class="tag tag-Low">${esc(p.kind || "person")}</span>
-            ${p.note ? `<div class="muted" style="font-size:12px;">${esc(p.note)}</div>` : ""}
-          </div>
-          <div style="display:flex;gap:4px;">
-            <button class="btn btn-ghost btn-sm" data-ed-per="${esc(p.person_id)}">Edit</button>
-            <button class="btn btn-ghost btn-sm" data-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
-          </div>
-        </div>`;
-      }).join("")}
+function openEditPersonDrawer(personId) {
+  const p = state.people.find((x) => x.person_id === personId);
+  if (!p) return;
+  openDrawer(`Edit — ${p.name}`, `
+    <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
+    <div class="grid-3">
+      <div class="form-row"><label>Name</label><input type="text" id="epName" value="${esc(p.name)}" /></div>
+      <div class="form-row"><label>Kind</label><select id="epKind">${ENTITY_KINDS.map((k) => `<option value="${k}" ${(p.kind || "person") === k ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+      <div class="form-row"><label>Relationship</label><input type="text" list="relPresets" id="epRel" value="${esc(p.relationship || "")}" placeholder="e.g., Spouse, Employer" /></div>
     </div>
-    <hr style="border:0;border-top:1px solid var(--rule);" />
-    <strong style="font-size:13px;">Add Person or Entity</strong>
     <div class="grid-2">
-      <div class="form-row"><label>Name</label><input type="text" id="perName" placeholder="e.g., Acme Corp or Rahul" /></div>
-      <div class="form-row"><label>Kind</label>
-        <select id="perKind">${ENTITY_KINDS.map((k) => `<option value="${k}">${k}</option>`).join("")}</select>
-      </div>
+      <div class="form-row"><label>Phone</label><input type="text" id="epPhone" value="${esc(p.phone || "")}" placeholder="+91 ..." /></div>
+      <div class="form-row"><label>Email</label><input type="email" id="epEmail" value="${esc(p.email || "")}" placeholder="name@example.com" /></div>
     </div>
+    <div class="grid-2">
+      <div class="form-row"><label>UPI ID</label><input type="text" id="epUpi" value="${esc(p.upi_id || "")}" placeholder="e.g., name@okicici" /></div>
+      <div class="form-row"><label>PAN / Tax ID / GSTIN</label><input type="text" id="epTax" value="${esc(p.tax_id || "")}" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Important Date</label><input type="date" id="epDate" value="${esc(p.important_date || "")}" /></div>
+      <div class="form-row"><label>Website / Portal URL</label><input type="url" id="epWeb" value="${esc(p.website || "")}" placeholder="https://..." /></div>
+    </div>
+    <div class="form-row"><label>Address / City</label><input type="text" id="epAddr" value="${esc(p.address || "")}" /></div>
+    <div class="form-row"><label>Note</label><input type="text" id="epNote" value="${esc(p.note || "")}" /></div>
+    <button class="btn btn-primary" id="epSave">Save Changes</button>
+  `);
+  $("epSave").onclick = async () => {
+    const name = $("epName").value.trim();
+    if (!name) return toast("Name required");
+    await state.adapter.updatePerson(personId, {
+      name,
+      kind: $("epKind").value,
+      relationship: $("epRel").value.trim(),
+      phone: $("epPhone").value.trim(),
+      email: $("epEmail").value.trim(),
+      upi_id: $("epUpi").value.trim(),
+      tax_id: $("epTax").value.trim(),
+      important_date: $("epDate").value,
+      website: $("epWeb").value.trim(),
+      address: $("epAddr").value.trim(),
+      note: $("epNote").value.trim(),
+    });
+    closeDrawer();
+    toast("Updated");
+    await loadAll();
+  };
+}
+
+function openPeopleDrawer() {
+  openDrawer("Add Person / Entity", `
+    <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
+    <div class="grid-3">
+      <div class="form-row"><label>Name</label><input type="text" id="perName" placeholder="e.g., Acme Corp or Neha" /></div>
+      <div class="form-row"><label>Kind</label><select id="perKind">${ENTITY_KINDS.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
+      <div class="form-row"><label>Relationship</label><input type="text" list="relPresets" id="perRel" placeholder="e.g., Spouse, Employer" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Phone</label><input type="text" id="perPhone" placeholder="+91 ..." /></div>
+      <div class="form-row"><label>Email</label><input type="email" id="perEmail" placeholder="name@example.com" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>UPI ID</label><input type="text" id="perUpi" placeholder="e.g., name@okicici" /></div>
+      <div class="form-row"><label>PAN / Tax ID / GSTIN</label><input type="text" id="perTax" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Important Date</label><input type="date" id="perDate" /></div>
+      <div class="form-row"><label>Website / Portal URL</label><input type="url" id="perWeb" placeholder="https://..." /></div>
+    </div>
+    <div class="form-row"><label>Address / City</label><input type="text" id="perAddr" /></div>
     <div class="form-row"><label>Note (optional)</label><input type="text" id="perNote" placeholder="e.g., Employer, Landlord" /></div>
     <button class="btn btn-primary" id="perSave">Add Person / Entity</button>
   `);
-  $("drawerBody").querySelectorAll("[data-ed-per]").forEach((b) => {
-    b.onclick = async () => {
-      const p = state.people.find((x) => x.person_id === b.dataset.edPer);
-      const nextKind = prompt(`Kind for ${p.name} (${ENTITY_KINDS.join(" / ")}):`, p.kind || "person");
-      if (nextKind === null) return;
-      const nextNote = prompt(`Note for ${p.name}:`, p.note || "");
-      if (nextNote === null) return;
-      await state.adapter.updatePerson(p.person_id, { kind: ENTITY_KINDS.includes(nextKind.trim()) ? nextKind.trim() : "entity", note: nextNote.trim() });
-      await loadAll();
-      openPeopleDrawer();
-    };
-  });
-  $("drawerBody").querySelectorAll("[data-arch-per]").forEach((b) => {
-    b.onclick = async () => {
-      const p = state.people.find((x) => x.person_id === b.dataset.archPer);
-      await state.adapter.updatePerson(p.person_id, { status: (p.status || "active") === "archived" ? "active" : "archived" });
-      await loadAll();
-      openPeopleDrawer();
-    };
-  });
   $("perSave").onclick = async () => {
     const name = $("perName").value.trim();
     if (!name) return toast("Name required");
-    await state.adapter.addPerson(name, $("perNote").value.trim(), $("perKind").value);
+    await state.adapter.addPerson(name, $("perNote").value.trim(), $("perKind").value, {
+      relationship: $("perRel").value.trim(),
+      phone: $("perPhone").value.trim(),
+      email: $("perEmail").value.trim(),
+      upi_id: $("perUpi").value.trim(),
+      tax_id: $("perTax").value.trim(),
+      important_date: $("perDate").value,
+      website: $("perWeb").value.trim(),
+      address: $("perAddr").value.trim(),
+    });
+    closeDrawer();
     toast("Added");
     await loadAll();
-    openPeopleDrawer();
   };
 }
 
 function openEditAccountDrawer(accountId) {
   const acc = state.accounts.find((a) => a.account_id === accountId);
   if (!acc) return;
+  const isExcl = acc.exclude_net_worth === "true" || acc.exclude_net_worth === true;
   openDrawer("Edit Account", `
-    <div class="form-row"><label>Account Name</label><input type="text" id="eaName" value="${esc(acc.name)}" /></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Account Name</label><input type="text" id="eaName" value="${esc(acc.name)}" /></div>
+      <div class="form-row"><label>Account Owner</label><select id="eaOwner">${renderOwnerOptions(acc.owner_person || "Self")}</select></div>
+    </div>
     <div class="grid-3">
       <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="eaOpen" value="${esc(acc.opening_balance || 0)}" /></div>
       <div class="form-row"><label>Check-in Cadence</label><select id="eaCad">${CHECKIN_CADENCES.map((c) => `<option ${c === (acc.checkin_cadence || "off") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
       <div class="form-row"><label>Status</label><select id="eaStatus"><option value="active" ${acc.status === "active" ? "selected" : ""}>active</option><option value="closed" ${acc.status === "closed" ? "selected" : ""}>closed</option></select></div>
     </div>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="eaExcl" ${isExcl ? "checked" : ""} /> Exclude from Net Worth</label>
     <button class="btn btn-primary" id="eaSave">Save Account</button>
   `);
   $("eaSave").onclick = async () => {
     await state.adapter.updateAccount(accountId, {
       name: $("eaName").value.trim(),
+      owner_person: $("eaOwner").value,
       opening_balance: Number($("eaOpen").value || 0),
       checkin_cadence: $("eaCad").value,
       status: $("eaStatus").value,
+      exclude_net_worth: $("eaExcl").checked ? "true" : "",
     });
     closeDrawer();
     toast("Account updated");
