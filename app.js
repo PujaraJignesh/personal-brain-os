@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=5";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=5";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=5";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=6";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=6";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=6";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -869,10 +869,10 @@ function openNewTxnDrawer(prefillDesc = "", prefillAmt = "", inboxId = null) {
   openDrawer("Log Transaction", `
     <div class="grid-2">
       <div class="form-row"><label>Date</label><input type="date" id="txDate" value="${todayISO()}" /></div>
-      <div class="form-row"><label>Type</label>
+      <div class="form-row"><label>Direction</label>
         <select id="txType">
-          <option value="expense">Expense (You paid)</option>
-          <option value="income">Income (Received)</option>
+          <option value="expense">Money Out (Debit)</option>
+          <option value="income">Money In (Credit)</option>
           <option value="iou_paid_by_other">Paid by Someone Else (IOU)</option>
         </select>
       </div>
@@ -956,23 +956,23 @@ function openSplitDrawer(txnId) {
 
       <div class="stack" id="splitRows">
         ${rows.map((r, idx) => {
+          const isSelf = (r.owner || "self") === "self";
           const activeTags = new Set((r.tags || "").split(",").map((x) => x.trim()).filter(Boolean));
-          const relevantGroups = state.tagGroups.filter((g) => !g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category));
+          const relevantGroups = isSelf ? state.tagGroups.filter((g) => !g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category)) : [];
           return `
           <div class="split-row" data-idx="${idx}">
             <div class="grid-2">
-              <div class="form-row"><label>Title</label><input type="text" data-f="title" value="${esc(r.title)}" /></div>
+              <div class="form-row"><label>Title / Note</label><input type="text" data-f="title" value="${esc(r.title)}" /></div>
               <div class="form-row"><label>Amount</label><input type="number" step="0.01" data-f="amount" value="${esc(r.amount)}" /></div>
             </div>
             <div class="grid-3">
-              <div class="form-row"><label>Category</label><select data-f="category">${EXPENSE_CATEGORIES.map((c) => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
-              <div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>
               <div class="form-row"><label>Owner</label><select data-f="owner">${SPLIT_OWNERS.map((o) => `<option ${o === r.owner ? "selected" : ""}>${o}</option>`).join("")}</select></div>
+              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category">${EXPENSE_CATEGORIES.map((c) => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+              ${isSelf
+                ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
+                : `<div class="form-row"><label>Person</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person)}" placeholder="Who?" /></div>`}
             </div>
-            <div class="grid-2">
-              <div class="form-row"><label>Person (if receivable/payable)</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person)}" placeholder="Optional" /></div>
-              <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${state.groups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
-            </div>
+            <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${state.groups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             ${relevantGroups.map((g) => `
               <div class="pill-row">
                 <span class="muted" style="font-size:11px;">${esc(g.name)}:</span>
@@ -988,6 +988,7 @@ function openSplitDrawer(txnId) {
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline btn-sm" id="addSplitRow">+ Add Split</button>
+        <button class="btn btn-outline btn-sm" id="splitEquallyBtn">Split Equally w/ Friends</button>
         <button class="btn btn-primary" id="saveSplits" style="margin-left:auto;">Save Splits</button>
       </div>
 
@@ -1007,7 +1008,7 @@ function openSplitDrawer(txnId) {
       el.querySelectorAll("[data-f]").forEach((inp) => {
         const handler = () => {
           rows[idx][inp.dataset.f] = inp.dataset.f === "amount" ? Number(inp.value) : inp.value;
-          if (inp.dataset.f === "category") { renderSplitBody(); return; }
+          if (inp.dataset.f === "category" || inp.dataset.f === "owner") { renderSplitBody(); return; }
           const newRem = Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0);
           const banner = $("drawerBody").querySelector(".awareness-banner");
           banner.className = `awareness-banner ${Math.abs(newRem) < 0.01 ? "ok" : "warn"}`;
@@ -1029,6 +1030,20 @@ function openSplitDrawer(txnId) {
     $("addSplitRow").onclick = () => {
       const remNow = Math.max(0, Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0));
       rows.push({ title: "", amount: remNow, category: "Other", owner: "self", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" });
+      renderSplitBody();
+    };
+
+    $("splitEquallyBtn").onclick = () => {
+      const names = prompt("Enter friend names separated by commas (Me is included automatically):", "Rahul");
+      if (names === null) return;
+      const friends = names.split(",").map((s) => s.trim()).filter(Boolean);
+      const count = friends.length + 1;
+      const share = Math.round((Number(txn.amount) / count) * 100) / 100;
+      const selfShare = Math.round((Number(txn.amount) - share * friends.length) * 100) / 100;
+      rows = [
+        { title: txn.raw_description, amount: selfShare, category: "Food", owner: "self", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" },
+        ...friends.map((f) => ({ title: txn.raw_description, amount: share, category: "Other", owner: "receivable", person: f, need_tier: "Essential", tags: "", group_id: txn.group_id || "" })),
+      ];
       renderSplitBody();
     };
 
