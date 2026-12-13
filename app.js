@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=28";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=28";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=28";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=29";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=29";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=29";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -2962,6 +2962,11 @@ function parseBankPdfPages(pagesItems) {
           .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
           .replace(/\s+/g, " ")
           .trim();
+
+        if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(desc)) {
+          if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
+          continue;
+        }
 
         txns.push({ date: dateVal, description: desc, amount, direction, include: amount > 0 });
       } else if (txns.length > 0 && fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
