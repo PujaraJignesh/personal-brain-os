@@ -26,13 +26,15 @@ export class GoogleSheetsAdapter {
   constructor(clientId) {
     this.mode = "google";
     this.clientId = clientId;
-    this.token = null;
+    const exp = Number(localStorage.getItem("pbos_google_token_exp") || 0);
+    this.token = exp > Date.now() ? localStorage.getItem("pbos_google_token") : null;
     this.spreadsheetId = localStorage.getItem("pbos_sheet_id") || null;
     this.attachFolderId = localStorage.getItem("pbos_attach_folder_id") || null;
   }
 
   async _auth() {
-    if (this.token) return this.token;
+    const exp = Number(localStorage.getItem("pbos_google_token_exp") || 0);
+    if (this.token && exp > Date.now()) return this.token;
     if (!window.google?.accounts?.oauth2) throw new Error("Google Identity Services script not loaded.");
     return new Promise((resolve, reject) => {
       const client = window.google.accounts.oauth2.initTokenClient({
@@ -40,7 +42,13 @@ export class GoogleSheetsAdapter {
         scope: SCOPE,
         callback: (resp) => {
           if (resp.error) reject(new Error(resp.error));
-          else { this.token = resp.access_token; resolve(this.token); }
+          else {
+            this.token = resp.access_token;
+            const ttlMs = (Number(resp.expires_in || 3600) - 60) * 1000;
+            localStorage.setItem("pbos_google_token", this.token);
+            localStorage.setItem("pbos_google_token_exp", String(Date.now() + ttlMs));
+            resolve(this.token);
+          }
         },
       });
       client.requestAccessToken({ prompt: "" });
@@ -60,6 +68,8 @@ export class GoogleSheetsAdapter {
     });
     if (res.status === 401) {
       this.token = null;
+      localStorage.removeItem("pbos_google_token");
+      localStorage.removeItem("pbos_google_token_exp");
       return this._fetch(url, options);
     }
     if (!res.ok) {
