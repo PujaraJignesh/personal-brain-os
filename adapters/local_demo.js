@@ -254,14 +254,22 @@ export class LocalDemoAdapter {
   }
 
   async listPeople() { return readTab("People"); }
-  async addPerson(name, note = "") {
+  async addPerson(name, note = "", kind = "person") {
     const rows = readTab("People");
     const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
     if (existing) return existing;
-    const row = { person_id: uid("per"), name: name.trim(), note, status: "active" };
+    const row = { person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person" };
     rows.push(row);
     writeTab("People", rows);
     return row;
+  }
+  async updatePerson(personId, patch) {
+    const rows = readTab("People");
+    const p = rows.find((x) => x.person_id === personId);
+    if (!p) throw new Error("Person/Entity not found");
+    Object.assign(p, patch);
+    writeTab("People", rows);
+    return p;
   }
   async updatePerson(personId, patch) {
     const rows = readTab("People");

@@ -25,7 +25,7 @@ export const HEADERS = {
   Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day", "checkin_cadence"],
   BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time"],
   ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
-  People: ["person_id", "name", "note", "status"],
+  People: ["person_id", "name", "note", "status", "kind"],
   Groups: ["group_id", "name", "type", "status"],
   Categories: ["category_id", "name", "parent_id", "kind", "status"],
   TagGroups: ["tag_group_id", "name", "values", "suggested_categories", "status"],
@@ -100,6 +100,7 @@ export const DOMAINS = ["Health", "Finance", "Admin", "Home", "Travel", "Learnin
 export const EXPENSE_CATEGORIES = ["Food", "Groceries", "Fuel", "Transport", "Bills & Utilities", "Health", "Maintenance", "Shopping", "Subscriptions", "Travel", "Entertainment", "Other"];
 export const NEED_TIERS = ["Essential", "Lifestyle", "Occasion"];
 export const SPLIT_OWNERS = ["self", "receivable", "payable"];
+export const ENTITY_KINDS = ["person", "company", "entity"];
 export const TXN_TYPES = ["expense", "income", "transfer", "cc_payment", "iou_paid_by_other", "settlement"];
 export const CHECKIN_CADENCES = ["off", "daily", "weekly", "monthly"];
 

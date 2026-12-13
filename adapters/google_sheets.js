@@ -325,11 +325,19 @@ export class GoogleSheetsAdapter {
   }
 
   async listPeople() { return this._readTab("People"); }
-  async addPerson(name, note = "") {
+  async addPerson(name, note = "", kind = "person") {
     const rows = await this._readTab("People");
     const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
     if (existing) return existing;
-    return this._appendRow("People", { person_id: uid("per"), name: name.trim(), note, status: "active" });
+    return this._appendRow("People", { person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person" });
+  }
+  async updatePerson(personId, patch) {
+    const rows = await this._readTab("People");
+    const p = rows.find((x) => x.person_id === personId);
+    if (!p) throw new Error("Person/Entity not found");
+    Object.assign(p, patch);
+    await this._overwriteTab("People", rows);
+    return p;
   }
   async updatePerson(personId, patch) {
     const rows = await this._readTab("People");

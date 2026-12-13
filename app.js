@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=15";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=15";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=15";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=16";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=16";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=16";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -901,6 +901,7 @@ function renderFinanceReports() {
     else if (state.repBy === "subcategory") addBucket(`${r.category || "Other"} → ${r.subcategory || "—"}`, r);
     else if (state.repBy === "need_tier") addBucket(r.need_tier || "Essential", r);
     else if (state.repBy === "merchant") addBucket(t.merchant || "No Merchant", r);
+    else if (state.repBy === "person") addBucket(r.person || "Unspecified", r);
     else if (state.repBy === "account") addBucket(accMap[t.account_id] || "Paid by Other / Unknown", r);
     else if (state.repBy === "group") addBucket(grpMap[r.group_id] || "No Group", r);
     else if (state.repBy.startsWith("tag:")) {
@@ -935,6 +936,7 @@ function renderFinanceReports() {
               <option value="subcategory" ${state.repBy === "subcategory" ? "selected" : ""}>Category → Subcategory</option>
               <option value="need_tier" ${state.repBy === "need_tier" ? "selected" : ""}>Need Tier (Essential/Lifestyle)</option>
               <option value="merchant" ${state.repBy === "merchant" ? "selected" : ""}>Merchant</option>
+              <option value="person" ${state.repBy === "person" ? "selected" : ""}>Person / Entity</option>
               <option value="account" ${state.repBy === "account" ? "selected" : ""}>Account</option>
               <option value="group" ${state.repBy === "group" ? "selected" : ""}>Event / Group</option>
               ${state.tagGroups.map((g) => `<option value="tag:${esc(g.name)}" ${state.repBy === "tag:" + g.name ? "selected" : ""}>Tag: ${esc(g.name)}</option>`).join("")}
@@ -1090,14 +1092,19 @@ function renderFinance(root) {
       byGroup[s.group_id].count++;
     });
 
+    const entities = state.people.filter((p) => (p.status || "active") !== "archived" && (p.kind === "company" || p.kind === "entity"));
+    const txnMapRec = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
     bodyHtml = `
       <div class="stack">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <h3>People (Bidirectional IOUs)</h3>
-          <button class="btn btn-outline btn-sm" id="btnAddGroup">+ New Group</button>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-outline btn-sm" id="btnManagePeople">People &amp; Entities</button>
+            <button class="btn btn-outline btn-sm" id="btnAddGroup">+ New Group</button>
+          </div>
         </div>
         ${people.length === 0
-          ? `<div class="card"><p class="muted">No open IOUs. Split a transaction with Owner = "receivable" or "payable" + Person.</p></div>`
+          ? `<div class="card"><p class="muted">No open IOUs. Split a transaction with Owner = "receivable" or "payable" + Person / Entity.</p></div>`
           : `<div class="grid-2">
               ${people.map((p) => `
                 <div class="card stack" style="gap:10px;">
@@ -1116,6 +1123,26 @@ function renderFinance(root) {
                   </div>
                   <button class="btn btn-primary btn-sm" data-settle-person="${esc(p.person)}" style="align-self:flex-start;">Settle Up</button>
                 </div>`).join("")}
+            </div>`}
+        <h3>Companies &amp; Entities</h3>
+        ${entities.length === 0
+          ? `<div class="card"><p class="muted">No companies or entities yet. Click <strong>People &amp; Entities</strong> to add your employer or other entities, or type a name when categorizing Salary.</p></div>`
+          : `<div class="grid-3">
+              ${entities.map((e) => {
+                const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === e.name.trim().toLowerCase());
+                const incSum = linked.filter((s) => txnMapRec[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
+                const expSum = linked.filter((s) => txnMapRec[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+                return `
+                  <div class="card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;">
+                      <strong>${esc(e.name)}</strong>
+                      <span class="tag tag-Low">${esc(e.kind || "entity")}</span>
+                    </div>
+                    <div class="muted" style="font-size:12px;margin-top:4px;">
+                      Income: ${fmtINR(incSum)} · Spend: ${fmtINR(expSum)}${e.note ? ` · ${esc(e.note)}` : ""}
+                    </div>
+                  </div>`;
+              }).join("")}
             </div>`}
         <h3>Groups</h3>
         <div class="grid-3">
@@ -1167,6 +1194,7 @@ function renderFinance(root) {
   root.querySelectorAll("[data-edit-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.editAcc); });
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
   root.querySelectorAll("[data-settle-person]").forEach((b) => { b.onclick = () => openSettleDrawer(b.dataset.settlePerson); });
+  if ($("btnManagePeople")) $("btnManagePeople").onclick = () => openPeopleDrawer();
   if ($("btnAddGroup")) $("btnAddGroup").onclick = () => openNewGroupDrawer();
   root.querySelectorAll("[data-dper]").forEach((b) => { b.onclick = () => { state.dashPeriod = b.dataset.dper; render(); }; });
   root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
@@ -1367,7 +1395,7 @@ function openSplitDrawer(txnId) {
     const totalSplit = rows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const rem = Number(txn.amount) - totalSplit;
     const atts = state.attachments.filter((a) => a.parent_id === txnId);
-    const peopleOpts = state.people.map((p) => `<option value="${esc(p.name)}"></option>`).join("");
+    const peopleOpts = state.people.filter((p) => (p.status || "active") !== "archived").map((p) => `<option value="${esc(p.name)}">${esc(p.kind && p.kind !== "person" ? `(${p.kind})` : "")}</option>`).join("");
 
     $("drawerBody").innerHTML = `
       <datalist id="peopleList">${peopleOpts}</datalist>
@@ -1409,10 +1437,11 @@ function openSplitDrawer(txnId) {
                 ${selCatObj ? `<option value="__new__">+ Add subcategory...</option>` : ""}
               </select></div>
             </div>
-            <div class="grid-2">
+            <div class="grid-3">
               ${isSelf && !isIncome
                 ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
-                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Person</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person)}" placeholder="Who?" /></div>`}
+                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Owner</label><input type="text" value="${esc(r.owner)}" disabled /></div>`}
+              <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person || "")}" placeholder="${isIncome ? "e.g., Company Name" : isSelf ? "Optional (e.g., Landlord)" : "Who?"}" /></div>
               <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             </div>
             ${relevantGroups.map((g) => `
@@ -1504,7 +1533,7 @@ function openSplitDrawer(txnId) {
 
     $("saveSplits").onclick = async () => {
       for (const r of rows) {
-        if (r.person && r.person.trim()) await state.adapter.addPerson(r.person.trim());
+        if (r.person && r.person.trim()) await state.adapter.addPerson(r.person.trim(), "", isIncome ? "company" : "person");
       }
       await state.adapter.saveTransactionSplits(txnId, rows);
       closeDrawer();
@@ -1805,6 +1834,67 @@ function openTagGroupsDrawer() {
     toast("Tag group added");
     await loadAll();
     openTagGroupsDrawer();
+  };
+}
+
+function openPeopleDrawer() {
+  openDrawer("People & Entities", `
+    <p class="muted">Manage friends, family, companies (e.g., employer for Salary), landlords, or other entities.</p>
+    <div class="stack" style="gap:8px;max-height:320px;overflow-y:auto;">
+      ${state.people.length === 0 ? `<p class="muted">No people or entities yet.</p>` : state.people.map((p) => {
+        const archived = (p.status || "active") === "archived";
+        return `
+        <div class="card" style="padding:10px;opacity:${archived ? "0.55" : "1"};display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <strong>${esc(p.name)}</strong>
+            <span class="tag tag-Low">${esc(p.kind || "person")}</span>
+            ${p.note ? `<div class="muted" style="font-size:12px;">${esc(p.note)}</div>` : ""}
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-ghost btn-sm" data-ed-per="${esc(p.person_id)}">Edit</button>
+            <button class="btn btn-ghost btn-sm" data-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
+          </div>
+        </div>`;
+      }).join("")}
+    </div>
+    <hr style="border:0;border-top:1px solid var(--rule);" />
+    <strong style="font-size:13px;">Add Person or Entity</strong>
+    <div class="grid-2">
+      <div class="form-row"><label>Name</label><input type="text" id="perName" placeholder="e.g., Acme Corp or Rahul" /></div>
+      <div class="form-row"><label>Kind</label>
+        <select id="perKind">${ENTITY_KINDS.map((k) => `<option value="${k}">${k}</option>`).join("")}</select>
+      </div>
+    </div>
+    <div class="form-row"><label>Note (optional)</label><input type="text" id="perNote" placeholder="e.g., Employer, Landlord" /></div>
+    <button class="btn btn-primary" id="perSave">Add Person / Entity</button>
+  `);
+  $("drawerBody").querySelectorAll("[data-ed-per]").forEach((b) => {
+    b.onclick = async () => {
+      const p = state.people.find((x) => x.person_id === b.dataset.edPer);
+      const nextKind = prompt(`Kind for ${p.name} (${ENTITY_KINDS.join(" / ")}):`, p.kind || "person");
+      if (nextKind === null) return;
+      const nextNote = prompt(`Note for ${p.name}:`, p.note || "");
+      if (nextNote === null) return;
+      await state.adapter.updatePerson(p.person_id, { kind: ENTITY_KINDS.includes(nextKind.trim()) ? nextKind.trim() : "entity", note: nextNote.trim() });
+      await loadAll();
+      openPeopleDrawer();
+    };
+  });
+  $("drawerBody").querySelectorAll("[data-arch-per]").forEach((b) => {
+    b.onclick = async () => {
+      const p = state.people.find((x) => x.person_id === b.dataset.archPer);
+      await state.adapter.updatePerson(p.person_id, { status: (p.status || "active") === "archived" ? "active" : "archived" });
+      await loadAll();
+      openPeopleDrawer();
+    };
+  });
+  $("perSave").onclick = async () => {
+    const name = $("perName").value.trim();
+    if (!name) return toast("Name required");
+    await state.adapter.addPerson(name, $("perNote").value.trim(), $("perKind").value);
+    toast("Added");
+    await loadAll();
+    openPeopleDrawer();
   };
 }
 
