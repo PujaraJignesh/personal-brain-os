@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=10";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=10";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=10";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=11";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=11";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=11";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -19,8 +19,18 @@ const state = {
   taskFilterPriority: "All",
   taskSearch: "",
   showSnoozed: false,
-  financeView: "ledger", // ledger | accounts | receivables
+  financeView: "ledger", // ledger | dashboard | reports | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
+  dashPeriod: "month", // month | last_month | quarter | last_quarter | year | last_year | lifetime
+  dashPieMode: "category", // category | need_tier
+  repPeriod: "month", // month | last_month | 3m | year | custom | all
+  repFrom: "",
+  repTo: "",
+  repGroup: "",
+  repAccount: "",
+  repNeed: "",
+  repBy: "category", // category | subcategory | need_tier | merchant | account | group | tag:<name>
+  repDrillKey: null,
   inbox: [],
   tasks: [],
   accounts: [],
@@ -619,6 +629,359 @@ function getAccountCheckpointWindows(accountId) {
   return windows.reverse();
 }
 
+function getPeriodBounds(period, customFrom = "", customTo = "") {
+  const today = todayISO();
+  const d = new Date();
+  const y = d.getFullYear(), m = d.getMonth();
+  const fmtYM = (yr, mo) => `${yr}-${String(mo + 1).padStart(2, "0")}`;
+  if (period === "month") return [fmtYM(y, m) + "-01", today];
+  if (period === "last_month") {
+    const lm = new Date(y, m - 1, 1);
+    const ym = fmtYM(lm.getFullYear(), lm.getMonth());
+    return [ym + "-01", ym + "-31"];
+  }
+  if (period === "quarter") {
+    const qStart = Math.floor(m / 3) * 3;
+    return [fmtYM(y, qStart) + "-01", today];
+  }
+  if (period === "last_quarter") {
+    const qStart = Math.floor(m / 3) * 3 - 3;
+    const qs = new Date(y, qStart, 1);
+    const qe = new Date(y, qStart + 2, 1);
+    return [fmtYM(qs.getFullYear(), qs.getMonth()) + "-01", fmtYM(qe.getFullYear(), qe.getMonth()) + "-31"];
+  }
+  if (period === "year") return [`${y}-01-01`, today];
+  if (period === "last_year") return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+  if (period === "3m") {
+    const m3 = new Date(y, m - 2, 1);
+    return [fmtYM(m3.getFullYear(), m3.getMonth()) + "-01", today];
+  }
+  if (period === "custom") return [customFrom || "0000-01-01", customTo || "9999-12-31"];
+  // lifetime
+  const allDates = [...state.txns.map((t) => t.date), ...state.checkpoints.map((c) => c.as_of_date)].filter(Boolean).sort();
+  return [allDates[0] || fmtYM(y, m) + "-01", today];
+}
+
+function getSamplePoints(fromD, toD) {
+  const start = new Date(fromD + "T00:00:00");
+  const end = new Date(toD + "T00:00:00");
+  const pts = [];
+  const cur = new Date(start.getFullYear(), start.getMonth(), 1);
+  while (cur <= end && pts.length < 24) {
+    const ym = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`;
+    const eom = ym + "-31";
+    pts.push({ asOf: eom > toD ? toD : eom, label: cur.toLocaleString("en-US", { month: "short", year: "2-digit" }) });
+    cur.setMonth(cur.getMonth() + 1);
+  }
+  if (pts.length === 1) {
+    pts.unshift({ asOf: fromD, label: fromD.slice(5) });
+  }
+  return pts;
+}
+
+function computeAnchoredNetWorth(asOfDate) {
+  let total = 0;
+  for (const acc of state.accounts) {
+    if (acc.status === "closed") continue;
+    const cps = state.checkpoints
+      .filter((c) => c.account_id === acc.account_id && c.as_of_date <= asOfDate)
+      .sort((a, b) => b.as_of_date.localeCompare(a.as_of_date));
+    let bal = cps.length ? Number(cps[0].recorded_balance) : Number(acc.opening_balance || 0);
+    const afterDate = cps.length ? cps[0].as_of_date : null;
+    for (const t of state.txns) {
+      if (t.account_id !== acc.account_id || t.type === "iou_paid_by_other") continue;
+      if (t.date > asOfDate) continue;
+      if (afterDate && t.date <= afterDate) continue;
+      const amt = Number(t.amount || 0);
+      bal += t.direction === "credit" ? amt : -amt;
+    }
+    total += bal;
+  }
+  return total;
+}
+
+function renderNetWorthSvg(fromD, toD) {
+  const pts = getSamplePoints(fromD, toD).map((p) => {
+    const ledgerBals = computeAccountBalances(p.asOf).filter((a) => a.status !== "closed");
+    return {
+      ...p,
+      ledger: ledgerBals.reduce((s, a) => s + a.balance, 0),
+      anchored: computeAnchoredNetWorth(p.asOf),
+    };
+  });
+  const vals = pts.flatMap((p) => [p.ledger, p.anchored]);
+  const minV = Math.min(...vals, 0), maxV = Math.max(...vals, 1);
+  const span = Math.max(1, maxV - minV);
+  const W = 540, H = 150, padX = 34, padY = 20;
+  const toY = (v) => H - padY - ((v - minV) / span) * (H - padY * 2);
+  const toX = (i) => padX + (i / Math.max(1, pts.length - 1)) * (W - padX * 2);
+
+  const anchPoly = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.anchored).toFixed(1)}`).join(" ");
+  const ledgPoly = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.ledger).toFixed(1)}`).join(" ");
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H + 26}">
+      <polyline fill="none" stroke="var(--soon)" stroke-width="2" stroke-dasharray="5,4" points="${ledgPoly}" />
+      <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${anchPoly}" />
+      ${pts.map((p, i) => `
+        <circle cx="${toX(i).toFixed(1)}" cy="${toY(p.anchored).toFixed(1)}" r="3.8" fill="var(--accent)" />
+        <circle cx="${toX(i).toFixed(1)}" cy="${toY(p.ledger).toFixed(1)}" r="3" fill="var(--soon)" />
+        <text x="${toX(i).toFixed(1)}" y="${(toY(p.anchored) - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" fill="var(--ink-2)">${fmtINR(Math.round(p.anchored))}</text>
+        <text x="${toX(i).toFixed(1)}" y="${H + 14}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${esc(p.label)}</text>
+      `).join("")}
+    </svg>`;
+}
+
+const PIE_COLORS = ["#234F43", "#8F6111", "#3E6B9E", "#7A4B8C", "#A02D24", "#4A7C59", "#C2843C", "#6B7280"];
+
+function renderDonutSvg(entries, centerLabel, centerVal) {
+  const total = entries.reduce((s, [, v]) => s + v, 0);
+  if (total <= 0) return `<p class="muted">No data for this period.</p>`;
+  const R = 52, C = 2 * Math.PI * R;
+  let offset = 0;
+  const slices = entries.slice(0, 7);
+  const rest = entries.slice(7).reduce((s, [, v]) => s + v, 0);
+  if (rest > 0) slices.push(["Other", rest]);
+
+  return `
+    <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap;">
+      <svg width="140" height="140" viewBox="0 0 140 140" style="flex-shrink:0;">
+        <g transform="rotate(-90 70 70)">
+          ${slices.map(([, val], idx) => {
+            const len = (val / total) * C;
+            const seg = `<circle cx="70" cy="70" r="${R}" fill="none" stroke="${PIE_COLORS[idx % PIE_COLORS.length]}" stroke-width="20" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`;
+            offset += len;
+            return seg;
+          }).join("")}
+        </g>
+        <text x="70" y="66" text-anchor="middle" font-size="10" fill="var(--ink-3)">${esc(centerLabel)}</text>
+        <text x="70" y="82" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)">${fmtINR(Math.round(centerVal))}</text>
+      </svg>
+      <div class="stack" style="gap:5px;flex:1;min-width:150px;">
+        ${slices.map(([k, val], idx) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:12.5px;gap:8px;">
+            <span style="display:flex;align-items:center;gap:6px;">
+              <span style="width:9px;height:9px;border-radius:2px;background:${PIE_COLORS[idx % PIE_COLORS.length]};display:inline-block;"></span>
+              ${esc(k)}
+            </span>
+            <span class="num">${fmtINR(val)} (${Math.round((val / total) * 100)}%)</span>
+          </div>`).join("")}
+      </div>
+    </div>`;
+}
+
+function renderFinanceDashboard(balances) {
+  const [fromD, toD] = getPeriodBounds(state.dashPeriod);
+  const pSplits = state.splits.filter((s) => s.owner === "self" && s.date >= fromD && s.date <= toD);
+  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && t.type === "income");
+  const pIncome = pIncomeTxns.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const savRate = pIncome > 0 ? Math.round(((pIncome - pSpend) / pIncome) * 100) : 0;
+
+  const bankCash = balances.filter((a) => a.status !== "closed" && (a.type === "bank" || a.type === "cash")).reduce((s, a) => s + a.balance, 0);
+  const invTotal = balances.filter((a) => a.status !== "closed" && (a.type === "investment" || a.type === "tax_asset")).reduce((s, a) => s + a.balance, 0);
+  const debtTotal = balances.filter((a) => a.status !== "closed" && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
+
+  const pieBuckets = {};
+  pSplits.forEach((s) => {
+    const k = state.dashPieMode === "need_tier" ? (s.need_tier || "Essential") : (s.category || "Other");
+    pieBuckets[k] = (pieBuckets[k] || 0) + Number(s.amount || 0);
+  });
+  const pieEntries = Object.entries(pieBuckets).sort((a, b) => b[1] - a[1]);
+
+  const incVsExpEntries = [];
+  if (pSpend > 0) incVsExpEntries.push(["Self Spend", pSpend]);
+  if (pIncome > pSpend) incVsExpEntries.push(["Net Saved", pIncome - pSpend]);
+  else if (pIncome > 0) incVsExpEntries.push(["Income", pIncome]);
+
+  return `
+    <div class="stack">
+      <div class="toolbar" style="margin-bottom:0;">
+        ${[["month", "This Month"], ["last_month", "Last Month"], ["quarter", "This Quarter"], ["last_quarter", "Last Quarter"], ["year", "This Year"], ["last_year", "Last Year"], ["lifetime", "Lifetime"]].map(([v, l]) =>
+          `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
+        ).join("")}
+      </div>
+
+      <div class="grid-3">
+        <div class="card"><div class="muted">Bank &amp; Cash (Live)</div><strong style="font-size:20px;">${fmtINR(bankCash)}</strong></div>
+        <div class="card"><div class="muted">Investments &amp; Tax Assets</div><strong style="font-size:20px;">${fmtINR(invTotal)}</strong></div>
+        <div class="card"><div class="muted">Credit Cards &amp; Loans</div><strong style="font-size:20px;color:var(--over);">${fmtINR(debtTotal)}</strong></div>
+      </div>
+
+      <div class="card stack" style="gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h3>Net Worth Trend (${esc(fromD)} → ${esc(toD)})</h3>
+          <div class="muted" style="display:flex;gap:12px;font-size:12px;">
+            <span><span style="color:var(--accent);font-weight:700;">━━</span> Checkpoint-Anchored</span>
+            <span><span style="color:var(--soon);font-weight:700;">┈</span> Ledger-Calculated</span>
+          </div>
+        </div>
+        ${renderNetWorthSvg(fromD, toD)}
+      </div>
+
+      <div class="grid-2">
+        <div class="card stack" style="gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3>Expense Pie</h3>
+            <div style="display:flex;gap:4px;">
+              <button class="chip ${state.dashPieMode === "category" ? "active" : ""}" data-dpiemode="category">Category</button>
+              <button class="chip ${state.dashPieMode === "need_tier" ? "active" : ""}" data-dpiemode="need_tier">Need Tier</button>
+            </div>
+          </div>
+          ${renderDonutSvg(pieEntries, "Self Spend", pSpend)}
+        </div>
+
+        <div class="card stack" style="gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3>Income vs. Expense</h3>
+            <span class="muted">Saving Rate: <strong>${savRate}%</strong></span>
+          </div>
+          ${renderDonutSvg(incVsExpEntries, "Income", pIncome)}
+        </div>
+      </div>
+    </div>`;
+}
+
+function getReportDateBounds() {
+  return getPeriodBounds(state.repPeriod, state.repFrom, state.repTo);
+}
+
+function renderFinanceReports() {
+  const [fromD, toD] = getReportDateBounds();
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const grpMap = Object.fromEntries(state.groups.map((g) => [g.group_id, g.name]));
+
+  const rows = state.splits.filter((s) => {
+    if (s.owner !== "self") return false;
+    if (s.date < fromD || s.date > toD) return false;
+    if (state.repGroup && s.group_id !== state.repGroup) return false;
+    if (state.repNeed && (s.need_tier || "Essential") !== state.repNeed) return false;
+    if (state.repAccount) {
+      const t = txnMap[s.txn_id] || {};
+      if (t.account_id !== state.repAccount) return false;
+    }
+    return true;
+  });
+
+  const total = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+  const buckets = {};
+  const addBucket = (k, r) => {
+    (buckets[k] ||= { key: k, total: 0, items: [] });
+    buckets[k].total += Number(r.amount || 0);
+    buckets[k].items.push(r);
+  };
+
+  rows.forEach((r) => {
+    const t = txnMap[r.txn_id] || {};
+    if (state.repBy === "category") addBucket(r.category || "Other", r);
+    else if (state.repBy === "subcategory") addBucket(`${r.category || "Other"} → ${r.subcategory || "—"}`, r);
+    else if (state.repBy === "need_tier") addBucket(r.need_tier || "Essential", r);
+    else if (state.repBy === "merchant") addBucket(t.merchant || "No Merchant", r);
+    else if (state.repBy === "account") addBucket(accMap[t.account_id] || "Paid by Other / Unknown", r);
+    else if (state.repBy === "group") addBucket(grpMap[r.group_id] || "No Group", r);
+    else if (state.repBy.startsWith("tag:")) {
+      const tgName = state.repBy.slice(4);
+      const found = (r.tags || "").split(",").map((x) => x.trim()).filter((x) => x.startsWith(tgName + ":"));
+      if (found.length === 0) addBucket(`No ${tgName} tag`, r);
+      else found.forEach((f) => addBucket(f.split(":")[1] || f, r));
+    }
+  });
+
+  const sorted = Object.values(buckets).sort((a, b) => b.total - a.total);
+  const maxVal = Math.max(1, ...sorted.map((b) => b.total));
+  const drillItems = state.repDrillKey && buckets[state.repDrillKey] ? buckets[state.repDrillKey].items : [];
+
+  return `
+    <div class="stack">
+      <div class="card stack" style="gap:10px;">
+        <div class="toolbar" style="margin-bottom:0;">
+          ${[["month", "This Month"], ["last_month", "Last Month"], ["3m", "3 Months"], ["year", "This Year"], ["all", "All Time"], ["custom", "Custom"]].map(([v, l]) =>
+            `<button class="chip ${state.repPeriod === v ? "active" : ""}" data-rper="${v}">${l}</button>`
+          ).join("")}
+        </div>
+        ${state.repPeriod === "custom" ? `
+          <div class="grid-2">
+            <div class="form-row"><label>From</label><input type="date" id="repFrom" value="${esc(state.repFrom)}" /></div>
+            <div class="form-row"><label>To</label><input type="date" id="repTo" value="${esc(state.repTo)}" /></div>
+          </div>` : ""}
+        <div class="grid-3">
+          <div class="form-row"><label>Group By (Slice Axis)</label>
+            <select id="repBy">
+              <option value="category" ${state.repBy === "category" ? "selected" : ""}>Category</option>
+              <option value="subcategory" ${state.repBy === "subcategory" ? "selected" : ""}>Category → Subcategory</option>
+              <option value="need_tier" ${state.repBy === "need_tier" ? "selected" : ""}>Need Tier (Essential/Lifestyle)</option>
+              <option value="merchant" ${state.repBy === "merchant" ? "selected" : ""}>Merchant</option>
+              <option value="account" ${state.repBy === "account" ? "selected" : ""}>Account</option>
+              <option value="group" ${state.repBy === "group" ? "selected" : ""}>Event / Group</option>
+              ${state.tagGroups.map((g) => `<option value="tag:${esc(g.name)}" ${state.repBy === "tag:" + g.name ? "selected" : ""}>Tag: ${esc(g.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row"><label>Filter by Group / Event</label>
+            <select id="repGroup">
+              <option value="">All Groups</option>
+              ${state.groups.map((g) => `<option value="${esc(g.group_id)}" ${state.repGroup === g.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row"><label>Account</label>
+            <select id="repAccount">
+              <option value="">All Accounts</option>
+              ${state.accounts.map((a) => `<option value="${esc(a.account_id)}" ${state.repAccount === a.account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-row"><label>Need Tier</label>
+            <select id="repNeed">
+              <option value="">All Tiers</option>
+              ${NEED_TIERS.map((n) => `<option value="${n}" ${state.repNeed === n ? "selected" : ""}>${n}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row" style="justify-content:flex-end;">
+            <button class="btn btn-outline btn-sm" id="repExportCsv">Export Filtered CSV</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card stack" style="gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h3>Breakdown (${rows.length} entries · Total ${fmtINR(total)})</h3>
+          <span class="muted">Click any bar to inspect rows</span>
+        </div>
+        ${sorted.length === 0 ? `<p class="muted">No matching self-spend entries in this period.</p>` : `
+          <div class="stack" style="gap:8px;">
+            ${sorted.map((b) => `
+              <div class="bar-row clickable" data-rdrill="${esc(b.key)}" style="padding:4px 0;">
+                <strong>${esc(b.key)}</strong>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.round((b.total / maxVal) * 100)}%;"></div></div>
+                <span class="num">${fmtINR(b.total)} (${total > 0 ? Math.round((b.total / total) * 100) : 0}%)</span>
+              </div>`).join("")}
+          </div>`}
+      </div>
+
+      ${drillItems.length ? `
+        <div class="card" style="padding:0;overflow-x:auto;">
+          <div style="padding:12px 16px;border-bottom:1px solid var(--rule);display:flex;justify-content:space-between;">
+            <strong>Drill-down: ${esc(state.repDrillKey)} (${drillItems.length})</strong>
+            <button class="btn btn-ghost btn-sm" id="repClearDrill">Close</button>
+          </div>
+          <table>
+            <thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Need</th><th>Tags</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+              ${drillItems.map((it) => `
+                <tr class="clickable" data-split-txn="${esc(it.txn_id)}">
+                  <td>${esc(it.date)}</td>
+                  <td>${esc(it.title)}</td>
+                  <td>${esc(it.category)}${it.subcategory ? ` → ${esc(it.subcategory)}` : ""}</td>
+                  <td>${esc(it.need_tier || "Essential")}</td>
+                  <td class="muted">${esc(it.tags || "—")}</td>
+                  <td class="num">${fmtINR(it.amount)}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>` : ""}
+    </div>`;
+}
+
 function renderFinance(root) {
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
   const balances = computeAccountBalances();
@@ -657,6 +1020,10 @@ function renderFinance(root) {
           </tbody>
         </table>
       </div>`;
+  } else if (state.financeView === "dashboard") {
+    bodyHtml = renderFinanceDashboard(balances);
+  } else if (state.financeView === "reports") {
+    bodyHtml = renderFinanceReports();
   } else if (state.financeView === "accounts") {
     bodyHtml = `
       <div class="grid-3">
@@ -752,6 +1119,8 @@ function renderFinance(root) {
 
       <div class="toolbar">
         <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Ledger &amp; Splits</button>
+        <button class="chip ${state.financeView === "dashboard" ? "active" : ""}" data-fview="dashboard">Dashboard</button>
+        <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
         <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">People &amp; Groups</button>
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
@@ -774,6 +1143,26 @@ function renderFinance(root) {
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
   root.querySelectorAll("[data-settle-person]").forEach((b) => { b.onclick = () => openSettleDrawer(b.dataset.settlePerson); });
   if ($("btnAddGroup")) $("btnAddGroup").onclick = () => openNewGroupDrawer();
+  root.querySelectorAll("[data-dper]").forEach((b) => { b.onclick = () => { state.dashPeriod = b.dataset.dper; render(); }; });
+  root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
+  root.querySelectorAll("[data-rper]").forEach((b) => { b.onclick = () => { state.repPeriod = b.dataset.rper; state.repDrillKey = null; render(); }; });
+  if ($("repFrom")) $("repFrom").onchange = (e) => { state.repFrom = e.target.value; render(); };
+  if ($("repTo")) $("repTo").onchange = (e) => { state.repTo = e.target.value; render(); };
+  if ($("repBy")) $("repBy").onchange = (e) => { state.repBy = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repGroup")) $("repGroup").onchange = (e) => { state.repGroup = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repAccount")) $("repAccount").onchange = (e) => { state.repAccount = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repNeed")) $("repNeed").onchange = (e) => { state.repNeed = e.target.value; state.repDrillKey = null; render(); };
+  root.querySelectorAll("[data-rdrill]").forEach((el) => { el.onclick = () => { state.repDrillKey = el.dataset.rdrill; render(); }; });
+  if ($("repClearDrill")) $("repClearDrill").onclick = () => { state.repDrillKey = null; render(); };
+  if ($("repExportCsv")) $("repExportCsv").onclick = () => {
+    const [fromD, toD] = getReportDateBounds();
+    const filtered = state.splits.filter((s) => s.owner === "self" && s.date >= fromD && s.date <= toD && (!state.repGroup || s.group_id === state.repGroup));
+    const lines = [["date", "title", "category", "subcategory", "need_tier", "tags", "amount"].join(","), ...filtered.map((s) => [s.date, `"${(s.title || "").replace(/"/g, '""')}"`, s.category, s.subcategory, s.need_tier, `"${s.tags || ""}"`, s.amount].join(","))];
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+    a.download = `brain-os-report-${todayISO()}.csv`;
+    a.click();
+  };
   $("btnCategories").onclick = () => openCategoriesDrawer();
   $("btnTagGroups").onclick = () => openTagGroupsDrawer();
   $("btnAddAccount").onclick = () => openNewAccountDrawer();
