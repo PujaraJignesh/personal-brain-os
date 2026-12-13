@@ -192,7 +192,7 @@ export class GoogleSheetsAdapter {
 
   async _overwriteTab(tab, objects) {
     const cols = HEADERS[tab];
-    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A1`, {
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A1?valueInputOption=RAW`, {
       method: "PUT",
       body: JSON.stringify({ values: [cols] }),
     });

@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=9";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=9";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=9";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=10";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=10";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=10";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1202,15 +1202,25 @@ function openEditCheckpointDrawer(checkpointId, returnAccountId) {
   `);
   $("ecpBack").onclick = () => openCheckpointDrawer(returnAccountId);
   $("ecpSave").onclick = async () => {
-    await state.adapter.updateCheckpoint(checkpointId, {
-      account_id: $("ecpAcc").value,
-      as_of_date: $("ecpDate").value,
-      recorded_balance: Number($("ecpBal").value || 0),
-      note: $("ecpNote").value.trim(),
-    });
-    toast("Checkpoint updated");
-    await loadAll();
-    openCheckpointDrawer(returnAccountId);
+    const btn = $("ecpSave");
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    try {
+      await state.adapter.updateCheckpoint(checkpointId, {
+        account_id: $("ecpAcc").value,
+        as_of_date: $("ecpDate").value,
+        recorded_balance: Number($("ecpBal").value || 0),
+        note: $("ecpNote").value.trim(),
+      });
+      toast("Checkpoint updated");
+      await loadAll();
+      openCheckpointDrawer(returnAccountId);
+    } catch (err) {
+      toast("Save failed: " + err.message);
+      console.error(err);
+    } finally {
+      if ($("ecpSave")) { $("ecpSave").disabled = false; $("ecpSave").textContent = "Save Changes"; }
+    }
   };
 }
 
