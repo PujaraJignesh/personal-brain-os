@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=13";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=13";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=13";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=14";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=14";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=14";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -793,7 +793,8 @@ function renderDonutSvg(entries, centerLabel, centerVal) {
 
 function renderFinanceDashboard(balances) {
   const [fromD, toD] = getPeriodBounds(state.dashPeriod);
-  const pSplits = state.splits.filter((s) => s.owner === "self" && s.date >= fromD && s.date <= toD);
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD);
   const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && t.type === "income");
   const pIncome = pIncomeTxns.reduce((s, t) => s + Number(t.amount || 0), 0);
   const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
@@ -875,6 +876,7 @@ function renderFinanceReports() {
 
   const rows = state.splits.filter((s) => {
     if (s.owner !== "self") return false;
+    if (txnMap[s.txn_id]?.type === "income") return false;
     if (s.date < fromD || s.date > toD) return false;
     if (state.repGroup && s.group_id !== state.repGroup) return false;
     if (state.repNeed && (s.need_tier || "Essential") !== state.repNeed) return false;
@@ -1008,7 +1010,8 @@ function renderFinance(root) {
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
   const balances = computeAccountBalances();
   const netWorth = balances.filter((a) => a.status !== "closed").reduce((s, a) => s + a.balance, 0);
-  const selfTotal = state.splits.filter((s) => s.owner === "self").reduce((a, b) => a + b.amount, 0);
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income").reduce((a, b) => a + b.amount, 0);
   const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"));
   const netIOU = openIOUs.reduce((s, x) => s + (x.owner === "receivable" ? x.amount : -x.amount), 0);
   const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;
@@ -1032,7 +1035,7 @@ function renderFinance(root) {
             ${filtered.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
               filtered.map((t) => `
               <tr class="clickable" data-split-txn="${esc(t.txn_id)}">
-                <td>${esc(t.date)}</td>
+                <td>${esc(t.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
                 <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
                 <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
                 <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
@@ -1178,7 +1181,8 @@ function renderFinance(root) {
   if ($("repClearDrill")) $("repClearDrill").onclick = () => { state.repDrillKey = null; render(); };
   if ($("repExportCsv")) $("repExportCsv").onclick = () => {
     const [fromD, toD] = getReportDateBounds();
-    const filtered = state.splits.filter((s) => s.owner === "self" && s.date >= fromD && s.date <= toD && (!state.repGroup || s.group_id === state.repGroup));
+    const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+    const filtered = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD && (!state.repGroup || s.group_id === state.repGroup));
     const lines = [["date", "title", "category", "subcategory", "need_tier", "tags", "amount"].join(","), ...filtered.map((s) => [s.date, `"${(s.title || "").replace(/"/g, '""')}"`, s.category, s.subcategory, s.need_tier, `"${s.tags || ""}"`, s.amount].join(","))];
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
@@ -1283,8 +1287,9 @@ function openNewTaskDrawer(prefillTitle = "", inboxId = null) {
 function openNewTxnDrawer(prefillDesc = "", prefillAmt = "", inboxId = null) {
   const activeAccs = state.accounts.filter((a) => a.status !== "closed");
   openDrawer("Log Transaction", `
-    <div class="grid-2">
+    <div class="grid-3">
       <div class="form-row"><label>Date</label><input type="date" id="txDate" value="${todayISO()}" /></div>
+      <div class="form-row"><label>Time</label><input type="time" id="txTime" value="${nowTimeLocal()}" /></div>
       <div class="form-row"><label>Direction</label>
         <select id="txType">
           <option value="expense">Money Out (Debit)</option>
@@ -1314,6 +1319,7 @@ function openNewTxnDrawer(prefillDesc = "", prefillAmt = "", inboxId = null) {
     if (!amt || amt <= 0) return toast("Enter a valid amount");
     const created = await state.adapter.addBankTransaction({
       date: $("txDate").value,
+      time: $("txTime").value,
       account_id: tType === "iou_paid_by_other" ? "" : $("txAcc").value,
       amount: amt,
       direction: tType === "income" ? "credit" : "debit",
@@ -1334,14 +1340,20 @@ function openSplitDrawer(txnId) {
   const txn = state.txns.find((t) => t.txn_id === txnId);
   if (!txn) return;
   const isPaidByOther = txn.type === "iou_paid_by_other";
+  const isIncome = txn.type === "income";
+  const getParentCats = () => {
+    const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
+    return activeCats.filter((c) => !c.parent_id && (isIncome ? c.kind === "income" : c.kind !== "income"));
+  };
+  const defaultCat = () => getParentCats()[0]?.name || (isIncome ? "Salary" : "Other");
   let rows = state.splits.filter((s) => s.txn_id === txnId).map((s) => ({ ...s }));
   if (rows.length === 0) {
     rows = isPaidByOther
       ? [
-          { title: txn.raw_description, amount: txn.amount / 2, category: "Food", owner: "self", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" },
+          { title: txn.raw_description, amount: txn.amount / 2, category: "Food & Groceries", owner: "self", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" },
           { title: `Owed for ${txn.raw_description}`, amount: txn.amount / 2, category: "Other", owner: "payable", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" },
         ]
-      : [{ title: txn.raw_description, amount: txn.amount, category: "Other", owner: "self", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" }];
+      : [{ title: txn.raw_description, amount: txn.amount, category: isIncome ? defaultCat() : "Other", owner: "self", person: "", need_tier: isIncome ? "" : "Essential", tags: "", group_id: txn.group_id || "" }];
   }
 
   function toggleTag(idx, tagVal) {
@@ -1360,7 +1372,7 @@ function openSplitDrawer(txnId) {
     $("drawerBody").innerHTML = `
       <datalist id="peopleList">${peopleOpts}</datalist>
       <div class="card" style="background:var(--bg);box-shadow:none;">
-        <div class="muted">${esc(txn.date)} · ${isPaidByOther ? "Paid by Someone Else" : "Raw Statement Entry"}${txn.merchant ? ` · ${esc(txn.merchant)}` : ""}</div>
+        <div class="muted">${esc(txn.date)}${txn.time ? ` · ${esc(txn.time)}` : ""} · ${isIncome ? "Income Entry" : isPaidByOther ? "Paid by Someone Else" : "Raw Statement Entry"}${txn.merchant ? ` · ${esc(txn.merchant)}` : ""}</div>
         <strong>${esc(txn.raw_description)}</strong>
         <div style="font-family:'IBM Plex Mono',monospace;font-size:18px;margin-top:4px;">${fmtINR(txn.amount)}</div>
       </div>
@@ -1374,8 +1386,8 @@ function openSplitDrawer(txnId) {
         ${rows.map((r, idx) => {
           const isSelf = (r.owner || "self") === "self";
           const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
-          const parentCats = activeCats.filter((c) => !c.parent_id);
-          const catNames = parentCats.length ? parentCats.map((c) => c.name) : EXPENSE_CATEGORIES;
+          const parentCats = getParentCats();
+          const catNames = parentCats.length ? parentCats.map((c) => c.name) : (isIncome ? ["Salary", "Interest & Dividends", "Cashback & Refunds", "Other Income"] : EXPENSE_CATEGORIES);
           const selCatObj = parentCats.find((c) => c.name === r.category);
           const subCats = selCatObj ? activeCats.filter((c) => c.parent_id === selCatObj.category_id) : [];
           const activeTags = new Set((r.tags || "").split(",").map((x) => x.trim()).filter(Boolean));
@@ -1395,9 +1407,9 @@ function openSplitDrawer(txnId) {
                 : `<div class="form-row"><label>Subcategory</label><input type="text" data-f="subcategory" value="${esc(r.subcategory || "")}" placeholder="Optional" /></div>`}
             </div>
             <div class="grid-2">
-              ${isSelf
+              ${isSelf && !isIncome
                 ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
-                : `<div class="form-row"><label>Person</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person)}" placeholder="Who?" /></div>`}
+                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Person</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person)}" placeholder="Who?" /></div>`}
               <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             </div>
             ${relevantGroups.map((g) => `
@@ -1415,7 +1427,7 @@ function openSplitDrawer(txnId) {
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline btn-sm" id="addSplitRow">+ Add Split</button>
-        <button class="btn btn-outline btn-sm" id="splitEquallyBtn">Split Equally w/ Friends</button>
+        ${isIncome ? "" : `<button class="btn btn-outline btn-sm" id="splitEquallyBtn">Split Equally w/ Friends</button>`}
         <button class="btn btn-primary" id="saveSplits" style="margin-left:auto;">Save Splits</button>
       </div>
 
@@ -1456,11 +1468,11 @@ function openSplitDrawer(txnId) {
 
     $("addSplitRow").onclick = () => {
       const remNow = Math.max(0, Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0));
-      rows.push({ title: "", amount: remNow, category: "Other", owner: "self", person: "", need_tier: "Essential", tags: "", group_id: txn.group_id || "" });
+      rows.push({ title: "", amount: remNow, category: isIncome ? defaultCat() : "Other", owner: "self", person: "", need_tier: isIncome ? "" : "Essential", tags: "", group_id: txn.group_id || "" });
       renderSplitBody();
     };
 
-    $("splitEquallyBtn").onclick = () => {
+    if ($("splitEquallyBtn")) $("splitEquallyBtn").onclick = () => {
       const names = prompt("Enter friend names separated by commas (Me is included automatically):", "Rahul");
       if (names === null) return;
       const friends = names.split(",").map((s) => s.trim()).filter(Boolean);
@@ -1814,9 +1826,10 @@ function openTransferDrawer() {
       <div class="form-row"><label>From Account</label><select id="trFrom">${active.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}</select></div>
       <div class="form-row"><label>To Account</label><select id="trTo">${active.map((a, i) => `<option value="${esc(a.account_id)}" ${i === 1 ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div>
     </div>
-    <div class="grid-2">
+    <div class="grid-3">
       <div class="form-row"><label>Amount (INR)</label><input type="number" step="0.01" id="trAmt" placeholder="0.00" /></div>
       <div class="form-row"><label>Date</label><input type="date" id="trDate" value="${todayISO()}" /></div>
+      <div class="form-row"><label>Time</label><input type="time" id="trTime" value="${nowTimeLocal()}" /></div>
     </div>
     <div class="form-row"><label>Note</label><input type="text" id="trNote" placeholder="e.g., Moving balance before closing Yes Bank" /></div>
     <button class="btn btn-primary" id="trSave">Record Transfer</button>
@@ -1825,7 +1838,7 @@ function openTransferDrawer() {
     const from = $("trFrom").value, to = $("trTo").value, amt = Number($("trAmt").value);
     if (from === to) return toast("Pick two different accounts");
     if (!amt || amt <= 0) return toast("Enter a valid amount");
-    await state.adapter.addTransfer({ date: $("trDate").value, from_account_id: from, to_account_id: to, amount: amt, note: $("trNote").value, type: $("trType").value });
+    await state.adapter.addTransfer({ date: $("trDate").value, time: $("trTime").value, from_account_id: from, to_account_id: to, amount: amt, note: $("trNote").value, type: $("trType").value });
     closeDrawer();
     toast("Transfer recorded");
     await loadAll();

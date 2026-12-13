@@ -257,23 +257,24 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
 
-  async addTransfer({ date, from_account_id, to_account_id, amount, note, type = "transfer" }) {
+  async addTransfer({ date, time, from_account_id, to_account_id, amount, note, type = "transfer" }) {
     const d = date || todayISO();
+    const tm = time || "";
     const amt = Number(amount);
     const label = type === "cc_payment" ? "CC Bill Payment" : "Transfer";
     return this.addBankTransactionsBatch([
-      { date: d, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
-      { date: d, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
+      { date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
+      { date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
     ]);
   }
 
   async listBankTransactions() {
     const rows = await this._readTab("BankTransactions");
-    return rows.sort((a, b) => b.date.localeCompare(a.date));
+    return rows.sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || ""));
   }
   async addBankTransaction(txn) {
     return this._appendRow("BankTransactions", {
-      txn_id: uid("txn"), date: txn.date || todayISO(), account_id: txn.account_id || "",
+      txn_id: uid("txn"), date: txn.date || todayISO(), time: txn.time || "", account_id: txn.account_id || "",
       amount: Number(txn.amount), direction: txn.direction || "debit",
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
@@ -285,7 +286,7 @@ export class GoogleSheetsAdapter {
     const cols = HEADERS.BankTransactions;
     const now = nowISO();
     const created = items.map((t) => ({
-      txn_id: uid("txn"), date: t.date || todayISO(), account_id: t.account_id || "acc_icici",
+      txn_id: uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
       amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
       source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
       type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now,
