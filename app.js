@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=18";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=18";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=18";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, todayISO, nowTimeLocal } from "./adapters/storage.js?v=19";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=19";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=19";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -19,8 +19,13 @@ const state = {
   taskFilterPriority: "All",
   taskSearch: "",
   showSnoozed: false,
-  financeView: "dashboard", // dashboard | ledger | reports | accounts | receivables
+  financeView: "dashboard", // dashboard | ledger | entries | reports | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
+  expandedTxns: new Set(),
+  entryOwnerFilter: "all", // all | expense | income | iou
+  entryCatFilter: "",
+  entryPersonFilter: "",
+  entrySearch: "",
   dashPeriod: "lifetime", // lifetime | month | last_month | quarter | last_quarter | year | last_year
   dashPieMode: "category", // category | need_tier
   repPeriod: "month", // month | last_month | 3m | year | custom | all
@@ -1031,28 +1036,111 @@ function renderFinance(root) {
   let bodyHtml = "";
   if (state.financeView === "ledger") {
     const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    const splitsByTxn = {};
+    state.splits.forEach((s) => (splitsByTxn[s.txn_id] ||= []).push(s));
+    const anyWithChildren = filtered.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
+    const allExpanded = anyWithChildren && filtered.every((t) => !(splitsByTxn[t.txn_id] || []).length || state.expandedTxns.has(t.txn_id));
     bodyHtml = `
       <div class="toolbar">
         ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
+        ${anyWithChildren ? `<button class="btn btn-outline btn-sm" id="btnToggleAllTxns" style="margin-left:auto;">${allExpanded ? "Collapse All" : "Expand All"}</button>` : ""}
       </div>
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
-          <thead><tr><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
           <tbody>
-            ${filtered.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
-              filtered.map((t) => `
-              <tr class="clickable" data-split-txn="${esc(t.txn_id)}">
-                <td>${esc(t.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
-                <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
-                <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
-                <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
-                <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
-                <td><button class="btn btn-outline btn-sm">Split / View</button></td>
-              </tr>`).join("")}
+            ${filtered.length === 0 ? `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
+              filtered.map((t) => {
+                const kids = splitsByTxn[t.txn_id] || [];
+                const isExp = state.expandedTxns.has(t.txn_id);
+                return `
+                <tr class="clickable" data-split-txn="${esc(t.txn_id)}">
+                  <td style="text-align:center;">
+                    ${kids.length
+                      ? `<button class="btn btn-ghost btn-sm" data-exp-txn="${esc(t.txn_id)}" title="${isExp ? "Collapse" : "Expand"} splits" style="padding:2px 6px;font-size:12px;">${isExp ? "▾" : "▸"} ${kids.length}</button>`
+                      : `<span class="muted">·</span>`}
+                  </td>
+                  <td>${esc(t.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
+                  <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
+                  <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
+                  <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
+                  <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
+                  <td><button class="btn btn-outline btn-sm">Split / View</button></td>
+                </tr>
+                ${isExp ? kids.map((s) => `
+                  <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12.5px;">
+                    <td></td>
+                    <td class="muted" style="padding-left:14px;">↳</td>
+                    <td><span class="tag tag-${esc(s.owner || "self")}">${esc(s.owner || "self")}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+                    <td>
+                      <span>${esc(s.title)}</span>
+                      <div class="muted" style="font-size:11px;">
+                        ${esc(s.category || "Other")}${s.subcategory ? ` → ${esc(s.subcategory)}` : ""}${s.need_tier ? ` · ${esc(s.need_tier)}` : ""}${s.tags ? ` · ${esc(s.tags)}` : ""}
+                      </div>
+                    </td>
+                    <td class="num">${fmtINR(s.amount)}</td>
+                    <td colspan="2" class="muted" style="font-size:11px;">${s.owner !== "self" ? esc(s.settled_status || "open") : ""}</td>
+                  </tr>`).join("") : ""}`;
+              }).join("")}
           </tbody>
         </table>
+      </div>`;
+  } else if (state.financeView === "entries") {
+    const txnMapEnt = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+    const eq = state.entrySearch.trim().toLowerCase();
+    const catOpts = [...new Set(state.splits.map((s) => s.category).filter(Boolean))].sort();
+    const perOpts = [...new Set(state.splits.map((s) => (s.person || "").trim()).filter(Boolean))].sort();
+    const entries = state.splits.filter((s) => {
+      const parentType = txnMapEnt[s.txn_id]?.type || "expense";
+      if (state.entryOwnerFilter === "expense" && (s.owner !== "self" || parentType === "income")) return false;
+      if (state.entryOwnerFilter === "income" && parentType !== "income") return false;
+      if (state.entryOwnerFilter === "iou" && s.owner === "self") return false;
+      if (state.entryCatFilter && s.category !== state.entryCatFilter) return false;
+      if (state.entryPersonFilter && (s.person || "").trim() !== state.entryPersonFilter) return false;
+      if (eq && !`${s.title} ${s.category} ${s.subcategory || ""} ${s.person || ""} ${s.tags || ""}`.toLowerCase().includes(eq)) return false;
+      return true;
+    }).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const entTotal = entries.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+    bodyHtml = `
+      <div class="stack">
+        <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:8px;">
+          ${[["all", "All"], ["expense", "Expenses"], ["income", "Income"], ["iou", "IOUs"]].map(([v, l]) =>
+            `<button class="chip ${state.entryOwnerFilter === v ? "active" : ""}" data-eown="${v}">${l}</button>`
+          ).join("")}
+          <select id="entCat" style="max-width:170px;">
+            <option value="">All Categories</option>
+            ${catOpts.map((c) => `<option value="${esc(c)}" ${state.entryCatFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+          </select>
+          <select id="entPer" style="max-width:170px;">
+            <option value="">All People / Entities</option>
+            ${perOpts.map((p) => `<option value="${esc(p)}" ${state.entryPersonFilter === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
+          </select>
+          <input type="text" id="entSearch" value="${esc(state.entrySearch)}" placeholder="Search entries..." style="max-width:190px;margin-left:auto;" />
+        </div>
+        <div class="muted" style="font-size:12.5px;">${entries.length} entr${entries.length === 1 ? "y" : "ies"} · Total <strong>${fmtINR(entTotal)}</strong></div>
+        <div class="card" style="padding:0;overflow-x:auto;">
+          <table>
+            <thead><tr><th>Date</th><th>Entry / Tags</th><th>Category</th><th>Owner / Entity</th><th>Account</th><th class="num">Amount</th></tr></thead>
+            <tbody>
+              ${entries.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No entries match these filters.</td></tr>` :
+                entries.map((s) => {
+                  const t = txnMapEnt[s.txn_id] || {};
+                  const isInc = t.type === "income";
+                  return `
+                  <tr class="clickable" data-split-txn="${esc(s.txn_id)}">
+                    <td>${esc(s.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
+                    <td><strong>${esc(s.title)}</strong>${s.tags || s.need_tier ? `<div class="muted" style="font-size:11px;">${[s.need_tier, s.tags].filter(Boolean).map(esc).join(" · ")}</div>` : ""}</td>
+                    <td>${esc(s.category || "Other")}${s.subcategory ? `<div class="muted" style="font-size:11px;">${esc(s.subcategory)}</div>` : ""}</td>
+                    <td><span class="tag tag-${esc(isInc ? "income" : s.owner || "self")}">${isInc ? "income" : esc(s.owner || "self")}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+                    <td class="muted">${t.type === "iou_paid_by_other" ? "Paid by Other" : esc(accMap[t.account_id] || t.account_id || "—")}</td>
+                    <td class="num">${isInc ? "+" : ""}${fmtINR(s.amount)}</td>
+                  </tr>`;
+                }).join("")}
+            </tbody>
+          </table>
+        </div>
       </div>`;
   } else if (state.financeView === "dashboard") {
     bodyHtml = renderFinanceDashboard(balances);
@@ -1178,7 +1266,8 @@ function renderFinance(root) {
 
       <div class="toolbar">
         <button class="chip ${state.financeView === "dashboard" ? "active" : ""}" data-fview="dashboard">Dashboard</button>
-        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Ledger &amp; Splits</button>
+        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Bank Ledger</button>
+        <button class="chip ${state.financeView === "entries" ? "active" : ""}" data-fview="entries">Entries (${state.splits.length})</button>
         <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
         <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">IOUs &amp; Groups</button>
@@ -1197,6 +1286,28 @@ function renderFinance(root) {
 
   root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
+  root.querySelectorAll("[data-exp-txn]").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const id = b.dataset.expTxn;
+      if (state.expandedTxns.has(id)) state.expandedTxns.delete(id);
+      else state.expandedTxns.add(id);
+      render();
+    };
+  });
+  if ($("btnToggleAllTxns")) $("btnToggleAllTxns").onclick = () => {
+    const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    const hasKids = new Set(state.splits.map((s) => s.txn_id));
+    const targets = filtered.filter((t) => hasKids.has(t.txn_id));
+    const allOpen = targets.length > 0 && targets.every((t) => state.expandedTxns.has(t.txn_id));
+    if (allOpen) targets.forEach((t) => state.expandedTxns.delete(t.txn_id));
+    else targets.forEach((t) => state.expandedTxns.add(t.txn_id));
+    render();
+  };
+  root.querySelectorAll("[data-eown]").forEach((b) => { b.onclick = () => { state.entryOwnerFilter = b.dataset.eown; render(); }; });
+  if ($("entCat")) $("entCat").onchange = (e) => { state.entryCatFilter = e.target.value; render(); };
+  if ($("entPer")) $("entPer").onchange = (e) => { state.entryPersonFilter = e.target.value; render(); };
+  if ($("entSearch")) $("entSearch").oninput = (e) => { state.entrySearch = e.target.value; render(); };
   root.querySelectorAll("[data-split-txn]").forEach((el) => { el.onclick = () => openSplitDrawer(el.dataset.splitTxn); });
   root.querySelectorAll("[data-edit-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.editAcc); });
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
