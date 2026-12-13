@@ -21,8 +21,8 @@ export const TABS = {
 export const HEADERS = {
   Inbox: ["id", "created_at", "raw_text", "source", "status", "converted_ref"],
   Tasks: ["id", "title", "next_action", "priority", "domain", "project", "status", "due_date", "created_at", "updated_at"],
-  Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day"],
-  BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id"],
+  Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day", "checkin_cadence"],
+  BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at"],
   ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
   People: ["person_id", "name", "note", "status"],
   Groups: ["group_id", "name", "type", "status"],
@@ -45,6 +45,7 @@ export const EXPENSE_CATEGORIES = ["Food", "Groceries", "Fuel", "Transport", "Bi
 export const NEED_TIERS = ["Essential", "Lifestyle", "Occasion"];
 export const SPLIT_OWNERS = ["self", "receivable", "payable"];
 export const TXN_TYPES = ["expense", "income", "transfer", "cc_payment", "iou_paid_by_other", "settlement"];
+export const CHECKIN_CADENCES = ["off", "daily", "weekly", "monthly"];
 
 export function uid(prefix = "id") {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;

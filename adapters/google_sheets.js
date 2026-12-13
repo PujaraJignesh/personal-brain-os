@@ -235,6 +235,7 @@ export class GoogleSheetsAdapter {
       account_id: uid("acc"), name: acc.name.trim(), type: acc.type || "bank",
       opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
       credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
+      checkin_cadence: acc.checkin_cadence || "off",
     });
   }
   async updateAccount(accountId, patch) {
@@ -266,17 +267,18 @@ export class GoogleSheetsAdapter {
       amount: Number(txn.amount), direction: txn.direction || "debit",
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
-      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "",
+      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(),
     });
   }
   async addBankTransactionsBatch(items) {
     if (!items.length) return [];
     const cols = HEADERS.BankTransactions;
+    const now = nowISO();
     const created = items.map((t) => ({
       txn_id: uid("txn"), date: t.date || todayISO(), account_id: t.account_id || "acc_icici",
       amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
       source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
-      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "",
+      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now,
     }));
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:Z:append?valueInputOption=RAW`, {
       method: "POST",
@@ -372,6 +374,17 @@ export class GoogleSheetsAdapter {
       drive_file_id: uploaded.id, drive_url: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
       uploaded_at: nowISO(),
     });
+  }
+
+  async listMeta() { return this._readTab("Meta"); }
+  async setMeta(key, value) {
+    const rows = await this._readTab("Meta");
+    const idx = rows.findIndex((r) => r.key === key);
+    const entry = { key, value: String(value), updated_at: nowISO() };
+    if (idx >= 0) rows[idx] = entry;
+    else rows.push(entry);
+    await this._overwriteTab("Meta", rows);
+    return entry;
   }
 
   async settlePerson(personName, accountId) {

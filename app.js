@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, todayISO } from "./adapters/storage.js?v=4";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=4";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=4";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=5";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=5";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=5";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -18,6 +18,7 @@ const state = {
   personalOnly: false,
   taskFilterPriority: "All",
   taskSearch: "",
+  showSnoozed: false,
   financeView: "ledger", // ledger | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
   inbox: [],
@@ -30,6 +31,7 @@ const state = {
   tagGroups: [],
   checkpoints: [],
   attachments: [],
+  meta: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -74,7 +76,7 @@ async function initAdapter() {
 }
 
 async function loadAll() {
-  const [inbox, tasks, accounts, txns, splits, people, groups, tagGroups, checkpoints, attachments] = await Promise.all([
+  const [inbox, tasks, accounts, txns, splits, people, groups, tagGroups, checkpoints, attachments, meta] = await Promise.all([
     state.adapter.listInbox(),
     state.adapter.listTasks(),
     state.adapter.listAccounts(),
@@ -85,6 +87,7 @@ async function loadAll() {
     state.adapter.listTagGroups(),
     state.adapter.listCheckpoints(),
     state.adapter.listAttachments(),
+    state.adapter.listMeta(),
   ]);
   state.inbox = inbox;
   state.tasks = tasks;
@@ -96,12 +99,165 @@ async function loadAll() {
   state.tagGroups = tagGroups;
   state.checkpoints = checkpoints;
   state.attachments = attachments;
+  state.meta = meta;
   updateBadges();
   render();
 }
 
+function getSysStateMap() {
+  const row = state.meta.find((m) => m.key === "pbos_sys_state");
+  if (!row || !row.value) return {};
+  try { return JSON.parse(row.value); } catch { return {}; }
+}
+
+async function saveSysStateEntry(sysId, entry) {
+  const map = getSysStateMap();
+  if (entry === null) delete map[sysId];
+  else map[sysId] = entry;
+  await state.adapter.setMeta("pbos_sys_state", JSON.stringify(map));
+  state.meta = await state.adapter.listMeta();
+  updateBadges();
+  render();
+}
+
+function computeSystemTasks(includeMuted = false) {
+  const sysState = getSysStateMap();
+  const now = Date.now();
+  const today = todayISO();
+  const cadenceDays = { daily: 1, weekly: 7, monthly: 30 };
+  const sys = [];
+
+  for (const acc of state.accounts) {
+    if (acc.status === "closed") continue;
+    const cad = acc.checkin_cadence || "off";
+    if (cad !== "off" && cadenceDays[cad]) {
+      const latestCp = state.checkpoints.find((c) => c.account_id === acc.account_id);
+      const daysSince = latestCp ? Math.floor((new Date(today) - new Date(latestCp.as_of_date)) / 86400000) : 999;
+      if (daysSince >= cadenceDays[cad]) {
+        const sysId = `sys_due_${acc.account_id}`;
+        const st = sysState[sysId] || {};
+        const isSnoozed = (st.until || 0) > now;
+        if (includeMuted || !isSnoozed) {
+          sys.push({
+            id: sysId,
+            isSystem: true,
+            muted: isSnoozed,
+            title: `Check-in due: ${acc.name}`,
+            next_action: `${latestCp ? `Last check-in: ${latestCp.as_of_date} (${daysSince}d ago)` : "Never checked in"} · Cadence: ${cad}`,
+            priority: "Medium",
+            domain: "Finance",
+            project: "Personal",
+            status: "open",
+            due_date: today,
+            run: () => { state.financeView = "accounts"; setRoute("finance"); openCheckpointDrawer(acc.account_id); },
+          });
+        }
+      }
+    }
+
+    const wins = getAccountCheckpointWindows(acc.account_id);
+    for (const w of wins) {
+      if (!w.mismatch) continue;
+      const sysId = `sys_chk_${w.checkpoint_id}`;
+      const st = sysState[sysId] || {};
+      const isAcked = st.ackMissing !== undefined && Math.abs(Number(st.ackMissing) - w.missing) < 0.01;
+      const isSnoozed = (st.until || 0) > now;
+      const isMuted = isAcked || isSnoozed;
+      if (!includeMuted && isMuted) continue;
+      const label = w.prevDate ? `${w.prevDate} → ${w.as_of_date}` : `Up to ${w.as_of_date}`;
+      const sign = w.missing >= 0 ? "+" : "-";
+      sys.push({
+        id: sysId,
+        isSystem: true,
+        canAck: true,
+        missingVal: w.missing,
+        muted: isMuted,
+        mutedReason: isAcked ? "Acked" : (isSnoozed ? "Snoozed" : ""),
+        title: `Reconcile ${acc.name} (${label})`,
+        next_action: `Missing ${sign}${fmtINR(Math.abs(w.missing))} · Expected ${w.expectedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.expectedNet))} vs Logged ${w.loggedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.loggedNet))}`,
+        priority: "High",
+        domain: "Finance",
+        project: "Personal",
+        status: "open",
+        due_date: w.as_of_date,
+        run: () => { state.financeView = "accounts"; setRoute("finance"); openCheckpointDrawer(acc.account_id); },
+      });
+    }
+  }
+
+  const unsplit = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial");
+  if (unsplit.length > 0) {
+    const st = sysState["sys_unsplit"] || {};
+    const isSnoozed = (st.until || 0) > now;
+    if (includeMuted || !isSnoozed) {
+      sys.push({
+        id: "sys_unsplit",
+        isSystem: true,
+        muted: isSnoozed,
+        mutedReason: isSnoozed ? "Snoozed" : "",
+        title: `Split ${unsplit.length} unsplit transaction${unsplit.length > 1 ? "s" : ""}`,
+        next_action: "Assign categories, need tier, tags, or friend shares",
+        priority: "Medium",
+        domain: "Finance",
+        project: "Personal",
+        status: "open",
+        due_date: "",
+        run: () => { state.financeView = "ledger"; state.financeFilter = "unsplit"; setRoute("finance"); },
+      });
+    }
+  }
+
+  const unproc = state.inbox.filter((i) => i.status === "unprocessed");
+  if (unproc.length > 0) {
+    const st = sysState["sys_inbox"] || {};
+    const isSnoozed = (st.until || 0) > now;
+    if (includeMuted || !isSnoozed) {
+      sys.push({
+        id: "sys_inbox",
+        isSystem: true,
+        muted: isSnoozed,
+        mutedReason: isSnoozed ? "Snoozed" : "",
+        title: `Process ${unproc.length} Inbox item${unproc.length > 1 ? "s" : ""}`,
+        next_action: "Convert raw captures into Tasks or Expenses",
+        priority: "Medium",
+        domain: "Personal",
+        project: "Personal",
+        status: "open",
+        due_date: "",
+        run: () => setRoute("inbox"),
+      });
+    }
+  }
+
+  return sys;
+}
+
+function openSysTaskActionDrawer(sysId) {
+  const task = computeSystemTasks(true).find((s) => s.id === sysId);
+  if (!task) return;
+  openDrawer("System Task Options", `
+    <div class="card" style="background:var(--bg);box-shadow:none;">
+      <strong>${esc(task.title)}</strong>
+      <div class="muted">${esc(task.next_action)}</div>
+    </div>
+    <div class="stack" style="gap:8px;">
+      <button class="btn btn-outline" id="sn1">Snooze 1 Day</button>
+      <button class="btn btn-outline" id="sn7">Snooze 7 Days</button>
+      <button class="btn btn-outline" id="sn30">Snooze 30 Days</button>
+      ${task.canAck ? `<button class="btn btn-primary" id="snAck">Acknowledge (mute unless window changes)</button>` : ""}
+      ${task.muted ? `<button class="btn btn-outline" id="snClear">Un-snooze / Re-activate</button>` : ""}
+    </div>
+  `);
+  $("sn1").onclick = async () => { closeDrawer(); await saveSysStateEntry(sysId, { until: Date.now() + 1 * 86400000 }); toast("Snoozed 1 day"); };
+  $("sn7").onclick = async () => { closeDrawer(); await saveSysStateEntry(sysId, { until: Date.now() + 7 * 86400000 }); toast("Snoozed 7 days"); };
+  $("sn30").onclick = async () => { closeDrawer(); await saveSysStateEntry(sysId, { until: Date.now() + 30 * 86400000 }); toast("Snoozed 30 days"); };
+  if ($("snAck")) $("snAck").onclick = async () => { closeDrawer(); await saveSysStateEntry(sysId, { ackMissing: task.missingVal }); toast("Acknowledged"); };
+  if ($("snClear")) $("snClear").onclick = async () => { closeDrawer(); await saveSysStateEntry(sysId, null); toast("Re-activated"); };
+}
+
 function updateBadges() {
-  const openTasks = state.tasks.filter((t) => t.status !== "done");
+  const sysTasks = computeSystemTasks();
+  const openTasks = [...sysTasks, ...state.tasks.filter((t) => t.status !== "done")];
   const urgentHigh = openTasks.filter((t) => t.priority === "Urgent" || t.priority === "High");
   const unprocInbox = state.inbox.filter((i) => i.status === "unprocessed");
   const unsplitTxns = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial");
@@ -151,7 +307,8 @@ function renderFocus(root) {
   const loggedToday = state.txns.some((t) => t.date === today) || state.splits.some((s) => s.date === today);
   const unproc = state.inbox.filter((i) => i.status === "unprocessed");
   const unsplit = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial");
-  const urgentHigh = state.tasks.filter((t) => t.status !== "done" && (t.priority === "Urgent" || t.priority === "High"));
+  const urgentHigh = [...computeSystemTasks(), ...state.tasks.filter((t) => t.status !== "done")]
+    .filter((t) => t.priority === "Urgent" || t.priority === "High");
 
   root.innerHTML = `
     <div class="stack">
@@ -185,10 +342,10 @@ function renderFocus(root) {
         ${urgentHigh.length === 0 ? `<p class="muted">Clear! Nothing Urgent or High right now.</p>` : `
           <table><tbody>
             ${urgentHigh.map((t) => `
-              <tr class="clickable" data-open-task="${esc(t.id)}">
-                <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span></td>
+              <tr class="clickable" ${t.isSystem ? `data-sys-task="${esc(t.id)}"` : `data-open-task="${esc(t.id)}"`}>
+                <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span>${t.isSystem ? ' <span class="tag tag-Low">SYS</span>' : ""}</td>
                 <td><strong>${esc(t.title)}</strong><div class="muted">${esc(t.next_action)}</div></td>
-                <td><span class="muted">${esc(t.domain)}</span></td>
+                <td>${t.isSystem ? `<button class="btn btn-ghost btn-sm" data-snooze-sys="${esc(t.id)}">Snooze</button>` : `<span class="muted">${esc(t.domain)}</span>`}</td>
               </tr>`).join("")}
           </tbody></table>
         `}
@@ -208,6 +365,13 @@ function renderFocus(root) {
   if ($("goUnsplit")) $("goUnsplit").onclick = () => { state.financeFilter = "unsplit"; setRoute("finance"); };
   root.querySelectorAll("[data-open-task]").forEach((el) => {
     el.onclick = () => openTaskDrawer(el.dataset.openTask);
+  });
+  const sysMap = Object.fromEntries(computeSystemTasks().map((s) => [s.id, s]));
+  root.querySelectorAll("[data-sys-task]").forEach((el) => {
+    el.onclick = () => sysMap[el.dataset.sysTask]?.run();
+  });
+  root.querySelectorAll("[data-snooze-sys]").forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); openSysTaskActionDrawer(b.dataset.snoozeSys); };
   });
 }
 
@@ -279,8 +443,8 @@ function renderInbox(root) {
 
 /* ---------------- TASKS OS ---------------- */
 function renderTasks(root) {
-  const open = state.tasks.filter((t) => {
-    if (t.status === "done") return false;
+  const sysTasks = computeSystemTasks(state.showSnoozed);
+  const open = [...sysTasks, ...state.tasks.filter((t) => t.status !== "done")].filter((t) => {
     if (state.personalOnly && t.project !== "Personal") return false;
     if (state.taskFilterPriority !== "All" && t.priority !== state.taskFilterPriority) return false;
     if (state.taskSearch) {
@@ -301,13 +465,13 @@ function renderTasks(root) {
           <thead><tr><th>Priority</th><th>Task</th><th>Domain</th><th>Project</th><th>Due</th><th></th></tr></thead>
           <tbody>
             ${open.map((t) => `
-              <tr class="clickable" data-open-task="${esc(t.id)}">
-                <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span></td>
+              <tr class="clickable" ${t.isSystem ? `data-sys-task="${esc(t.id)}"` : `data-open-task="${esc(t.id)}"`}>
+                <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span>${t.isSystem ? ' <span class="tag tag-Low">SYS</span>' : ""}</td>
                 <td><strong>${esc(t.title)}</strong><div class="muted">${esc(t.next_action)}</div></td>
                 <td>${esc(t.domain)}</td>
                 <td>${esc(t.project)}</td>
                 <td class="num">${esc(t.due_date || "—")}</td>
-                <td><button class="btn btn-outline btn-sm" data-done-task="${esc(t.id)}">Done</button></td>
+                <td>${t.isSystem ? `<button class="btn btn-ghost btn-sm" data-snooze-sys="${esc(t.id)}">Snooze</button>` : `<button class="btn btn-outline btn-sm" data-done-task="${esc(t.id)}">Done</button>`}</td>
               </tr>`).join("")}
           </tbody>
         </table>
@@ -321,8 +485,8 @@ function renderTasks(root) {
             <div class="kanban-col">
               <div class="kanban-head"><span>${p}</span><span class="badge">${col.length}</span></div>
               ${col.map((t) => `
-                <div class="k-card" data-open-task="${esc(t.id)}">
-                  <div style="font-weight:600;margin-bottom:4px;">${esc(t.title)}</div>
+                <div class="k-card" ${t.isSystem ? `data-sys-task="${esc(t.id)}"` : `data-open-task="${esc(t.id)}"`}>
+                  <div style="font-weight:600;margin-bottom:4px;">${t.isSystem ? '<span class="tag tag-Low">SYS</span> ' : ""}${esc(t.title)}</div>
                   <div class="muted">${esc(t.domain)} · ${esc(t.project)}</div>
                 </div>`).join("")}
             </div>`;
@@ -340,9 +504,9 @@ function renderTasks(root) {
             </div>
             <div class="stack" style="gap:8px;">
               ${list.map((t) => `
-                <div class="k-card" data-open-task="${esc(t.id)}">
+                <div class="k-card" ${t.isSystem ? `data-sys-task="${esc(t.id)}"` : `data-open-task="${esc(t.id)}"`}>
                   <div style="display:flex;justify-content:space-between;gap:8px;">
-                    <strong>${esc(t.title)}</strong>
+                    <strong>${t.isSystem ? '<span class="tag tag-Low">SYS</span> ' : ""}${esc(t.title)}</strong>
                     <span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span>
                   </div>
                   ${t.next_action ? `<div class="muted">${esc(t.next_action)}</div>` : ""}
@@ -360,6 +524,7 @@ function renderTasks(root) {
         <button class="chip ${state.taskView === "domain" ? "active" : ""}" data-tview="domain">By Domain</button>
         <span style="width:1px;height:20px;background:var(--rule);margin:0 4px;"></span>
         <button class="chip ${state.personalOnly ? "active" : ""}" id="togglePersonal">Personal Only</button>
+        <button class="chip ${state.showSnoozed ? "active" : ""}" id="toggleSnoozed">Show Snoozed</button>
         ${["All", ...PRIORITIES].map((p) => `<button class="chip ${state.taskFilterPriority === p ? "active" : ""}" data-tpri="${p}">${p}</button>`).join("")}
         <input type="search" id="taskSearchInput" placeholder="Filter tasks..." value="${esc(state.taskSearch)}" style="max-width:220px;" />
       </div>
@@ -370,6 +535,7 @@ function renderTasks(root) {
   root.querySelectorAll("[data-tview]").forEach((b) => { b.onclick = () => { state.taskView = b.dataset.tview; render(); }; });
   root.querySelectorAll("[data-tpri]").forEach((b) => { b.onclick = () => { state.taskFilterPriority = b.dataset.tpri; render(); }; });
   $("togglePersonal").onclick = () => { state.personalOnly = !state.personalOnly; render(); };
+  $("toggleSnoozed").onclick = () => { state.showSnoozed = !state.showSnoozed; render(); };
   $("taskSearchInput").oninput = (e) => { state.taskSearch = e.target.value; render(); };
   root.querySelectorAll("[data-done-task]").forEach((b) => {
     b.onclick = async (e) => {
@@ -381,6 +547,13 @@ function renderTasks(root) {
   });
   root.querySelectorAll("[data-open-task]").forEach((el) => {
     el.onclick = () => openTaskDrawer(el.dataset.openTask);
+  });
+  const sysMap = Object.fromEntries(computeSystemTasks().map((s) => [s.id, s]));
+  root.querySelectorAll("[data-sys-task]").forEach((el) => {
+    el.onclick = () => sysMap[el.dataset.sysTask]?.run();
+  });
+  root.querySelectorAll("[data-snooze-sys]").forEach((b) => {
+    b.onclick = (e) => { e.stopPropagation(); openSysTaskActionDrawer(b.dataset.snoozeSys); };
   });
 }
 
@@ -892,9 +1065,10 @@ function openSplitDrawer(txnId) {
 function openNewAccountDrawer() {
   openDrawer("Add Account", `
     <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., HDFC Credit Card" /></div>
-    <div class="grid-2">
+    <div class="grid-3">
       <div class="form-row"><label>Type</label><select id="acType"><option value="bank">Bank</option><option value="credit_card">Credit Card</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="investment">Investment</option><option value="loan">Loan</option></select></div>
       <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="acOpen" value="0" /></div>
+      <div class="form-row"><label>Check-in Cadence</label><select id="acCad">${CHECKIN_CADENCES.map((c) => `<option ${c === "weekly" ? "selected" : ""}>${c}</option>`).join("")}</select></div>
     </div>
     <div class="grid-3">
       <div class="form-row"><label>Credit Limit (CC)</label><input type="number" id="acLim" value="0" /></div>
@@ -909,6 +1083,7 @@ function openNewAccountDrawer() {
     await state.adapter.addAccount({
       name, type: $("acType").value, opening_balance: Number($("acOpen").value || 0),
       credit_limit: Number($("acLim").value || 0), billing_day: $("acBill").value, due_day: $("acDue").value,
+      checkin_cadence: $("acCad").value,
     });
     closeDrawer();
     toast("Account added");
@@ -1001,8 +1176,9 @@ function openEditAccountDrawer(accountId) {
   if (!acc) return;
   openDrawer("Edit Account", `
     <div class="form-row"><label>Account Name</label><input type="text" id="eaName" value="${esc(acc.name)}" /></div>
-    <div class="grid-2">
+    <div class="grid-3">
       <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="eaOpen" value="${esc(acc.opening_balance || 0)}" /></div>
+      <div class="form-row"><label>Check-in Cadence</label><select id="eaCad">${CHECKIN_CADENCES.map((c) => `<option ${c === (acc.checkin_cadence || "off") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
       <div class="form-row"><label>Status</label><select id="eaStatus"><option value="active" ${acc.status === "active" ? "selected" : ""}>active</option><option value="closed" ${acc.status === "closed" ? "selected" : ""}>closed</option></select></div>
     </div>
     <button class="btn btn-primary" id="eaSave">Save Account</button>
@@ -1011,6 +1187,7 @@ function openEditAccountDrawer(accountId) {
     await state.adapter.updateAccount(accountId, {
       name: $("eaName").value.trim(),
       opening_balance: Number($("eaOpen").value || 0),
+      checkin_cadence: $("eaCad").value,
       status: $("eaStatus").value,
     });
     closeDrawer();

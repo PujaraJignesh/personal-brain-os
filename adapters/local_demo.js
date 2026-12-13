@@ -164,6 +164,7 @@ export class LocalDemoAdapter {
       account_id: uid("acc"), name: acc.name.trim(), type: acc.type || "bank",
       opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
       credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
+      checkin_cadence: acc.checkin_cadence || "off",
     };
     rows.push(row);
     writeTab("Accounts", rows);
@@ -202,7 +203,7 @@ export class LocalDemoAdapter {
       amount: Number(txn.amount), direction: txn.direction || "debit",
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
-      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "",
+      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(),
     };
     rows.unshift(row);
     writeTab("BankTransactions", rows);
@@ -307,6 +308,17 @@ export class LocalDemoAdapter {
     rows.unshift(row);
     writeTab("Attachments", rows);
     return row;
+  }
+
+  async listMeta() { return readTab("Meta"); }
+  async setMeta(key, value) {
+    const rows = readTab("Meta");
+    const idx = rows.findIndex((r) => r.key === key);
+    const entry = { key, value: String(value), updated_at: nowISO() };
+    if (idx >= 0) rows[idx] = entry;
+    else rows.push(entry);
+    writeTab("Meta", rows);
+    return entry;
   }
 
   async settlePerson(personName, accountId, direction = "receive") {
