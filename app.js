@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=6";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=6";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=6";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, todayISO } from "./adapters/storage.js?v=8";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=8";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=8";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -28,6 +28,7 @@ const state = {
   splits: [],
   people: [],
   groups: [],
+  categories: [],
   tagGroups: [],
   checkpoints: [],
   attachments: [],
@@ -76,7 +77,7 @@ async function initAdapter() {
 }
 
 async function loadAll() {
-  const [inbox, tasks, accounts, txns, splits, people, groups, tagGroups, checkpoints, attachments, meta] = await Promise.all([
+  const [inbox, tasks, accounts, txns, splits, people, groups, categories, tagGroups, checkpoints, attachments, meta] = await Promise.all([
     state.adapter.listInbox(),
     state.adapter.listTasks(),
     state.adapter.listAccounts(),
@@ -84,6 +85,7 @@ async function loadAll() {
     state.adapter.listExpenseSplits(),
     state.adapter.listPeople(),
     state.adapter.listGroups(),
+    state.adapter.listCategories(),
     state.adapter.listTagGroups(),
     state.adapter.listCheckpoints(),
     state.adapter.listAttachments(),
@@ -96,6 +98,7 @@ async function loadAll() {
   state.splits = splits;
   state.people = people;
   state.groups = groups;
+  state.categories = categories;
   state.tagGroups = tagGroups;
   state.checkpoints = checkpoints;
   state.attachments = attachments;
@@ -752,6 +755,7 @@ function renderFinance(root) {
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
         <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">People &amp; Groups</button>
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" id="btnCategories">Categories</button>
           <button class="btn btn-outline btn-sm" id="btnTagGroups">Tag Groups</button>
           <button class="btn btn-outline btn-sm" id="btnImportCsv">Import CSV</button>
           <button class="btn btn-outline btn-sm" id="btnAddTransfer">+ Transfer</button>
@@ -770,6 +774,7 @@ function renderFinance(root) {
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
   root.querySelectorAll("[data-settle-person]").forEach((b) => { b.onclick = () => openSettleDrawer(b.dataset.settlePerson); });
   if ($("btnAddGroup")) $("btnAddGroup").onclick = () => openNewGroupDrawer();
+  $("btnCategories").onclick = () => openCategoriesDrawer();
   $("btnTagGroups").onclick = () => openTagGroupsDrawer();
   $("btnAddAccount").onclick = () => openNewAccountDrawer();
   $("btnAddTransfer").onclick = () => openTransferDrawer();
@@ -957,8 +962,14 @@ function openSplitDrawer(txnId) {
       <div class="stack" id="splitRows">
         ${rows.map((r, idx) => {
           const isSelf = (r.owner || "self") === "self";
+          const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
+          const parentCats = activeCats.filter((c) => !c.parent_id);
+          const catNames = parentCats.length ? parentCats.map((c) => c.name) : EXPENSE_CATEGORIES;
+          const selCatObj = parentCats.find((c) => c.name === r.category);
+          const subCats = selCatObj ? activeCats.filter((c) => c.parent_id === selCatObj.category_id) : [];
           const activeTags = new Set((r.tags || "").split(",").map((x) => x.trim()).filter(Boolean));
-          const relevantGroups = isSelf ? state.tagGroups.filter((g) => !g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category)) : [];
+          const activeGroups = state.groups.filter((g) => (g.status || "active") !== "archived");
+          const relevantGroups = isSelf ? state.tagGroups.filter((g) => (g.status || "active") !== "archived" && (!g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category))) : [];
           return `
           <div class="split-row" data-idx="${idx}">
             <div class="grid-2">
@@ -967,12 +978,17 @@ function openSplitDrawer(txnId) {
             </div>
             <div class="grid-3">
               <div class="form-row"><label>Owner</label><select data-f="owner">${SPLIT_OWNERS.map((o) => `<option ${o === r.owner ? "selected" : ""}>${o}</option>`).join("")}</select></div>
-              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category">${EXPENSE_CATEGORIES.map((c) => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category">${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+              ${subCats.length
+                ? `<div class="form-row"><label>Subcategory</label><select data-f="subcategory"><option value="">None</option>${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}</select></div>`
+                : `<div class="form-row"><label>Subcategory</label><input type="text" data-f="subcategory" value="${esc(r.subcategory || "")}" placeholder="Optional" /></div>`}
+            </div>
+            <div class="grid-2">
               ${isSelf
                 ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
                 : `<div class="form-row"><label>Person</label><input type="text" list="peopleList" data-f="person" value="${esc(r.person)}" placeholder="Who?" /></div>`}
+              <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             </div>
-            <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${state.groups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             ${relevantGroups.map((g) => `
               <div class="pill-row">
                 <span class="muted" style="font-size:11px;">${esc(g.name)}:</span>
@@ -1160,29 +1176,132 @@ function openNewGroupDrawer() {
   };
 }
 
+function openCategoriesDrawer() {
+  const parents = state.categories.filter((c) => !c.parent_id);
+  openDrawer("Categories & Subcategories", `
+    <p class="muted">Fully configurable in-app — add, rename, or archive any category or subcategory.</p>
+    <div class="stack" style="gap:8px;">
+      ${parents.map((p) => {
+        const subs = state.categories.filter((c) => c.parent_id === p.category_id);
+        const isArch = (p.status || "active") === "archived";
+        return `
+          <div class="card" style="padding:10px;box-shadow:none;opacity:${isArch ? "0.55" : "1"};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <strong>${esc(p.name)}</strong>
+              <div style="display:flex;gap:4px;align-items:center;">
+                <span class="tag tag-Low">${esc(p.kind)}</span>
+                <button class="btn btn-ghost btn-sm" data-ren-cat="${esc(p.category_id)}">Rename</button>
+                <button class="btn btn-ghost btn-sm" data-arch-cat="${esc(p.category_id)}">${isArch ? "Restore" : "Archive"}</button>
+              </div>
+            </div>
+            <div class="pill-row" style="margin-top:6px;">
+              ${subs.length ? subs.map((s) => `
+                <button type="button" class="pill ${(s.status || "active") !== "archived" ? "on" : ""}" data-tog-sub="${esc(s.category_id)}" title="Click to archive/restore">${esc(s.name)}</button>
+              `).join("") : `<span class="muted">No subcategories</span>`}
+            </div>
+          </div>`;
+      }).join("")}
+    </div>
+    <hr style="border:0;border-top:1px solid var(--rule);" />
+    <div class="form-row"><label>New Category / Subcategory Name</label><input type="text" id="catName" placeholder="e.g., Pet Care or Coffee" /></div>
+    <div class="grid-2">
+      <div class="form-row"><label>Parent Category (blank = top-level)</label>
+        <select id="catParent"><option value="">None (Top-Level)</option>${parents.filter((p) => (p.status || "active") !== "archived").map((p) => `<option value="${esc(p.category_id)}">${esc(p.name)}</option>`).join("")}</select>
+      </div>
+      <div class="form-row"><label>Kind</label><select id="catKind"><option value="expense">expense</option><option value="income">income</option></select></div>
+    </div>
+    <button class="btn btn-primary" id="catSave">Add Category</button>
+  `);
+  $("drawerBody").querySelectorAll("[data-ren-cat]").forEach((b) => {
+    b.onclick = async () => {
+      const c = state.categories.find((x) => x.category_id === b.dataset.renCat);
+      const next = prompt("Rename category:", c?.name || "");
+      if (!next || !next.trim()) return;
+      await state.adapter.updateCategory(c.category_id, { name: next.trim() });
+      await loadAll();
+      openCategoriesDrawer();
+    };
+  });
+  $("drawerBody").querySelectorAll("[data-arch-cat]").forEach((b) => {
+    b.onclick = async () => {
+      const c = state.categories.find((x) => x.category_id === b.dataset.archCat);
+      const nextStatus = (c.status || "active") === "archived" ? "active" : "archived";
+      await state.adapter.updateCategory(c.category_id, { status: nextStatus });
+      await loadAll();
+      openCategoriesDrawer();
+    };
+  });
+  $("drawerBody").querySelectorAll("[data-tog-sub]").forEach((b) => {
+    b.onclick = async () => {
+      const s = state.categories.find((x) => x.category_id === b.dataset.togSub);
+      const nextStatus = (s.status || "active") === "archived" ? "active" : "archived";
+      await state.adapter.updateCategory(s.category_id, { status: nextStatus });
+      await loadAll();
+      openCategoriesDrawer();
+    };
+  });
+  $("catSave").onclick = async () => {
+    const name = $("catName").value.trim();
+    if (!name) return toast("Name required");
+    await state.adapter.addCategory({ name, parent_id: $("catParent").value, kind: $("catKind").value });
+    toast("Category added");
+    await loadAll();
+    openCategoriesDrawer();
+  };
+}
+
 function openTagGroupsDrawer() {
   openDrawer("Extensible Tag Groups", `
-    <p class="muted">Add custom dimensions (Meal, Channel, Vehicle, Medical Type, etc.) without changing your Google Sheet schema.</p>
+    <p class="muted">Add, edit values, or archive custom dimensions without changing your Sheet schema.</p>
     <div class="stack" style="gap:8px;">
-      ${state.tagGroups.map((g) => `
-        <div class="card" style="padding:10px;box-shadow:none;">
-          <strong>${esc(g.name)}</strong> ${g.suggested_categories ? `<span class="muted">(${esc(g.suggested_categories)})</span>` : ""}
+      ${state.tagGroups.map((g) => {
+        const isArch = (g.status || "active") === "archived";
+        return `
+        <div class="card" style="padding:10px;box-shadow:none;opacity:${isArch ? "0.55" : "1"};">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${esc(g.name)}</strong>
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-ghost btn-sm" data-ed-tg="${esc(g.tag_group_id)}">Edit Values</button>
+              <button class="btn btn-ghost btn-sm" data-arch-tg="${esc(g.tag_group_id)}">${isArch ? "Restore" : "Archive"}</button>
+            </div>
+          </div>
+          ${g.suggested_categories ? `<div class="muted">Categories: ${esc(g.suggested_categories)}</div>` : ""}
           <div class="muted">${esc(g.values)}</div>
-        </div>`).join("")}
+        </div>`;
+      }).join("")}
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);" />
     <div class="form-row"><label>New Group Name</label><input type="text" id="tgName" placeholder="e.g., For Whom" /></div>
     <div class="form-row"><label>Values (comma-separated)</label><input type="text" id="tgVals" placeholder="e.g., self,wife,parents,home" /></div>
-    <div class="form-row"><label>Show for Categories (blank = all)</label><input type="text" id="tgCats" placeholder="e.g., Food,Health" /></div>
+    <div class="form-row"><label>Show for Categories (blank = all)</label><input type="text" id="tgCats" placeholder="e.g., Food & Groceries,Health & Medical" /></div>
     <button class="btn btn-primary" id="tgSave">Add Tag Group</button>
   `);
+  $("drawerBody").querySelectorAll("[data-ed-tg]").forEach((b) => {
+    b.onclick = async () => {
+      const g = state.tagGroups.find((x) => x.tag_group_id === b.dataset.edTg);
+      const next = prompt(`Edit values for ${g.name} (comma-separated):`, g.values);
+      if (next === null) return;
+      await state.adapter.updateTagGroup(g.tag_group_id, { values: next.trim() });
+      await loadAll();
+      openTagGroupsDrawer();
+    };
+  });
+  $("drawerBody").querySelectorAll("[data-arch-tg]").forEach((b) => {
+    b.onclick = async () => {
+      const g = state.tagGroups.find((x) => x.tag_group_id === b.dataset.archTg);
+      const nextStatus = (g.status || "active") === "archived" ? "active" : "archived";
+      await state.adapter.updateTagGroup(g.tag_group_id, { status: nextStatus });
+      await loadAll();
+      openTagGroupsDrawer();
+    };
+  });
   $("tgSave").onclick = async () => {
     const name = $("tgName").value.trim(), values = $("tgVals").value.trim();
     if (!name || !values) return toast("Name and values required");
     await state.adapter.addTagGroup({ name, values, suggested_categories: $("tgCats").value });
-    closeDrawer();
     toast("Tag group added");
     await loadAll();
+    openTagGroupsDrawer();
   };
 }
 
@@ -1429,11 +1548,29 @@ function openSettingsDrawer() {
       let added = 0;
       const existingTasks = new Set(state.tasks.map((t) => t.title.trim().toLowerCase()));
       const existingAccs = new Set(state.accounts.map((a) => a.name.trim().toLowerCase()));
+      const existingPeople = new Set(state.people.map((p) => p.name.trim().toLowerCase()));
+      const existingGroups = new Set(state.groups.map((g) => g.name.trim().toLowerCase()));
       for (const a of data.accounts || []) {
         const k = (a.name || "").trim().toLowerCase();
         if (k && !existingAccs.has(k)) {
           await state.adapter.addAccount(a);
           existingAccs.add(k);
+          added++;
+        }
+      }
+      for (const p of data.people || []) {
+        const k = (p.name || "").trim().toLowerCase();
+        if (k && !existingPeople.has(k)) {
+          await state.adapter.addPerson(p.name, p.note || "");
+          existingPeople.add(k);
+          added++;
+        }
+      }
+      for (const g of data.groups || []) {
+        const k = (g.name || "").trim().toLowerCase();
+        if (k && !existingGroups.has(k)) {
+          await state.adapter.addGroup(g.name, g.type || "trip");
+          existingGroups.add(k);
           added++;
         }
       }

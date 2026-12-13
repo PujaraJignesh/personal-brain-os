@@ -1,4 +1,4 @@
-import { HEADERS, DEFAULT_TAG_GROUPS, uid, todayISO, nowISO } from "./storage.js";
+import { HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, uid, todayISO, nowISO } from "./storage.js";
 
 const PREFIX = "pbos_v1_";
 
@@ -18,6 +18,9 @@ function writeTab(name, rows) {
 function seedIfEmpty() {
   if (!localStorage.getItem(PREFIX + "TagGroups")) {
     writeTab("TagGroups", DEFAULT_TAG_GROUPS);
+  }
+  if (!localStorage.getItem(PREFIX + "Categories")) {
+    writeTab("Categories", DEFAULT_CATEGORIES);
   }
   if (localStorage.getItem(PREFIX + "seeded")) return;
 
@@ -259,6 +262,14 @@ export class LocalDemoAdapter {
     writeTab("People", rows);
     return row;
   }
+  async updatePerson(personId, patch) {
+    const rows = readTab("People");
+    const idx = rows.findIndex((p) => p.person_id === personId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("People", rows);
+    return rows[idx];
+  }
 
   async listGroups() { return readTab("Groups"); }
   async addGroup(name, type = "trip") {
@@ -268,14 +279,47 @@ export class LocalDemoAdapter {
     writeTab("Groups", rows);
     return row;
   }
+  async updateGroup(groupId, patch) {
+    const rows = readTab("Groups");
+    const idx = rows.findIndex((g) => g.group_id === groupId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("Groups", rows);
+    return rows[idx];
+  }
 
   async listTagGroups() { return readTab("TagGroups"); }
   async addTagGroup({ name, values, suggested_categories = "" }) {
     const rows = readTab("TagGroups");
-    const row = { tag_group_id: uid("tg"), name: name.trim(), values: values.trim(), suggested_categories: suggested_categories.trim() };
+    const row = { tag_group_id: uid("tg"), name: name.trim(), values: values.trim(), suggested_categories: suggested_categories.trim(), status: "active" };
     rows.push(row);
     writeTab("TagGroups", rows);
     return row;
+  }
+  async updateTagGroup(tagGroupId, patch) {
+    const rows = readTab("TagGroups");
+    const idx = rows.findIndex((g) => g.tag_group_id === tagGroupId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("TagGroups", rows);
+    return rows[idx];
+  }
+
+  async listCategories() { return readTab("Categories"); }
+  async addCategory({ name, parent_id = "", kind = "expense" }) {
+    const rows = readTab("Categories");
+    const row = { category_id: uid("cat"), name: name.trim(), parent_id, kind, status: "active" };
+    rows.push(row);
+    writeTab("Categories", rows);
+    return row;
+  }
+  async updateCategory(categoryId, patch) {
+    const rows = readTab("Categories");
+    const idx = rows.findIndex((c) => c.category_id === categoryId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("Categories", rows);
+    return rows[idx];
   }
 
   async listCheckpoints() {

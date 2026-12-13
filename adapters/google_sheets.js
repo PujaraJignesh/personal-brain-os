@@ -1,4 +1,4 @@
-import { HEADERS, DEFAULT_TAG_GROUPS, uid, todayISO, nowISO } from "./storage.js";
+import { HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, uid, todayISO, nowISO } from "./storage.js";
 
 const SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE_BASE = "https://www.googleapis.com/drive/v3/files";
@@ -132,6 +132,10 @@ export class GoogleSheetsAdapter {
       method: "POST",
       body: JSON.stringify({ values: DEFAULT_TAG_GROUPS.map((g) => objToRow(HEADERS.TagGroups, g)) }),
     });
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/Categories!A2:append?valueInputOption=RAW`, {
+      method: "POST",
+      body: JSON.stringify({ values: DEFAULT_CATEGORIES.map((c) => objToRow(HEADERS.Categories, c)) }),
+    });
 
     return this.spreadsheetId;
   }
@@ -154,6 +158,12 @@ export class GoogleSheetsAdapter {
       await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/TagGroups!A2:append?valueInputOption=RAW`, {
         method: "POST",
         body: JSON.stringify({ values: DEFAULT_TAG_GROUPS.map((g) => objToRow(HEADERS.TagGroups, g)) }),
+      });
+    }
+    if (missing.includes("Categories")) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/Categories!A2:append?valueInputOption=RAW`, {
+        method: "POST",
+        body: JSON.stringify({ values: DEFAULT_CATEGORIES.map((c) => objToRow(HEADERS.Categories, c)) }),
       });
     }
   }
@@ -320,15 +330,52 @@ export class GoogleSheetsAdapter {
     if (existing) return existing;
     return this._appendRow("People", { person_id: uid("per"), name: name.trim(), note, status: "active" });
   }
+  async updatePerson(personId, patch) {
+    const rows = await this._readTab("People");
+    const idx = rows.findIndex((p) => p.person_id === personId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    await this._overwriteTab("People", rows);
+    return rows[idx];
+  }
 
   async listGroups() { return this._readTab("Groups"); }
   async addGroup(name, type = "trip") {
     return this._appendRow("Groups", { group_id: uid("grp"), name: name.trim(), type, status: "active" });
   }
+  async updateGroup(groupId, patch) {
+    const rows = await this._readTab("Groups");
+    const idx = rows.findIndex((g) => g.group_id === groupId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    await this._overwriteTab("Groups", rows);
+    return rows[idx];
+  }
 
   async listTagGroups() { return this._readTab("TagGroups"); }
   async addTagGroup({ name, values, suggested_categories = "" }) {
-    return this._appendRow("TagGroups", { tag_group_id: uid("tg"), name: name.trim(), values: values.trim(), suggested_categories: suggested_categories.trim() });
+    return this._appendRow("TagGroups", { tag_group_id: uid("tg"), name: name.trim(), values: values.trim(), suggested_categories: suggested_categories.trim(), status: "active" });
+  }
+  async updateTagGroup(tagGroupId, patch) {
+    const rows = await this._readTab("TagGroups");
+    const idx = rows.findIndex((g) => g.tag_group_id === tagGroupId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    await this._overwriteTab("TagGroups", rows);
+    return rows[idx];
+  }
+
+  async listCategories() { return this._readTab("Categories"); }
+  async addCategory({ name, parent_id = "", kind = "expense" }) {
+    return this._appendRow("Categories", { category_id: uid("cat"), name: name.trim(), parent_id, kind, status: "active" });
+  }
+  async updateCategory(categoryId, patch) {
+    const rows = await this._readTab("Categories");
+    const idx = rows.findIndex((c) => c.category_id === categoryId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    await this._overwriteTab("Categories", rows);
+    return rows[idx];
   }
 
   async listCheckpoints() {
