@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=39";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=39";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=39";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=40";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=40";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=40";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1130,10 +1130,45 @@ function renderFinance(root) {
     const allExpanded = anyWithChildren && filtered.every((t) => !(splitsByTxn[t.txn_id] || []).length || state.expandedTxns.has(t.txn_id));
     const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
     const selCount = state.selectedTxns.size;
+
+    // Filtered Running Balance anchored to the FIRST (earliest) checkpoint per account
+    const targetAccs = state.ledgerAccount
+      ? state.accounts.filter((a) => a.account_id === state.ledgerAccount)
+      : state.accounts.filter((a) => accountIncluded(a, "all"));
+    let startBal = 0;
+    const chronoFiltered = filtered.filter((t) => t.type !== "iou_paid_by_other")
+      .slice()
+      .sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || ""));
+    targetAccs.forEach((acc) => {
+      const cps = state.checkpoints
+        .filter((c) => c.account_id === acc.account_id)
+        .slice()
+        .sort((a, b) => (a.as_of_date || "").localeCompare(b.as_of_date || ""));
+      if (cps.length) {
+        const cp0 = cps[0];
+        let accStart = Number(cp0.recorded_balance || 0);
+        // If visible rows exist on or before the first checkpoint, roll back so cp0 date lands on cp0.recorded_balance
+        const preNet = chronoFiltered
+          .filter((t) => t.account_id === acc.account_id && (t.date || "") <= cp0.as_of_date)
+          .reduce((s, t) => s + (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0), 0);
+        accStart -= preNet;
+        startBal += accStart;
+      } else {
+        startBal += Number(acc.opening_balance || 0);
+      }
+    });
+    const runBalMap = {};
+    let runBal = startBal;
+    chronoFiltered.forEach((t) => {
+      runBal += (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
+      runBalMap[t.txn_id] = runBal;
+    });
+
     const renderTxnRow = (t) => {
       const kids = splitsByTxn[t.txn_id] || [];
       const isExp = state.expandedTxns.has(t.txn_id);
       const isSel = state.selectedTxns.has(t.txn_id);
+      const rBal = runBalMap[t.txn_id];
       return `
       <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="${isSel ? "background:var(--bg);" : ""}">
         <td><input type="checkbox" data-sel-txn="${esc(t.txn_id)}" ${isSel ? "checked" : ""} /></td>
@@ -1146,6 +1181,7 @@ function renderFinance(root) {
         <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
         <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
         <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
+        <td class="num muted">${rBal !== undefined ? fmtINR(rBal) : "—"}</td>
         <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(fmtStatusLabel(t.reconcile_status))}</span></td>
         <td><button class="btn btn-outline btn-sm">${t.reconcile_status === "split" || t.reconcile_status === "ignored" ? "View" : "Categorize"}</button></td>
       </tr>
@@ -1162,6 +1198,7 @@ function renderFinance(root) {
             </div>
           </td>
           <td class="num">${fmtINR(s.amount)}</td>
+          <td></td>
           <td colspan="2" class="muted" style="font-size:11px;">${s.owner !== "self" ? esc(s.settled_status || "open") : ""}</td>
         </tr>`).join("") : ""}`;
     };
@@ -1177,7 +1214,7 @@ function renderFinance(root) {
 
     let rowsHtml = "";
     if (filtered.length === 0) {
-      rowsHtml = `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>`;
+      rowsHtml = `<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>`;
     } else if (!state.ledgerGroupBy) {
       rowsHtml = filtered.map(renderTxnRow).join("");
     } else {
@@ -1202,7 +1239,7 @@ function renderFinance(root) {
               ${cred > 0 ? `<span style="color:var(--ok);">+${fmtINR(cred)}</span> ` : ""}
               ${deb > 0 ? `<span style="color:var(--over);">-${fmtINR(deb)}</span>` : ""}
             </td>
-            <td colspan="2" class="num muted" style="font-size:12px;">Net ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</td>
+            <td colspan="3" class="num muted" style="font-size:12px;">Net ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</td>
           </tr>
           ${isCol ? "" : items.map(renderTxnRow).join("")}`;
       }).join("");
@@ -1264,7 +1301,7 @@ function renderFinance(root) {
         </div>` : ""}
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
-          <thead><tr><th style="width:32px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th style="width:32px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>`;
