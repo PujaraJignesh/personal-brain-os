@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=37";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=37";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=37";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=38";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=38";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=38";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -27,6 +27,8 @@ const state = {
   ledgerFrom: "",
   ledgerTo: "",
   ledgerSearch: "",
+  ledgerGroupBy: "", // "" | date | month | account | status | direction
+  collapsedLedgerGroups: new Set(),
   expandedTxns: new Set(),
   selectedTxns: new Set(),
   entryOwnerFilter: "all", // all | expense | income | iou
@@ -1120,12 +1122,98 @@ function renderFinance(root) {
     const allExpanded = anyWithChildren && filtered.every((t) => !(splitsByTxn[t.txn_id] || []).length || state.expandedTxns.has(t.txn_id));
     const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
     const selCount = state.selectedTxns.size;
+    const renderTxnRow = (t) => {
+      const kids = splitsByTxn[t.txn_id] || [];
+      const isExp = state.expandedTxns.has(t.txn_id);
+      const isSel = state.selectedTxns.has(t.txn_id);
+      return `
+      <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="${isSel ? "background:var(--bg);" : ""}">
+        <td><input type="checkbox" data-sel-txn="${esc(t.txn_id)}" ${isSel ? "checked" : ""} /></td>
+        <td style="text-align:center;">
+          ${kids.length
+            ? `<button class="btn btn-ghost btn-sm" data-exp-txn="${esc(t.txn_id)}" title="${isExp ? "Collapse" : "Expand"} splits" style="padding:2px 6px;font-size:12px;">${isExp ? "▾" : "▸"} ${kids.length}</button>`
+            : `<span class="muted">·</span>`}
+        </td>
+        <td>${esc(t.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
+        <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
+        <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
+        <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
+        <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
+        <td><button class="btn btn-outline btn-sm">Split / View</button></td>
+      </tr>
+      ${isExp ? kids.map((s) => `
+        <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12.5px;">
+          <td></td>
+          <td></td>
+          <td class="muted" style="padding-left:14px;">↳</td>
+          <td><span class="tag tag-${esc(s.owner || "self")}">${esc(s.owner || "self")}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+          <td>
+            <span>${esc(s.title)}</span>
+            <div class="muted" style="font-size:11px;">
+              ${esc(s.category || "Other")}${s.subcategory ? ` → ${esc(s.subcategory)}` : ""}${s.need_tier ? ` · ${esc(s.need_tier)}` : ""}${s.tags ? ` · ${esc(s.tags)}` : ""}
+            </div>
+          </td>
+          <td class="num">${fmtINR(s.amount)}</td>
+          <td colspan="2" class="muted" style="font-size:11px;">${s.owner !== "self" ? esc(s.settled_status || "open") : ""}</td>
+        </tr>`).join("") : ""}`;
+    };
+
+    const getGroupKey = (t) => {
+      if (state.ledgerGroupBy === "date") return t.date || "Unknown Date";
+      if (state.ledgerGroupBy === "month") return (t.date || "").slice(0, 7) || "Unknown Month";
+      if (state.ledgerGroupBy === "account") return t.type === "iou_paid_by_other" ? "Paid by Other" : (accMap[t.account_id] || t.account_id || "Unknown");
+      if (state.ledgerGroupBy === "status") return t.reconcile_status || "unsplit";
+      if (state.ledgerGroupBy === "direction") return t.direction === "credit" ? "Credit (In)" : "Debit (Out)";
+      return "";
+    };
+
+    let rowsHtml = "";
+    if (filtered.length === 0) {
+      rowsHtml = `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>`;
+    } else if (!state.ledgerGroupBy) {
+      rowsHtml = filtered.map(renderTxnRow).join("");
+    } else {
+      const grpMap = new Map();
+      filtered.forEach((t) => {
+        const k = getGroupKey(t);
+        if (!grpMap.has(k)) grpMap.set(k, []);
+        grpMap.get(k).push(t);
+      });
+      rowsHtml = [...grpMap.entries()].map(([k, items]) => {
+        const isCol = state.collapsedLedgerGroups.has(k);
+        const cred = items.filter((x) => x.direction === "credit").reduce((s, x) => s + Number(x.amount || 0), 0);
+        const deb = items.filter((x) => x.direction !== "credit").reduce((s, x) => s + Number(x.amount || 0), 0);
+        const net = cred - deb;
+        return `
+          <tr class="clickable" data-lgrp="${esc(k)}" style="background:var(--bg);font-weight:600;">
+            <td colspan="5" style="padding:8px 12px;">
+              <span>${isCol ? "▸" : "▾"} ${esc(k)}</span>
+              <span class="muted" style="font-weight:400;font-size:12px;margin-left:8px;">${items.length} txn${items.length === 1 ? "" : "s"}</span>
+            </td>
+            <td class="num" style="font-size:12px;">
+              ${cred > 0 ? `<span style="color:var(--ok);">+${fmtINR(cred)}</span> ` : ""}
+              ${deb > 0 ? `<span style="color:var(--over);">-${fmtINR(deb)}</span>` : ""}
+            </td>
+            <td colspan="2" class="num muted" style="font-size:12px;">Net ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</td>
+          </tr>
+          ${isCol ? "" : items.map(renderTxnRow).join("")}`;
+      }).join("");
+    }
+
     bodyHtml = `
       <div class="toolbar" style="margin-bottom:0;">
         ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;align-items:center;">
+          <select id="ledgerGroupBy" style="max-width:145px;padding:4px 8px;font-size:12px;">
+            <option value="" ${!state.ledgerGroupBy ? "selected" : ""}>Group: None</option>
+            <option value="date" ${state.ledgerGroupBy === "date" ? "selected" : ""}>Group: Date</option>
+            <option value="month" ${state.ledgerGroupBy === "month" ? "selected" : ""}>Group: Month</option>
+            <option value="account" ${state.ledgerGroupBy === "account" ? "selected" : ""}>Group: Account</option>
+            <option value="status" ${state.ledgerGroupBy === "status" ? "selected" : ""}>Group: Status</option>
+            <option value="direction" ${state.ledgerGroupBy === "direction" ? "selected" : ""}>Group: Debit/Credit</option>
+          </select>
           <select id="ledgerSort" style="max-width:165px;padding:4px 8px;font-size:12px;">
             <option value="newest" ${state.ledgerSort === "newest" ? "selected" : ""}>Latest to Oldest</option>
             <option value="oldest" ${state.ledgerSort === "oldest" ? "selected" : ""}>Oldest to Latest</option>
@@ -1169,44 +1257,7 @@ function renderFinance(root) {
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
           <thead><tr><th style="width:32px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
-          <tbody>
-            ${filtered.length === 0 ? `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>` :
-              filtered.map((t) => {
-                const kids = splitsByTxn[t.txn_id] || [];
-                const isExp = state.expandedTxns.has(t.txn_id);
-                const isSel = state.selectedTxns.has(t.txn_id);
-                return `
-                <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="${isSel ? "background:var(--bg);" : ""}">
-                  <td><input type="checkbox" data-sel-txn="${esc(t.txn_id)}" ${isSel ? "checked" : ""} /></td>
-                  <td style="text-align:center;">
-                    ${kids.length
-                      ? `<button class="btn btn-ghost btn-sm" data-exp-txn="${esc(t.txn_id)}" title="${isExp ? "Collapse" : "Expand"} splits" style="padding:2px 6px;font-size:12px;">${isExp ? "▾" : "▸"} ${kids.length}</button>`
-                      : `<span class="muted">·</span>`}
-                  </td>
-                  <td>${esc(t.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
-                  <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
-                  <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
-                  <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
-                  <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
-                  <td><button class="btn btn-outline btn-sm">Split / View</button></td>
-                </tr>
-                ${isExp ? kids.map((s) => `
-                  <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12.5px;">
-                    <td></td>
-                    <td></td>
-                    <td class="muted" style="padding-left:14px;">↳</td>
-                    <td><span class="tag tag-${esc(s.owner || "self")}">${esc(s.owner || "self")}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
-                    <td>
-                      <span>${esc(s.title)}</span>
-                      <div class="muted" style="font-size:11px;">
-                        ${esc(s.category || "Other")}${s.subcategory ? ` → ${esc(s.subcategory)}` : ""}${s.need_tier ? ` · ${esc(s.need_tier)}` : ""}${s.tags ? ` · ${esc(s.tags)}` : ""}
-                      </div>
-                    </td>
-                    <td class="num">${fmtINR(s.amount)}</td>
-                    <td colspan="2" class="muted" style="font-size:11px;">${s.owner !== "self" ? esc(s.settled_status || "open") : ""}</td>
-                  </tr>`).join("") : ""}`;
-              }).join("")}
-          </tbody>
+          <tbody>${rowsHtml}</tbody>
         </table>
       </div>`;
   } else if (state.financeView === "entries") {
@@ -1409,6 +1460,15 @@ function renderFinance(root) {
 
   root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
+  if ($("ledgerGroupBy")) $("ledgerGroupBy").onchange = (e) => { state.ledgerGroupBy = e.target.value; state.collapsedLedgerGroups.clear(); render(); };
+  root.querySelectorAll("[data-lgrp]").forEach((tr) => {
+    tr.onclick = () => {
+      const k = tr.dataset.lgrp;
+      if (state.collapsedLedgerGroups.has(k)) state.collapsedLedgerGroups.delete(k);
+      else state.collapsedLedgerGroups.add(k);
+      render();
+    };
+  });
   if ($("ledgerSort")) $("ledgerSort").onchange = (e) => { state.ledgerSort = e.target.value; render(); };
   if ($("ledAcc")) $("ledAcc").onchange = (e) => { state.ledgerAccount = e.target.value; render(); };
   if ($("ledDir")) $("ledDir").onchange = (e) => { state.ledgerDir = e.target.value; render(); };
