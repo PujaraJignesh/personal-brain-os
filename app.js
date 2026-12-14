@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=38";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=38";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=38";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=39";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=39";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=39";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -228,7 +228,7 @@ function computeSystemTasks(includeMuted = false) {
         isSystem: true,
         muted: isSnoozed,
         mutedReason: isSnoozed ? "Snoozed" : "",
-        title: `Split ${unsplit.length} unsplit transaction${unsplit.length > 1 ? "s" : ""}`,
+        title: `Categorize ${unsplit.length} pending transaction${unsplit.length > 1 ? "s" : ""}`,
         next_action: "Assign categories, need tier, tags, or friend shares",
         priority: "Medium",
         domain: "Finance",
@@ -353,10 +353,10 @@ function renderFocus(root) {
       <div class="awareness-banner ${loggedToday ? "ok" : "warn"}">
         <div>
           <strong>${loggedToday ? "Expenses logged today" : "No expenses logged today yet"}</strong>
-          <div class="muted">${unproc.length} unprocessed inbox · ${unsplit.length} unsplit bank transactions</div>
+          <div class="muted">${unproc.length} unprocessed inbox · ${unsplit.length} pending bank transactions</div>
         </div>
         <div style="display:flex;gap:8px;">
-          ${unsplit.length ? `<button class="btn btn-outline btn-sm" id="goUnsplit">Review Unsplit (${unsplit.length})</button>` : ""}
+          ${unsplit.length ? `<button class="btn btn-outline btn-sm" id="goUnsplit">Categorize Pending (${unsplit.length})</button>` : ""}
           <button class="btn btn-primary btn-sm" id="goAddTxn">+ Log Expense</button>
         </div>
       </div>
@@ -371,7 +371,7 @@ function renderFocus(root) {
       <div class="strip">
         <div class="stat-card"><b>${urgentHigh.length}</b><span>Urgent / High Tasks</span></div>
         <div class="stat-card"><b>${unproc.length}</b><span>Inbox Unprocessed</span></div>
-        <div class="stat-card"><b>${unsplit.length}</b><span>Unsplit Bank Txns</span></div>
+        <div class="stat-card"><b>${unsplit.length}</b><span>Need Categorizing</span></div>
         <div class="stat-card"><b>${fmtINR(state.splits.filter((s) => s.owner === "receivable").reduce((a, b) => a + b.amount, 0))}</b><span>Receivables Owed</span></div>
       </div>
 
@@ -1077,6 +1077,14 @@ function renderFinanceReports() {
     </div>`;
 }
 
+function fmtStatusLabel(s) {
+  if (s === "unsplit") return "Pending";
+  if (s === "partial") return "Partial";
+  if (s === "split") return "Categorized";
+  if (s === "ignored") return "Transfer / Ignored";
+  return s || "Pending";
+}
+
 function getFilteredLedgerTxns() {
   const lq = state.ledgerSearch.trim().toLowerCase();
   const signedAmt = (t) => (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
@@ -1138,8 +1146,8 @@ function renderFinance(root) {
         <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
         <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
         <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
-        <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(t.reconcile_status)}</span></td>
-        <td><button class="btn btn-outline btn-sm">Split / View</button></td>
+        <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(fmtStatusLabel(t.reconcile_status))}</span></td>
+        <td><button class="btn btn-outline btn-sm">${t.reconcile_status === "split" || t.reconcile_status === "ignored" ? "View" : "Categorize"}</button></td>
       </tr>
       ${isExp ? kids.map((s) => `
         <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12.5px;">
@@ -1162,7 +1170,7 @@ function renderFinance(root) {
       if (state.ledgerGroupBy === "date") return t.date || "Unknown Date";
       if (state.ledgerGroupBy === "month") return (t.date || "").slice(0, 7) || "Unknown Month";
       if (state.ledgerGroupBy === "account") return t.type === "iou_paid_by_other" ? "Paid by Other" : (accMap[t.account_id] || t.account_id || "Unknown");
-      if (state.ledgerGroupBy === "status") return t.reconcile_status || "unsplit";
+      if (state.ledgerGroupBy === "status") return fmtStatusLabel(t.reconcile_status || "unsplit");
       if (state.ledgerGroupBy === "direction") return t.direction === "credit" ? "Credit (In)" : "Debit (Out)";
       return "";
     };
@@ -1202,7 +1210,7 @@ function renderFinance(root) {
 
     bodyHtml = `
       <div class="toolbar" style="margin-bottom:0;">
-        ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
+        ${[["all", "All"], ["unsplit", `Pending (${unsplitCount})`], ["partial", "Partial"], ["split", "Categorized"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;align-items:center;">
@@ -1433,14 +1441,14 @@ function renderFinance(root) {
         </div>` : ""}
       <div class="strip">
         <div class="stat-card"><b>${fmtINR(netWorth)}</b><span>Total Across Accounts</span></div>
-        <div class="stat-card"><b>${unsplitCount}</b><span>Need Split / Review</span></div>
+        <div class="stat-card"><b>${unsplitCount}</b><span>Need Categorizing</span></div>
         <div class="stat-card"><b>${fmtINR(selfTotal)}</b><span>True Self Spend</span></div>
         <div class="stat-card"><b>${netIOU >= 0 ? "+" : "-"}${fmtINR(Math.abs(netIOU))}</b><span>Net IOUs (${netIOU >= 0 ? "Owed to You" : "You Owe"})</span></div>
       </div>
 
       <div class="toolbar">
         <button class="chip ${state.financeView === "dashboard" ? "active" : ""}" data-fview="dashboard">Dashboard</button>
-        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Bank Ledger</button>
+        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Bank Ledger${unsplitCount ? ` (${unsplitCount})` : ""}</button>
         <button class="chip ${state.financeView === "entries" ? "active" : ""}" data-fview="entries">Entries (${state.splits.length})</button>
         <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
@@ -2253,7 +2261,7 @@ function openNewTxnDrawer(prefillDesc = "", prefillAmt = "", inboxId = null) {
       <div class="form-row"><label>Group (optional)</label><select id="txGrp"><option value="">None</option>${state.groups.map((g) => `<option value="${esc(g.group_id)}">${esc(g.name)}</option>`).join("")}</select></div>
     </div>
     <div class="form-row"><label>Raw Description</label><input type="text" id="txDesc" value="${esc(prefillDesc)}" placeholder="e.g., UPI/Blinkit groceries + snacks" /></div>
-    <button class="btn btn-primary" id="txSubmit">Save &amp; Split</button>
+    <button class="btn btn-primary" id="txSubmit">Save &amp; Categorize</button>
   `);
   $("txType").onchange = () => {
     const isOther = $("txType").value === "iou_paid_by_other";
@@ -2389,7 +2397,10 @@ function openSplitDrawer(txnId) {
             <strong>${esc(txn.raw_description)}</strong>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:18px;margin-top:4px;">${fmtINR(txn.amount)}</div>
           </div>
-          <button class="btn btn-outline btn-sm" id="btnEditTxn">Edit Txn</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${!isPaidByOther && txn.reconcile_status !== "ignored" ? `<button class="btn btn-outline btn-sm" id="btnConvertXfer">Convert to Transfer</button>` : ""}
+            <button class="btn btn-outline btn-sm" id="btnEditTxn">Edit Txn</button>
+          </div>
         </div>
       </div>
 
@@ -2468,6 +2479,7 @@ function openSplitDrawer(txnId) {
     `;
 
     $("btnEditTxn").onclick = () => openEditTxnDrawer(txnId);
+    if ($("btnConvertXfer")) $("btnConvertXfer").onclick = () => openConvertTransferDrawer(txnId);
 
     $("drawerBody").querySelectorAll(".split-row").forEach((el) => {
       const idx = Number(el.dataset.idx);
@@ -2541,7 +2553,7 @@ function openSplitDrawer(txnId) {
       }
       await state.adapter.saveTransactionSplits(txnId, rows);
       closeDrawer();
-      toast("Splits saved");
+      toast("Saved");
       await loadAll();
     };
 
@@ -2561,8 +2573,61 @@ function openSplitDrawer(txnId) {
     };
   }
 
-  openDrawer("Split & Classify", "");
+  openDrawer("Categorize & Itemize", "");
   renderSplitBody();
+}
+
+function openConvertTransferDrawer(txnId) {
+  const txn = state.txns.find((t) => t.txn_id === txnId);
+  if (!txn) return;
+  const targets = state.accounts.filter((a) => a.status !== "closed" && a.account_id !== txn.account_id);
+  const srcName = state.accounts.find((a) => a.account_id === txn.account_id)?.name || txn.account_id;
+  openDrawer("Convert to Transfer / Investment", `
+    <p class="muted">Links this imported transaction to another account (e.g., Corporate Bonds, Investments, or Credit Card) without counting it as an expense or duplicating the bank entry.</p>
+    <div class="card" style="background:var(--bg);box-shadow:none;">
+      <div class="muted">${esc(txn.date)} · ${esc(srcName)} · ${txn.direction === "credit" ? "Credit" : "Debit"}</div>
+      <strong>${esc(txn.raw_description)}</strong>
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;margin-top:4px;">${fmtINR(txn.amount)}</div>
+    </div>
+    <div class="form-row"><label>Transfer Type</label>
+      <select id="cxType">
+        <option value="transfer">Transfer / Investment Purchase</option>
+        <option value="cc_payment">Credit Card Bill Payment</option>
+      </select>
+    </div>
+    <div class="form-row"><label>${txn.direction === "debit" ? "Destination Account (Receives Money / Asset)" : "Source Account (Sent Money)"}</label>
+      <select id="cxTarget">
+        ${targets.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)} (${esc(a.type)})</option>`).join("")}
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;">
+      <button class="btn btn-outline" id="cxBack">Back</button>
+      <button class="btn btn-primary" id="cxSave">Convert to Transfer</button>
+    </div>
+  `);
+  $("cxBack").onclick = () => openSplitDrawer(txnId);
+  $("cxSave").onclick = async () => {
+    const targetId = $("cxTarget").value;
+    if (!targetId) return toast("Select a target account");
+    const xType = $("cxType").value;
+    const label = xType === "cc_payment" ? "CC Bill Payment" : "Transfer";
+    await state.adapter.saveTransactionSplits(txnId, []);
+    await state.adapter.updateBankTransaction(txnId, { reconcile_status: "ignored", type: xType });
+    await state.adapter.addBankTransaction({
+      date: txn.date,
+      time: txn.time || "",
+      account_id: targetId,
+      amount: Number(txn.amount),
+      direction: txn.direction === "debit" ? "credit" : "debit",
+      raw_description: `${label} ${txn.direction === "debit" ? "in" : "out"}: ${txn.raw_description}`,
+      source: txn.source || "manual",
+      reconcile_status: "ignored",
+      type: xType,
+    });
+    closeDrawer();
+    toast("Converted to Transfer");
+    await loadAll();
+  };
 }
 
 function renderOwnerOptions(selected = "Self") {
