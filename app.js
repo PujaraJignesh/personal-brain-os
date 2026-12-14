@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=31";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=31";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=31";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=32";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=32";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=32";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -2941,8 +2941,64 @@ function normalizeStmtDate(raw) {
   return "";
 }
 
-function parseBankPdfPages(pagesItems) {
+function extractHorizontalBorders(opList, OPS) {
+  const mulM = (m1, m2) => [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+  const txPt = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  const rawY = [];
+
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i];
+    const args = opList.argsArray[i];
+    if (fn === OPS.save) stack.push(ctm.slice());
+    else if (fn === OPS.restore) { if (stack.length) ctm = stack.pop(); }
+    else if (fn === OPS.transform && args) ctm = mulM(ctm, args);
+    else if (fn === OPS.constructPath && args) {
+      const ops = args[0] || [];
+      const coords = args[1] || [];
+      let ci = 0, cx = 0, cy = 0;
+      for (let oi = 0; oi < ops.length; oi++) {
+        const op = ops[oi];
+        if (op === OPS.moveTo) { cx = coords[ci++]; cy = coords[ci++]; }
+        else if (op === OPS.lineTo) {
+          const nx = coords[ci++], ny = coords[ci++];
+          const [tx1, ty1] = txPt(ctm, cx, cy);
+          const [tx2, ty2] = txPt(ctm, nx, ny);
+          if (Math.abs(ty1 - ty2) < 1.5 && Math.abs(tx1 - tx2) > 120) rawY.push(ty1);
+          cx = nx; cy = ny;
+        } else if (op === OPS.curveTo) { cx = coords[ci + 4]; cy = coords[ci + 5]; ci += 6; }
+        else if (op === OPS.curveTo2 || op === OPS.curveTo3) { cx = coords[ci + 2]; cy = coords[ci + 3]; ci += 4; }
+        else if (op === OPS.rectangle) {
+          const rx = coords[ci++], ry = coords[ci++], rw = coords[ci++], rh = coords[ci++];
+          const [tx1, ty1] = txPt(ctm, rx, ry);
+          const [tx2, ty2] = txPt(ctm, rx + rw, ry + rh);
+          if (Math.abs(tx2 - tx1) > 120) {
+            if (Math.abs(ty2 - ty1) < 3) rawY.push(ty1);
+            else if (Math.abs(ty2 - ty1) >= 8) { rawY.push(ty1); rawY.push(ty2); }
+          }
+        }
+      }
+    }
+  }
+  rawY.sort((a, b) => b - a);
+  const merged = [];
+  for (const y of rawY) {
+    if (!merged.length || Math.abs(merged[merged.length - 1] - y) > 2.5) merged.push(y);
+  }
+  return merged;
+}
+
+function parseBankPdfPages(pagesData) {
   const dateRe = /^(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
+  const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
   const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|total\s+|brought\s+forward|carried\s+forward|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
 
@@ -2950,7 +3006,98 @@ function parseBankPdfPages(pagesItems) {
   const txns = [];
   let prevBal = null;
 
-  for (const items of pagesItems) {
+  const parseCellsRow = (cells, allowAnyDate = false) => {
+    const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
+    if (!fullText) return "empty";
+    const lower = fullText.toLowerCase();
+    if ((lower.includes("withdrawal") || lower.includes("debit")) && (lower.includes("deposit") || lower.includes("credit"))) {
+      cells.forEach((c) => {
+        const cl = c.str.toLowerCase();
+        if (cl.includes("withdrawal") || cl.includes("debit")) colX.debit = c.x;
+        if (cl.includes("deposit") || cl.includes("credit")) colX.credit = c.x;
+        if (cl.includes("balance")) colX.balance = c.x;
+      });
+      return "header";
+    }
+    if (skipRe.test(fullText)) return "skip";
+    const dm = fullText.match(allowAnyDate ? dateAnyRe : dateRe);
+    if (!dm) return null;
+    const dateVal = normalizeStmtDate(dm[1]);
+    if (!dateVal) return null;
+
+    const numTokens = [];
+    cells.forEach((c) => {
+      let m;
+      const re = new RegExp(amtRe.source, "gi");
+      while ((m = re.exec(c.str)) !== null) {
+        const val = Number(m[1].replace(/,/g, ""));
+        if (!Number.isNaN(val)) numTokens.push({ x: c.x, val, tag: (m[2] || "").toLowerCase() });
+      }
+    });
+
+    let amount = 0, direction = "debit", curBal = null;
+    if (numTokens.length >= 1) {
+      if (colX.debit !== null && colX.credit !== null) {
+        const balTok = colX.balance !== null && numTokens.length >= 2
+          ? numTokens.reduce((best, t) => Math.abs(t.x - colX.balance) < Math.abs(best.x - colX.balance) ? t : best)
+          : null;
+        if (balTok) curBal = balTok.val;
+        const txnToks = numTokens.filter((t) => t !== balTok && t.val > 0);
+        if (txnToks.length) {
+          const pick = txnToks[0];
+          amount = pick.val;
+          if (pick.tag === "cr") direction = "credit";
+          else if (pick.tag === "dr") direction = "debit";
+          else direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
+        }
+      } else {
+        if (numTokens.length >= 2) curBal = numTokens[numTokens.length - 1].val;
+        const pick = numTokens.find((t) => t.val > 0 && t !== (numTokens.length >= 2 ? numTokens[numTokens.length - 1] : null)) || numTokens[0];
+        amount = pick.val;
+        if (pick.tag === "cr") direction = "credit";
+        else if (pick.tag === "dr") direction = "debit";
+        else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
+        else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
+        else if (/\b(cr|credit|salary|refund|interest|neft.*in|imps.*in)\b/i.test(fullText)) direction = "credit";
+      }
+      if (curBal !== null) prevBal = curBal;
+    }
+
+    const lineDesc = fullText
+      .replace(allowAnyDate ? dateAnyRe : dateRe, "")
+      .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
+      if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
+      return "bf";
+    }
+    return { date: dateVal, description: lineDesc, amount, direction };
+  };
+
+  for (const { items, borders } of pagesData) {
+    // 1. Box-based parsing when horizontal table borders exist
+    if (borders && borders.length >= 3) {
+      const boxes = Array.from({ length: borders.length - 1 }, () => []);
+      for (const it of items) {
+        const str = (it.str || "").trim();
+        if (!str) continue;
+        const bi = borders.findIndex((b, idx) => idx < borders.length - 1 && it.y <= b + 2 && it.y >= borders[idx + 1] - 2);
+        if (bi >= 0) boxes[bi].push({ x: it.x, y: it.y, str });
+      }
+      for (const boxItems of boxes) {
+        if (!boxItems.length) continue;
+        boxItems.sort((a, b) => (Math.abs(a.y - b.y) > 3 ? b.y - a.y : a.x - b.x));
+        const res = parseCellsRow(boxItems, true);
+        if (res && typeof res === "object" && res.amount > 0) {
+          txns.push({ ...res, include: true });
+        }
+      }
+      continue;
+    }
+
+    // 2. Fallback: Y-gap line parser for borderless PDFs
     const rowsMap = new Map();
     for (const it of items) {
       const str = (it.str || "").trim();
@@ -2971,85 +3118,17 @@ function parseBankPdfPages(pagesItems) {
       const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
       if (!fullText) continue;
 
-      // Detect header column X-positions
-      const lower = fullText.toLowerCase();
-      if ((lower.includes("withdrawal") || lower.includes("debit")) && (lower.includes("deposit") || lower.includes("credit"))) {
-        cells.forEach((c) => {
-          const cl = c.str.toLowerCase();
-          if (cl.includes("withdrawal") || cl.includes("debit")) colX.debit = c.x;
-          if (cl.includes("deposit") || cl.includes("credit")) colX.credit = c.x;
-          if (cl.includes("balance")) colX.balance = c.x;
-        });
+      const res = parseCellsRow(cells, false);
+      if (res === "header" || res === "skip" || res === "bf") {
         pendingPreDesc = "";
         afterSkip = true;
         continue;
       }
-      if (skipRe.test(fullText)) {
-        pendingPreDesc = "";
-        afterSkip = true;
-        continue;
-      }
-
-      const dm = fullText.match(dateRe);
-      if (dm) {
-        const dateVal = normalizeStmtDate(dm[1]);
-        if (!dateVal) continue;
-        // Extract amount tokens with their cell X-positions
-        const numTokens = [];
-        cells.forEach((c) => {
-          let m;
-          const re = new RegExp(amtRe.source, "gi");
-          while ((m = re.exec(c.str)) !== null) {
-            const val = Number(m[1].replace(/,/g, ""));
-            if (!Number.isNaN(val)) numTokens.push({ x: c.x, val, tag: (m[2] || "").toLowerCase(), raw: m[0] });
-          }
-        });
-
-        let amount = 0, direction = "debit", curBal = null;
-        if (numTokens.length >= 1) {
-          if (colX.debit !== null && colX.credit !== null) {
-            const balTok = colX.balance !== null && numTokens.length >= 2
-              ? numTokens.reduce((best, t) => Math.abs(t.x - colX.balance) < Math.abs(best.x - colX.balance) ? t : best)
-              : null;
-            if (balTok) curBal = balTok.val;
-            const txnToks = numTokens.filter((t) => t !== balTok && t.val > 0);
-            if (txnToks.length) {
-              const pick = txnToks[0];
-              amount = pick.val;
-              if (pick.tag === "cr") direction = "credit";
-              else if (pick.tag === "dr") direction = "debit";
-              else direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
-            }
-          } else {
-            if (numTokens.length >= 2) curBal = numTokens[numTokens.length - 1].val;
-            const pick = numTokens.find((t) => t.val > 0 && t !== (numTokens.length >= 2 ? numTokens[numTokens.length - 1] : null)) || numTokens[0];
-            amount = pick.val;
-            if (pick.tag === "cr") direction = "credit";
-            else if (pick.tag === "dr") direction = "debit";
-            else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
-            else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
-            else if (/\b(cr|credit|salary|refund|interest|neft.*in|imps.*in)\b/i.test(fullText)) direction = "credit";
-          }
-          if (curBal !== null) prevBal = curBal;
-        }
-
-        const lineDesc = fullText
-          .replace(dateRe, "")
-          .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
-          .replace(/\s+/g, " ")
-          .trim();
-
-        if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
-          if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
-          pendingPreDesc = "";
-          afterSkip = true;
-          continue;
-        }
-
-        const desc = [pendingPreDesc, lineDesc].filter(Boolean).join(" ").trim();
+      if (res && typeof res === "object") {
+        const desc = [pendingPreDesc, res.description].filter(Boolean).join(" ").trim();
         pendingPreDesc = "";
         afterSkip = false;
-        txns.push({ date: dateVal, description: desc, amount, direction, include: amount > 0 });
+        txns.push({ ...res, description: desc, include: res.amount > 0 });
       } else if (fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
         const gapPrev = li > 0 ? Math.abs(lines[li - 1].y - y) : 999;
         const gapNext = li + 1 < lines.length ? Math.abs(y - lines[li + 1].y) : 999;
@@ -3120,13 +3199,16 @@ function openCsvImportDrawer() {
           doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
         } else throw err;
       }
-      const pagesItems = [];
+      const pagesData = [];
       for (let i = 1; i <= doc.numPages; i++) {
         const page = await doc.getPage(i);
-        const content = await page.getTextContent();
-        pagesItems.push(content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })));
+        const [content, opList] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
+        pagesData.push({
+          items: content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })),
+          borders: extractHorizontalBorders(opList, pdfjsLib.OPS),
+        });
       }
-      const rows = parseBankPdfPages(pagesItems);
+      const rows = parseBankPdfPages(pagesData);
       if (!rows.length) {
         $("pdfPreview").innerHTML = `<p class="muted">No transaction rows detected (this PDF may be scanned/image-only or use an unsupported layout).</p>`;
         return;
