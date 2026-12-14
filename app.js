@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=34";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=34";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=34";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=35";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=35";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=35";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -3190,14 +3190,14 @@ function openCsvImportDrawer() {
     <div id="impPdfPane" class="stack">
       <p class="muted">Runs 100% in your browser via <code>pdf.js</code>. Supports password-protected bank/CC PDFs and skips duplicates.</p>
       <div class="grid-2">
-        <div class="form-row"><label>PDF Statement</label><input type="file" id="pdfFile" accept=".pdf,application/pdf" /></div>
+        <div class="form-row"><label>PDF Statement(s)</label><input type="file" id="pdfFile" accept=".pdf,application/pdf" multiple /></div>
         <div class="form-row"><label>PDF Password (if locked)</label><input type="password" id="pdfPass" placeholder="Optional" /></div>
       </div>
       <div id="pdfPreview" class="stack"></div>
     </div>
     <div id="impCsvPane" class="stack hidden">
-      <p class="muted">Upload a Bank Statement or Cashew CSV. Duplicates (same date + amount + description) are skipped.</p>
-      <div class="form-row"><label>CSV File</label><input type="file" id="csvFile" accept=".csv,text/csv" /></div>
+      <p class="muted">Upload one or more Bank Statement or Cashew CSVs. Duplicates (same date + amount + description) are skipped.</p>
+      <div class="form-row"><label>CSV File(s)</label><input type="file" id="csvFile" accept=".csv,text/csv" multiple /></div>
       <div id="csvMapper" class="stack"></div>
     </div>
   `, true);
@@ -3213,37 +3213,42 @@ function openCsvImportDrawer() {
   $("impTabCsv").onclick = () => switchMode("csv");
 
   async function parseSelectedPdf() {
-    const f = $("pdfFile").files?.[0];
-    if (!f) return;
+    const files = [...($("pdfFile").files || [])].sort((a, b) => a.name.localeCompare(b.name));
+    if (!files.length) return;
     $("pdfPreview").innerHTML = `<p class="muted">Loading PDF parser...</p>`;
     try {
       const pdfjsLib = await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs");
       pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
-      const data = await f.arrayBuffer();
       let password = $("pdfPass").value || undefined;
-      let doc;
-      try {
-        doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
-      } catch (err) {
-        if (err?.name === "PasswordException") {
-          password = prompt("This PDF is password-protected. Enter PDF password:");
-          if (!password) { $("pdfPreview").innerHTML = `<p class="muted">Cancelled (password required).</p>`; return; }
-          $("pdfPass").value = password;
+      const rows = [];
+      for (let fi = 0; fi < files.length; fi++) {
+        const f = files[fi];
+        $("pdfPreview").innerHTML = `<p class="muted">Parsing ${fi + 1} / ${files.length}: ${esc(f.name)}...</p>`;
+        const data = await f.arrayBuffer();
+        let doc;
+        try {
           doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
-        } else throw err;
+        } catch (err) {
+          if (err?.name === "PasswordException") {
+            password = prompt(`Enter password for ${f.name}:`);
+            if (!password) { $("pdfPreview").innerHTML = `<p class="muted">Cancelled (password required for ${esc(f.name)}).</p>`; return; }
+            $("pdfPass").value = password;
+            doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
+          } else throw err;
+        }
+        const pagesData = [];
+        for (let i = 1; i <= doc.numPages; i++) {
+          const page = await doc.getPage(i);
+          const [content, opList] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
+          pagesData.push({
+            items: content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })),
+            borders: extractHorizontalBorders(opList, pdfjsLib.OPS),
+          });
+        }
+        parseBankPdfPages(pagesData).forEach((r) => rows.push({ ...r, fileName: f.name }));
       }
-      const pagesData = [];
-      for (let i = 1; i <= doc.numPages; i++) {
-        const page = await doc.getPage(i);
-        const [content, opList] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
-        pagesData.push({
-          items: content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })),
-          borders: extractHorizontalBorders(opList, pdfjsLib.OPS),
-        });
-      }
-      const rows = parseBankPdfPages(pagesData);
       if (!rows.length) {
-        $("pdfPreview").innerHTML = `<p class="muted">No transaction rows detected (this PDF may be scanned/image-only or use an unsupported layout).</p>`;
+        $("pdfPreview").innerHTML = `<p class="muted">No transaction rows detected (PDF may be scanned/image-only or use an unsupported layout).</p>`;
         return;
       }
       const existing = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${t.raw_description.toLowerCase()}`));
@@ -3251,6 +3256,7 @@ function openCsvImportDrawer() {
         const k = `${r.date}|${Number(r.amount)}|${r.description.toLowerCase()}`;
         r.isDup = existing.has(k);
         r.include = !r.isDup;
+        existing.add(k);
       });
 
       let hideDups = false;
@@ -3263,7 +3269,7 @@ function openCsvImportDrawer() {
         $("pdfPreview").innerHTML = `
           <div class="card" style="background:var(--bg);box-shadow:none;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;">
-              <span>Selected: <strong>${selected.length} / ${rows.length}</strong>${dupCount ? ` (${dupCount} dup)` : ""}</span>
+              <span>${files.length} file${files.length === 1 ? "" : "s"} · Selected: <strong>${selected.length} / ${rows.length}</strong>${dupCount ? ` (${dupCount} dup)` : ""}</span>
               <span>Debits: <strong style="color:var(--over);">${fmtINR(totDeb)}</strong></span>
               <span>Credits: <strong style="color:var(--ok);">${fmtINR(totCred)}</strong></span>
             </div>
@@ -3338,12 +3344,17 @@ function openCsvImportDrawer() {
   }
   $("pdfFile").onchange = parseSelectedPdf;
   $("csvFile").onchange = async () => {
-    const f = $("csvFile").files?.[0];
-    if (!f) return;
-    const parsed = parseCSVText(await f.text());
-    if (parsed.length < 2) return toast("CSV appears empty");
-    const headers = parsed[0];
-    const body = parsed.slice(1);
+    const files = [...($("csvFile").files || [])].sort((a, b) => a.name.localeCompare(b.name));
+    if (!files.length) return;
+    let headers = null;
+    const body = [];
+    for (const f of files) {
+      const parsed = parseCSVText(await f.text());
+      if (parsed.length < 2) continue;
+      if (!headers) headers = parsed[0];
+      body.push(...parsed.slice(1));
+    }
+    if (!headers || !body.length) return toast("CSV appears empty");
     const findCol = (pats) => headers.findIndex((h) => pats.some((p) => h.toLowerCase().includes(p)));
     const dIdx = Math.max(0, findCol(["date"]));
     const descIdx = Math.max(0, findCol(["title", "desc", "narration", "particular", "note"]));
