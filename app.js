@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=32";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=32";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=32";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=33";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=33";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=33";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -21,6 +21,7 @@ const state = {
   showSnoozed: false,
   financeView: "dashboard", // dashboard | ledger | entries | reports | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
+  ledgerSort: "newest", // newest | oldest | amount_desc | amount_asc
   expandedTxns: new Set(),
   selectedTxns: new Set(),
   entryOwnerFilter: "all", // all | expense | income | iou
@@ -1078,7 +1079,15 @@ function renderFinance(root) {
 
   let bodyHtml = "";
   if (state.financeView === "ledger") {
-    const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    const filtered = state.txns
+      .filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter)
+      .slice()
+      .sort((a, b) => {
+        if (state.ledgerSort === "oldest") return (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || "");
+        if (state.ledgerSort === "amount_desc") return Number(b.amount || 0) - Number(a.amount || 0);
+        if (state.ledgerSort === "amount_asc") return Number(a.amount || 0) - Number(b.amount || 0);
+        return (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || "");
+      });
     const splitsByTxn = {};
     state.splits.forEach((s) => (splitsByTxn[s.txn_id] ||= []).push(s));
     const anyWithChildren = filtered.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
@@ -1090,7 +1099,13 @@ function renderFinance(root) {
         ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
-        <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;align-items:center;">
+          <select id="ledgerSort" style="max-width:165px;padding:4px 8px;font-size:12px;">
+            <option value="newest" ${state.ledgerSort === "newest" ? "selected" : ""}>Latest to Oldest</option>
+            <option value="oldest" ${state.ledgerSort === "oldest" ? "selected" : ""}>Oldest to Latest</option>
+            <option value="amount_desc" ${state.ledgerSort === "amount_desc" ? "selected" : ""}>Largest Amount</option>
+            <option value="amount_asc" ${state.ledgerSort === "amount_asc" ? "selected" : ""}>Smallest Amount</option>
+          </select>
           ${filtered.length ? `<button class="btn btn-outline btn-sm" id="btnSelAllTxns">${allSel ? "Deselect All" : "Select All"}</button>` : ""}
           ${anyWithChildren ? `<button class="btn btn-outline btn-sm" id="btnToggleAllTxns">${allExpanded ? "Collapse All" : "Expand All"}</button>` : ""}
         </div>
@@ -1352,6 +1367,7 @@ function renderFinance(root) {
 
   root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
+  if ($("ledgerSort")) $("ledgerSort").onchange = (e) => { state.ledgerSort = e.target.value; render(); };
   root.querySelectorAll("[data-sel-txn]").forEach((cb) => {
     cb.onclick = (e) => e.stopPropagation();
     cb.onchange = () => {
@@ -2920,6 +2936,20 @@ function parseCSVText(text) {
   return rows;
 }
 
+function assignStatementTimes(items) {
+  if (!items.length) return items;
+  const reverseOrder = (items[0].date || "") > (items[items.length - 1].date || "");
+  const counts = {};
+  const fmtMins = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  return items.map((it) => {
+    if (it.time) return it;
+    const d = it.date || "";
+    counts[d] = (counts[d] || 0) + 1;
+    const mins = reverseOrder ? Math.max(0, 1439 - counts[d] + 1) : Math.min(1439, counts[d]);
+    return { ...it, time: fmtMins(mins) };
+  });
+}
+
 function normalizeStmtDate(raw) {
   const s = String(raw || "").trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
@@ -3277,7 +3307,7 @@ function openCsvImportDrawer() {
           btn.textContent = "Importing...";
           try {
             const accId = $("csvAcc").value;
-            const toAdd = picked.map((r) => ({
+            const toAdd = assignStatementTimes(picked.map((r) => ({
               date: r.date || todayISO(),
               account_id: accId,
               amount: Math.abs(Number(r.amount)),
@@ -3286,7 +3316,7 @@ function openCsvImportDrawer() {
               source: "pdf",
               reconcile_status: "unsplit",
               type: r.direction === "credit" ? "income" : "expense",
-            }));
+            })));
             for (let k = 0; k < toAdd.length; k += 200) {
               await state.adapter.addBankTransactionsBatch(toAdd.slice(k, k + 200));
             }
@@ -3355,8 +3385,9 @@ function openCsvImportDrawer() {
           toAdd.push({ date: dateVal, account_id: accId, amount: absAmt, direction, raw_description: descVal, source: "csv", reconcile_status: "unsplit" });
         }
         // Batch in chunks of 200 for Sheets API safety
-        for (let k = 0; k < toAdd.length; k += 200) {
-          await state.adapter.addBankTransactionsBatch(toAdd.slice(k, k + 200));
+        const timed = assignStatementTimes(toAdd);
+        for (let k = 0; k < timed.length; k += 200) {
+          await state.adapter.addBankTransactionsBatch(timed.slice(k, k + 200));
         }
         closeDrawer();
         toast(`Imported ${toAdd.length} new transactions`);
