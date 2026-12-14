@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=40";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=40";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=40";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=41";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=41";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=41";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -846,7 +846,11 @@ function renderFinanceDashboard(balances) {
   };
   const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD && matchDashOwner(txnMap[s.txn_id]));
   const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && t.type === "income" && matchDashOwner(t));
-  const pIncome = pIncomeTxns.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const pIncome = pIncomeTxns.reduce((sum, t) => {
+    const tSplits = state.splits.filter((s) => s.txn_id === t.txn_id);
+    if (tSplits.length > 0) return sum + tSplits.filter((s) => (s.owner || "self") === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+    return sum + Number(t.amount || 0);
+  }, 0);
   const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
   const savRate = pIncome > 0 ? Math.round(((pIncome - pSpend) / pIncome) * 100) : 0;
 
@@ -1113,7 +1117,7 @@ function renderFinance(root) {
   const netWorth = balances.filter((a) => accountIncluded(a, "all")).reduce((s, a) => s + a.balance, 0);
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
   const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income").reduce((a, b) => a + b.amount, 0);
-  const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"));
+  const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable" || s.owner === "reimbursement"));
   const netIOU = openIOUs.reduce((s, x) => s + (x.owner === "receivable" ? x.amount : -x.amount), 0);
   const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;
   const driftAlerts = state.accounts
@@ -2449,11 +2453,20 @@ function openSplitDrawer(txnId) {
       <div class="stack" id="splitRows">
         ${rows.map((r, idx) => {
           const isSelf = (r.owner || "self") === "self";
+          const isReimb = r.owner === "reimbursement";
           const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
           const parentCats = getParentCats();
-          const catNames = parentCats.length ? parentCats.map((c) => c.name) : (isIncome ? ["Salary", "Interest & Dividends", "Cashback & Refunds", "Other Income"] : EXPENSE_CATEGORIES);
+          const catNames = isReimb
+            ? ["Reimbursement"]
+            : (parentCats.length ? parentCats.map((c) => c.name) : (isIncome ? ["Salary", "Interest & Dividends", "Cashback & Refunds", "Other Income"] : EXPENSE_CATEGORIES));
           const selCatObj = parentCats.find((c) => c.name === r.category);
-          const subCats = selCatObj ? activeCats.filter((c) => c.parent_id === selCatObj.category_id) : [];
+          let subCats = selCatObj ? activeCats.filter((c) => c.parent_id === selCatObj.category_id) : [];
+          if (isIncome && r.category === "Salary" && subCats.length === 0) {
+            subCats = ["Base Salary", "Arrears", "Bonus"].map((name) => ({ name }));
+          }
+          const ownerChoices = isIncome
+            ? [["self", "Income (Self)"], ["reimbursement", "Reimbursement (Settles IOU)"], ["payable", "Payable (Owed)"]]
+            : [["self", "Expense (Self)"], ["receivable", "Receivable (Paid for Other)"], ["payable", "Payable (Owed)"]];
           const activeTags = new Set((r.tags || "").split(",").map((x) => x.trim()).filter(Boolean));
           const activeGroups = state.groups.filter((g) => (g.status || "active") !== "archived");
           const relevantGroups = isSelf ? state.tagGroups.filter((g) => (g.status || "active") !== "archived" && (!g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category))) : [];
@@ -2464,19 +2477,19 @@ function openSplitDrawer(txnId) {
               <div class="form-row"><label>Amount</label><input type="number" step="0.01" data-f="amount" value="${esc(r.amount)}" /></div>
             </div>
             <div class="grid-3">
-              <div class="form-row"><label>Owner</label><select data-f="owner">${SPLIT_OWNERS.map((o) => `<option ${o === r.owner ? "selected" : ""}>${o}</option>`).join("")}</select></div>
-              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category">${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
-              <div class="form-row"><label>Subcategory</label><select data-f="subcategory">
+              <div class="form-row"><label>Role / Owner</label><select data-f="owner">${ownerChoices.map(([ov, ol]) => `<option value="${ov}" ${ov === (r.owner || "self") ? "selected" : ""}>${ol}</option>`).join("")}</select></div>
+              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category" ${isReimb ? "disabled" : ""}>${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+              <div class="form-row"><label>Subcategory</label><select data-f="subcategory" ${isReimb ? "disabled" : ""}>
                 <option value="">None</option>
                 ${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
                 ${r.subcategory && !subCats.some((sc) => sc.name === r.subcategory) ? `<option selected>${esc(r.subcategory)}</option>` : ""}
-                ${selCatObj ? `<option value="__new__">+ Add subcategory...</option>` : ""}
+                ${selCatObj && !isReimb ? `<option value="__new__">+ Add subcategory...</option>` : ""}
               </select></div>
             </div>
             <div class="grid-3">
               ${isSelf && !isIncome
                 ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
-                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Owner</label><input type="text" value="${esc(r.owner)}" disabled /></div>`}
+                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Type</label><input type="text" value="${isReimb ? "Reimbursement (Not Income)" : esc(r.owner)}" disabled /></div>`}
               <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><select data-f="person">
                 <option value="">None</option>
                 ${activePeople.map((p) => `<option value="${esc(p.name)}" ${p.name === r.person ? "selected" : ""}>${esc(p.name)}${p.kind && p.kind !== "person" ? ` (${esc(p.kind)})` : ""}</option>`).join("")}
@@ -2545,7 +2558,12 @@ function openSplitDrawer(txnId) {
           }
           rows[idx][inp.dataset.f] = inp.dataset.f === "amount" ? Number(inp.value) : inp.value;
           if (inp.dataset.f === "category") { rows[idx].subcategory = ""; renderSplitBody(); return; }
-          if (inp.dataset.f === "owner") { renderSplitBody(); return; }
+          if (inp.dataset.f === "owner") {
+            if (inp.value === "reimbursement") { rows[idx].category = "Reimbursement"; rows[idx].subcategory = ""; }
+            else if (rows[idx].category === "Reimbursement") { rows[idx].category = isIncome ? defaultCat() : "Other"; }
+            renderSplitBody();
+            return;
+          }
           const newRem = Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0);
           const banner = $("drawerBody").querySelector(".awareness-banner");
           banner.className = `awareness-banner ${Math.abs(newRem) < 0.01 ? "ok" : "warn"}`;

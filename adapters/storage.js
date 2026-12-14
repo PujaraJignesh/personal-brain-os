@@ -90,6 +90,9 @@ export const DEFAULT_CATEGORIES = [
   { category_id: "cat_fin_leg", name: "Legal & Documentation", parent_id: "cat_fin", kind: "expense", status: "active" },
   { category_id: "cat_oth", name: "Other", parent_id: "", kind: "expense", status: "active" },
   { category_id: "cat_inc_sal", name: "Salary", parent_id: "", kind: "income", status: "active" },
+  { category_id: "cat_inc_sal_base", name: "Base Salary", parent_id: "cat_inc_sal", kind: "income", status: "active" },
+  { category_id: "cat_inc_sal_arr", name: "Arrears", parent_id: "cat_inc_sal", kind: "income", status: "active" },
+  { category_id: "cat_inc_sal_bon", name: "Bonus", parent_id: "cat_inc_sal", kind: "income", status: "active" },
   { category_id: "cat_inc_int", name: "Interest & Dividends", parent_id: "", kind: "income", status: "active" },
   { category_id: "cat_inc_cb", name: "Cashback & Refunds", parent_id: "", kind: "income", status: "active" },
   { category_id: "cat_inc_oth", name: "Other Income", parent_id: "", kind: "income", status: "active" },
@@ -99,7 +102,7 @@ export const PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 export const DOMAINS = ["Health", "Finance", "Admin", "Home", "Travel", "Learning", "Career", "Ideas", "Work"];
 export const EXPENSE_CATEGORIES = ["Food", "Groceries", "Fuel", "Transport", "Bills & Utilities", "Health", "Maintenance", "Shopping", "Subscriptions", "Travel", "Entertainment", "Other"];
 export const NEED_TIERS = ["Essential", "Lifestyle", "Occasion"];
-export const SPLIT_OWNERS = ["self", "receivable", "payable"];
+export const SPLIT_OWNERS = ["self", "receivable", "payable", "reimbursement"];
 export const ENTITY_KINDS = ["person", "company", "entity"];
 export const RELATIONSHIP_PRESETS = ["Self", "Spouse", "Parent", "Child", "Sibling", "Friend", "Colleague", "Landlord", "CA / Advisor", "Current Employer", "Past Employer", "Client", "Vendor", "Broker / Bank", "Household", "Govt / Tax"];
 export const LINK_TYPES = [
