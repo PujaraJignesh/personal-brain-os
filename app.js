@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=33";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=33";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=33";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=34";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=34";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=34";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -3031,8 +3031,10 @@ function parseBankPdfPages(pagesData) {
   const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
   const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|total\s+|brought\s+forward|carried\s+forward|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
+  const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account)\b/i;
 
   let colX = { debit: null, credit: null, balance: null };
+  let sawHeader = false;
   const txns = [];
   let prevBal = null;
 
@@ -3047,10 +3049,11 @@ function parseBankPdfPages(pagesData) {
         if (cl.includes("deposit") || cl.includes("credit")) colX.credit = c.x;
         if (cl.includes("balance")) colX.balance = c.x;
       });
+      sawHeader = true;
       return "header";
     }
-    if (skipRe.test(fullText)) return "skip";
-    const dm = fullText.match(allowAnyDate ? dateAnyRe : dateRe);
+    if (skipRe.test(fullText) || metaRe.test(fullText)) return "skip";
+    const dm = fullText.match(allowAnyDate && sawHeader ? dateAnyRe : dateRe);
     if (!dm) return null;
     const dateVal = normalizeStmtDate(dm[1]);
     if (!dateVal) return null;
