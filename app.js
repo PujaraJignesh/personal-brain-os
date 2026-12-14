@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=36";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=36";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=36";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=37";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=37";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=37";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -22,6 +22,11 @@ const state = {
   financeView: "dashboard", // dashboard | ledger | entries | reports | accounts | receivables
   financeFilter: "all", // all | unsplit | partial | split | ignored
   ledgerSort: "newest", // newest | oldest | amount_desc | amount_asc
+  ledgerAccount: "",
+  ledgerDir: "", // "" | debit | credit
+  ledgerFrom: "",
+  ledgerTo: "",
+  ledgerSearch: "",
   expandedTxns: new Set(),
   selectedTxns: new Set(),
   entryOwnerFilter: "all", // all | expense | income | iou
@@ -1070,6 +1075,28 @@ function renderFinanceReports() {
     </div>`;
 }
 
+function getFilteredLedgerTxns() {
+  const lq = state.ledgerSearch.trim().toLowerCase();
+  const signedAmt = (t) => (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
+  return state.txns
+    .filter((t) => {
+      if (state.financeFilter !== "all" && t.reconcile_status !== state.financeFilter) return false;
+      if (state.ledgerAccount && t.account_id !== state.ledgerAccount) return false;
+      if (state.ledgerDir && t.direction !== state.ledgerDir) return false;
+      if (state.ledgerFrom && (t.date || "") < state.ledgerFrom) return false;
+      if (state.ledgerTo && (t.date || "") > state.ledgerTo) return false;
+      if (lq && !`${t.raw_description || ""} ${t.merchant || ""}`.toLowerCase().includes(lq)) return false;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      if (state.ledgerSort === "oldest") return (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || "");
+      if (state.ledgerSort === "amount_desc") return signedAmt(b) - signedAmt(a);
+      if (state.ledgerSort === "amount_asc") return signedAmt(a) - signedAmt(b);
+      return (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || "");
+    });
+}
+
 function renderFinance(root) {
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
   const balances = computeAccountBalances();
@@ -1085,15 +1112,8 @@ function renderFinance(root) {
 
   let bodyHtml = "";
   if (state.financeView === "ledger") {
-    const filtered = state.txns
-      .filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter)
-      .slice()
-      .sort((a, b) => {
-        if (state.ledgerSort === "oldest") return (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || "");
-        if (state.ledgerSort === "amount_desc") return Number(b.amount || 0) - Number(a.amount || 0);
-        if (state.ledgerSort === "amount_asc") return Number(a.amount || 0) - Number(b.amount || 0);
-        return (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || "");
-      });
+    const filtered = getFilteredLedgerTxns();
+    const hasLedgerFilters = Boolean(state.ledgerAccount || state.ledgerDir || state.ledgerFrom || state.ledgerTo || state.ledgerSearch);
     const splitsByTxn = {};
     state.splits.forEach((s) => (splitsByTxn[s.txn_id] ||= []).push(s));
     const anyWithChildren = filtered.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
@@ -1101,7 +1121,7 @@ function renderFinance(root) {
     const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
     const selCount = state.selectedTxns.size;
     bodyHtml = `
-      <div class="toolbar">
+      <div class="toolbar" style="margin-bottom:0;">
         ${[["all", "All"], ["unsplit", "Unsplit"], ["partial", "Partial"], ["split", "Split"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
@@ -1115,6 +1135,22 @@ function renderFinance(root) {
           ${filtered.length ? `<button class="btn btn-outline btn-sm" id="btnSelAllTxns">${allSel ? "Deselect All" : "Select All"}</button>` : ""}
           ${anyWithChildren ? `<button class="btn btn-outline btn-sm" id="btnToggleAllTxns">${allExpanded ? "Collapse All" : "Expand All"}</button>` : ""}
         </div>
+      </div>
+      <div class="toolbar" style="margin-bottom:0;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="ledAcc" style="max-width:170px;padding:5px 8px;font-size:12.5px;">
+          <option value="">All Accounts</option>
+          ${state.accounts.map((a) => `<option value="${esc(a.account_id)}" ${state.ledgerAccount === a.account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+        </select>
+        <select id="ledDir" style="max-width:140px;padding:5px 8px;font-size:12.5px;">
+          <option value="">All Types</option>
+          <option value="debit" ${state.ledgerDir === "debit" ? "selected" : ""}>Debit (Out)</option>
+          <option value="credit" ${state.ledgerDir === "credit" ? "selected" : ""}>Credit (In)</option>
+        </select>
+        <input type="date" id="ledFrom" value="${esc(state.ledgerFrom)}" title="From Date" style="max-width:140px;padding:4px 6px;font-size:12px;" />
+        <input type="date" id="ledTo" value="${esc(state.ledgerTo)}" title="To Date" style="max-width:140px;padding:4px 6px;font-size:12px;" />
+        <input type="text" id="ledSearch" value="${esc(state.ledgerSearch)}" placeholder="Search description / merchant..." style="max-width:210px;padding:5px 8px;font-size:12.5px;margin-left:auto;" />
+        <span class="muted" style="font-size:12px;">${filtered.length} / ${state.txns.length}</span>
+        ${hasLedgerFilters ? `<button class="btn btn-ghost btn-sm" id="ledClearFilters">Clear</button>` : ""}
       </div>
       ${selCount ? `
         <div class="card" style="padding:10px 14px;background:var(--bg);box-shadow:none;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -1374,6 +1410,15 @@ function renderFinance(root) {
   root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
   if ($("ledgerSort")) $("ledgerSort").onchange = (e) => { state.ledgerSort = e.target.value; render(); };
+  if ($("ledAcc")) $("ledAcc").onchange = (e) => { state.ledgerAccount = e.target.value; render(); };
+  if ($("ledDir")) $("ledDir").onchange = (e) => { state.ledgerDir = e.target.value; render(); };
+  if ($("ledFrom")) $("ledFrom").onchange = (e) => { state.ledgerFrom = e.target.value; render(); };
+  if ($("ledTo")) $("ledTo").onchange = (e) => { state.ledgerTo = e.target.value; render(); };
+  if ($("ledSearch")) $("ledSearch").oninput = (e) => { state.ledgerSearch = e.target.value; render(); };
+  if ($("ledClearFilters")) $("ledClearFilters").onclick = () => {
+    state.ledgerAccount = ""; state.ledgerDir = ""; state.ledgerFrom = ""; state.ledgerTo = ""; state.ledgerSearch = "";
+    render();
+  };
   root.querySelectorAll("[data-sel-txn]").forEach((cb) => {
     cb.onclick = (e) => e.stopPropagation();
     cb.onchange = () => {
@@ -1384,7 +1429,7 @@ function renderFinance(root) {
     };
   });
   const toggleAllVisible = () => {
-    const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    const filtered = getFilteredLedgerTxns();
     const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
     if (allSel) filtered.forEach((t) => state.selectedTxns.delete(t.txn_id));
     else filtered.forEach((t) => state.selectedTxns.add(t.txn_id));
@@ -1427,7 +1472,7 @@ function renderFinance(root) {
     };
   });
   if ($("btnToggleAllTxns")) $("btnToggleAllTxns").onclick = () => {
-    const filtered = state.txns.filter((t) => state.financeFilter === "all" || t.reconcile_status === state.financeFilter);
+    const filtered = getFilteredLedgerTxns();
     const hasKids = new Set(state.splits.map((s) => s.txn_id));
     const targets = filtered.filter((t) => hasKids.has(t.txn_id));
     const allOpen = targets.length > 0 && targets.every((t) => state.expandedTxns.has(t.txn_id));
