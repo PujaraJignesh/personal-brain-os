@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=35";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=35";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=35";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=36";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=36";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=36";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -683,13 +683,19 @@ function getPeriodBounds(period, customFrom = "", customTo = "") {
 function getSamplePoints(fromD, toD) {
   const start = new Date(fromD + "T00:00:00");
   const end = new Date(toD + "T00:00:00");
+  const totalMonths = Math.max(1, (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth()) + 1);
+  const step = Math.max(1, Math.ceil(totalMonths / 24));
   const pts = [];
   const cur = new Date(start.getFullYear(), start.getMonth(), 1);
-  while (cur <= end && pts.length < 24) {
+  const endMonthStart = new Date(end.getFullYear(), end.getMonth(), 1);
+  while (cur <= endMonthStart) {
     const ym = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}`;
     const eom = ym + "-31";
     pts.push({ asOf: eom > toD ? toD : eom, label: cur.toLocaleString("en-US", { month: "short", year: "2-digit" }) });
-    cur.setMonth(cur.getMonth() + 1);
+    cur.setMonth(cur.getMonth() + step);
+  }
+  if (!pts.length || pts[pts.length - 1].asOf < toD) {
+    pts.push({ asOf: toD, label: end.toLocaleString("en-US", { month: "short", year: "2-digit" }) });
   }
   if (pts.length === 1) {
     pts.unshift({ asOf: fromD, label: fromD.slice(5) });
@@ -766,8 +772,8 @@ function renderNetWorthSvg(fromD, toD, ownerFilter = "all") {
         <line x1="${padL}" y1="${toY(gv).toFixed(1)}" x2="${W - padR}" y2="${toY(gv).toFixed(1)}" stroke="var(--rule)" stroke-width="1" />
         <text x="${padL - 8}" y="${(toY(gv) + 3.5).toFixed(1)}" text-anchor="end" font-size="10.5" fill="var(--ink-3)">${fmtCompactINR(gv)}</text>
       `).join("")}
+      <polyline fill="none" stroke="var(--accent)" stroke-width="2.8" points="${anchPoly}" />
       <polyline fill="none" stroke="var(--soon)" stroke-width="2" stroke-dasharray="5,4" points="${ledgPoly}" />
-      <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${anchPoly}" />
       ${pts.map((p, i) => {
         const showX = i % labelStep === 0 || i === pts.length - 1;
         const showVal = pts.length <= 10 || i === 0 || i === pts.length - 1 || i % 2 === 0;
@@ -775,8 +781,8 @@ function renderNetWorthSvg(fromD, toD, ownerFilter = "all") {
         return `
         <g>
           <title>${esc(p.label)} (${esc(p.asOf)}): Anchored ${fmtINR(p.anchored)} | Ledger ${fmtINR(p.ledger)}</title>
-          <circle cx="${cx}" cy="${cyL}" r="3.2" fill="var(--soon)" />
           <circle cx="${cx}" cy="${cyA}" r="4.2" fill="var(--accent)" />
+          <circle cx="${cx}" cy="${cyL}" r="2.8" fill="var(--soon)" />
           ${showVal ? `<text x="${cx}" y="${(Number(cyA) - 9).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--ink-2)">${fmtCompactINR(p.anchored)}</text>` : ""}
           ${showX ? `<text x="${cx}" y="${H - 6}" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">${esc(p.label)}</text>` : ""}
         </g>`;
