@@ -359,6 +359,13 @@ export class LocalDemoAdapter {
   }
 
   async listCategories() { return readTab("Categories"); }
+  async seedDefaultCategories() {
+    const existing = readTab("Categories");
+    const have = new Set(existing.map((c) => c.category_id));
+    const missing = DEFAULT_CATEGORIES.filter((c) => !have.has(c.category_id));
+    if (missing.length) writeTab("Categories", [...existing, ...missing]);
+    return missing.length;
+  }
   async addCategory({ name, parent_id = "", kind = "expense" }) {
     const rows = readTab("Categories");
     const row = { category_id: uid("cat"), name: name.trim(), parent_id, kind, status: "active" };

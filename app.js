@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=42";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=42";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=42";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=43";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=43";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=43";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -2505,7 +2505,7 @@ function openSplitDrawer(txnId) {
                 <option value="">None</option>
                 ${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
                 ${r.subcategory && !subCats.some((sc) => sc.name === r.subcategory) ? `<option selected>${esc(r.subcategory)}</option>` : ""}
-                ${selCatObj && !isReimb ? `<option value="__new__">+ Add subcategory...</option>` : ""}
+                ${!isReimb ? `<option value="__new__">+ Add subcategory...</option>` : ""}
               </select></div>
             </div>
             <div class="grid-3">
@@ -2569,11 +2569,12 @@ function openSplitDrawer(txnId) {
           if (inp.dataset.f === "subcategory" && inp.value === "__new__") {
             const name = prompt(`New subcategory under ${rows[idx].category}:`);
             if (!name || !name.trim()) { rows[idx].subcategory = ""; renderSplitBody(); return; }
-            const pObj = getParentCats().find((c) => c.name === rows[idx].category);
-            if (pObj) {
-              await state.adapter.addCategory({ name: name.trim(), parent_id: pObj.category_id, kind: pObj.kind || "expense" });
-              state.categories = await state.adapter.listCategories();
+            let pObj = getParentCats().find((c) => c.name === rows[idx].category);
+            if (!pObj) {
+              pObj = await state.adapter.addCategory({ name: rows[idx].category, parent_id: "", kind: isIncome ? "income" : "expense" });
             }
+            await state.adapter.addCategory({ name: name.trim(), parent_id: pObj.category_id, kind: pObj.kind || (isIncome ? "income" : "expense") });
+            state.categories = await state.adapter.listCategories();
             rows[idx].subcategory = name.trim();
             renderSplitBody();
             return;
@@ -2868,31 +2869,37 @@ function openNewGroupDrawer() {
 function openCategoriesDrawer() {
   const parents = state.categories.filter((c) => !c.parent_id);
   openDrawer("Categories & Subcategories", `
-    <p class="muted">Fully configurable in-app — add, rename, or archive any category or subcategory.</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <p class="muted" style="margin:0;">Add, rename, or archive any category or subcategory.</p>
+      <button class="btn btn-outline btn-sm" id="catSeedBtn">${parents.length === 0 ? "Load Default Categories" : "Sync Missing Defaults"}</button>
+    </div>
     <div class="stack" style="gap:8px;">
-      ${parents.map((p) => {
-        const subs = state.categories.filter((c) => c.parent_id === p.category_id);
-        const isArch = (p.status || "active") === "archived";
-        return `
-          <div class="card" style="padding:10px;box-shadow:none;opacity:${isArch ? "0.55" : "1"};">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <strong>${esc(p.name)}</strong>
-              <div style="display:flex;gap:4px;align-items:center;">
-                <span class="tag tag-Low">${esc(p.kind)}</span>
-                <button class="btn btn-ghost btn-sm" data-ren-cat="${esc(p.category_id)}">Rename</button>
-                <button class="btn btn-ghost btn-sm" data-arch-cat="${esc(p.category_id)}">${isArch ? "Restore" : "Archive"}</button>
+      ${parents.length === 0
+        ? `<div class="card" style="box-shadow:none;background:var(--bg);"><p class="muted" style="margin:0;">Your Categories tab is empty. Click <strong>Load Default Categories</strong> above to populate Food, Transport, Salary (Base Salary, Arrears, Bonus), etc., or add your own below.</p></div>`
+        : parents.map((p) => {
+          const subs = state.categories.filter((c) => c.parent_id === p.category_id);
+          const isArch = (p.status || "active") === "archived";
+          return `
+            <div class="card" style="padding:10px;box-shadow:none;opacity:${isArch ? "0.55" : "1"};">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <strong>${esc(p.name)}</strong>
+                <div style="display:flex;gap:4px;align-items:center;">
+                  <span class="tag tag-Low">${esc(p.kind)}</span>
+                  <button class="btn btn-ghost btn-sm" data-sub-cat="${esc(p.category_id)}">+ Sub</button>
+                  <button class="btn btn-ghost btn-sm" data-ren-cat="${esc(p.category_id)}">Rename</button>
+                  <button class="btn btn-ghost btn-sm" data-arch-cat="${esc(p.category_id)}">${isArch ? "Restore" : "Archive"}</button>
+                </div>
               </div>
-            </div>
-            <div class="pill-row" style="margin-top:6px;">
-              ${subs.length ? subs.map((s) => `
-                <button type="button" class="pill ${(s.status || "active") !== "archived" ? "on" : ""}" data-tog-sub="${esc(s.category_id)}" title="Click to archive/restore">${esc(s.name)}</button>
-              `).join("") : `<span class="muted">No subcategories</span>`}
-            </div>
-          </div>`;
-      }).join("")}
+              <div class="pill-row" style="margin-top:6px;">
+                ${subs.length ? subs.map((s) => `
+                  <button type="button" class="pill ${(s.status || "active") !== "archived" ? "on" : ""}" data-tog-sub="${esc(s.category_id)}" title="Click to archive/restore">${esc(s.name)}</button>
+                `).join("") : `<span class="muted">No subcategories</span>`}
+              </div>
+            </div>`;
+        }).join("")}
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);" />
-    <div class="form-row"><label>New Category / Subcategory Name</label><input type="text" id="catName" placeholder="e.g., Pet Care or Coffee" /></div>
+    <div class="form-row"><label>New Category / Subcategory Name</label><input type="text" id="catName" placeholder="e.g., Leave Encashment or Coffee" /></div>
     <div class="grid-2">
       <div class="form-row"><label>Parent Category (blank = top-level)</label>
         <select id="catParent"><option value="">None (Top-Level)</option>${parents.filter((p) => (p.status || "active") !== "archived").map((p) => `<option value="${esc(p.category_id)}">${esc(p.name)}</option>`).join("")}</select>
@@ -2901,6 +2908,21 @@ function openCategoriesDrawer() {
     </div>
     <button class="btn btn-primary" id="catSave">Add Category</button>
   `);
+  $("catSeedBtn").onclick = async () => {
+    const added = await state.adapter.seedDefaultCategories();
+    toast(added ? `Loaded ${added} default categories` : "All defaults already present");
+    await loadAll();
+    openCategoriesDrawer();
+  };
+  $("drawerBody").querySelectorAll("[data-sub-cat]").forEach((b) => {
+    b.onclick = () => {
+      const p = state.categories.find((x) => x.category_id === b.dataset.subCat);
+      if (!p) return;
+      $("catParent").value = p.category_id;
+      $("catKind").value = p.kind || "expense";
+      $("catName").focus();
+    };
+  });
   $("drawerBody").querySelectorAll("[data-ren-cat]").forEach((b) => {
     b.onclick = async () => {
       const c = state.categories.find((x) => x.category_id === b.dataset.renCat);
