@@ -422,10 +422,49 @@ export class GoogleSheetsAdapter {
   async listCategories() { return this._readTab("Categories"); }
   async seedDefaultCategories() {
     const existing = await this._readTab("Categories");
-    const have = new Set(existing.map((c) => c.category_id));
-    const missing = DEFAULT_CATEGORIES.filter((c) => !have.has(c.category_id));
-    if (missing.length) await this._overwriteTab("Categories", [...existing, ...missing]);
-    return missing.length;
+    const rows = existing.map((r) => ({ ...r }));
+    const parentByKey = {};
+    const remap = {};
+    // Merge any duplicate top-level categories by name+kind
+    const cleaned = [];
+    for (const r of rows) {
+      if (!r.parent_id) {
+        const k = `${r.kind || "expense"}|${(r.name || "").trim().toLowerCase()}`;
+        if (parentByKey[k]) {
+          remap[r.category_id] = parentByKey[k].category_id;
+          continue;
+        }
+        parentByKey[k] = r;
+      }
+      cleaned.push(r);
+    }
+    cleaned.forEach((r) => { if (r.parent_id && remap[r.parent_id]) r.parent_id = remap[r.parent_id]; });
+
+    let added = 0;
+    const defIdToActual = {};
+    for (const d of DEFAULT_CATEGORIES.filter((c) => !c.parent_id)) {
+      const k = `${d.kind || "expense"}|${d.name.trim().toLowerCase()}`;
+      if (parentByKey[k]) {
+        defIdToActual[d.category_id] = parentByKey[k].category_id;
+      } else {
+        cleaned.push({ ...d });
+        parentByKey[k] = d;
+        defIdToActual[d.category_id] = d.category_id;
+        added++;
+      }
+    }
+    const subKeys = new Set(cleaned.filter((r) => r.parent_id).map((r) => `${r.parent_id}|${(r.name || "").trim().toLowerCase()}`));
+    for (const d of DEFAULT_CATEGORIES.filter((c) => c.parent_id)) {
+      const pid = defIdToActual[d.parent_id] || d.parent_id;
+      const sk = `${pid}|${d.name.trim().toLowerCase()}`;
+      if (!subKeys.has(sk)) {
+        cleaned.push({ ...d, parent_id: pid });
+        subKeys.add(sk);
+        added++;
+      }
+    }
+    if (added > 0 || Object.keys(remap).length > 0) await this._overwriteTab("Categories", cleaned);
+    return added;
   }
   async addCategory({ name, parent_id = "", kind = "expense" }) {
     return this._appendRow("Categories", { category_id: uid("cat"), name: name.trim(), parent_id, kind, status: "active" });

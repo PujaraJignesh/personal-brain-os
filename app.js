@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=43";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=43";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=43";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=44";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=44";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=44";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -2478,14 +2478,11 @@ function openSplitDrawer(txnId) {
           const isReimb = r.owner === "reimbursement";
           const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
           const parentCats = getParentCats();
-          const catNames = isReimb
-            ? ["Reimbursement"]
-            : (parentCats.length ? parentCats.map((c) => c.name) : (isIncome ? ["Salary", "Interest & Dividends", "Cashback & Refunds", "Other Income"] : EXPENSE_CATEGORIES));
-          const selCatObj = parentCats.find((c) => c.name === r.category);
-          let subCats = selCatObj ? activeCats.filter((c) => c.parent_id === selCatObj.category_id) : [];
-          if (isIncome && r.category === "Salary" && subCats.length === 0) {
-            subCats = ["Base Salary", "Arrears", "Bonus"].map((name) => ({ name }));
-          }
+          const catNames = isReimb ? ["Reimbursement"] : [...new Set(parentCats.map((c) => c.name))];
+          const matchingParents = parentCats.filter((c) => c.name === r.category);
+          const matchingIds = new Set(matchingParents.map((c) => c.category_id));
+          const seenSub = new Set();
+          const subCats = activeCats.filter((c) => matchingIds.has(c.parent_id) && !seenSub.has(c.name) && seenSub.add(c.name));
           const ownerChoices = isIncome
             ? [["self", "Income (Self)"], ["reimbursement", "Reimbursement (Settles IOU)"], ["payable", "Payable (Owed)"]]
             : [["self", "Expense (Self)"], ["receivable", "Receivable (Paid for Other)"], ["payable", "Payable (Owed)"]];

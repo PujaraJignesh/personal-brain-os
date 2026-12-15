@@ -360,11 +360,34 @@ export class LocalDemoAdapter {
 
   async listCategories() { return readTab("Categories"); }
   async seedDefaultCategories() {
-    const existing = readTab("Categories");
-    const have = new Set(existing.map((c) => c.category_id));
-    const missing = DEFAULT_CATEGORIES.filter((c) => !have.has(c.category_id));
-    if (missing.length) writeTab("Categories", [...existing, ...missing]);
-    return missing.length;
+    const rows = readTab("Categories").map((r) => ({ ...r }));
+    const parentByKey = {};
+    const remap = {};
+    const cleaned = [];
+    for (const r of rows) {
+      if (!r.parent_id) {
+        const k = `${r.kind || "expense"}|${(r.name || "").trim().toLowerCase()}`;
+        if (parentByKey[k]) { remap[r.category_id] = parentByKey[k].category_id; continue; }
+        parentByKey[k] = r;
+      }
+      cleaned.push(r);
+    }
+    cleaned.forEach((r) => { if (r.parent_id && remap[r.parent_id]) r.parent_id = remap[r.parent_id]; });
+    let added = 0;
+    const defIdToActual = {};
+    for (const d of DEFAULT_CATEGORIES.filter((c) => !c.parent_id)) {
+      const k = `${d.kind || "expense"}|${d.name.trim().toLowerCase()}`;
+      if (parentByKey[k]) defIdToActual[d.category_id] = parentByKey[k].category_id;
+      else { cleaned.push({ ...d }); parentByKey[k] = d; defIdToActual[d.category_id] = d.category_id; added++; }
+    }
+    const subKeys = new Set(cleaned.filter((r) => r.parent_id).map((r) => `${r.parent_id}|${(r.name || "").trim().toLowerCase()}`));
+    for (const d of DEFAULT_CATEGORIES.filter((c) => c.parent_id)) {
+      const pid = defIdToActual[d.parent_id] || d.parent_id;
+      const sk = `${pid}|${d.name.trim().toLowerCase()}`;
+      if (!subKeys.has(sk)) { cleaned.push({ ...d, parent_id: pid }); subKeys.add(sk); added++; }
+    }
+    if (added > 0 || Object.keys(remap).length > 0) writeTab("Categories", cleaned);
+    return added;
   }
   async addCategory({ name, parent_id = "", kind = "expense" }) {
     const rows = readTab("Categories");
