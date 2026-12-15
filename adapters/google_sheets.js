@@ -5,6 +5,7 @@ const DRIVE_BASE = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const SPREADSHEET_NAME = "PersonalBrainOS";
 const ATTACH_FOLDER_NAME = "PersonalBrainOS_Attachments";
+const BACKUP_FOLDER_NAME = "PersonalBrainOS_Backups";
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
 
 const NUM_COLS = new Set(["amount", "opening_balance", "credit_limit", "recorded_balance"]);
@@ -489,6 +490,33 @@ export class GoogleSheetsAdapter {
   }
 
   async listMeta() { return this._readTab("Meta"); }
+  async backupJsonToDrive(payload, fileName) {
+    const q = encodeURIComponent(`name='${BACKUP_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const found = await this._fetch(`${DRIVE_BASE}?q=${q}&fields=files(id)`);
+    let folderId = found.files?.[0]?.id;
+    if (!folderId) {
+      const created = await this._fetch(DRIVE_BASE, {
+        method: "POST",
+        body: JSON.stringify({ name: BACKUP_FOLDER_NAME, mimeType: "application/vnd.google-apps.folder" }),
+      });
+      folderId = created.id;
+    }
+    const meta = { name: fileName, parents: [folderId], mimeType: "application/json" };
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+    form.append("file", new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+    return this._fetch(`${DRIVE_UPLOAD}?uploadType=multipart&fields=id,name,webViewLink`, {
+      method: "POST",
+      body: form,
+    });
+  }
+  signOut() {
+    if (this.token && window.google?.accounts?.oauth2?.revoke) {
+      try { window.google.accounts.oauth2.revoke(this.token); } catch {}
+    }
+    this.token = null;
+    ["pbos_google_token", "pbos_google_token_exp", "pbos_sheet_id", "pbos_attach_folder_id"].forEach((k) => localStorage.removeItem(k));
+  }
   async setMeta(key, value) {
     const rows = await this._readTab("Meta");
     const idx = rows.findIndex((r) => r.key === key);

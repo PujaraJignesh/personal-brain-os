@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=41";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=41";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=41";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=42";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=42";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=42";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -258,6 +258,28 @@ function computeSystemTasks(includeMuted = false) {
         status: "open",
         due_date: "",
         run: () => setRoute("inbox"),
+      });
+    }
+  }
+
+  const lastBackupMs = Number(localStorage.getItem("pbos_last_backup_ms") || 0);
+  if ((state.txns.length > 0 || state.tasks.length > 0) && (!lastBackupMs || now - lastBackupMs > 7 * 86400000)) {
+    const st = sysState["sys_backup"] || {};
+    const isSnoozed = (st.until || 0) > now;
+    if (includeMuted || !isSnoozed) {
+      sys.push({
+        id: "sys_backup",
+        isSystem: true,
+        muted: isSnoozed,
+        mutedReason: isSnoozed ? "Snoozed" : "",
+        title: lastBackupMs ? "Run full backup (> 7 days since last backup)" : "Create your first full JSON / Drive backup",
+        next_action: "Open Setup → Export All JSON or Backup to Google Drive",
+        priority: "Low",
+        domain: "Admin",
+        project: "Personal",
+        status: "open",
+        due_date: "",
+        run: () => openSettingsDrawer(),
       });
     }
   }
@@ -3645,13 +3667,49 @@ function openCsvImportDrawer() {
   };
 }
 
+function buildFullBackupPayload() {
+  return {
+    exported_at: new Date().toISOString(),
+    version: 2,
+    inbox: state.inbox,
+    tasks: state.tasks,
+    accounts: state.accounts,
+    txns: state.txns,
+    splits: state.splits,
+    people: state.people,
+    groups: state.groups,
+    categories: state.categories,
+    tagGroups: state.tagGroups,
+    checkpoints: state.checkpoints,
+    attachments: state.attachments,
+    meta: state.meta,
+  };
+}
+
+const NIGHTLY_APPS_SCRIPT = `function nightlyBackup() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var folders = DriveApp.getFoldersByName('PersonalBrainOS_Backups');
+  var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('PersonalBrainOS_Backups');
+  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  var name = 'PersonalBrainOS_AutoBackup_' + stamp;
+  DriveApp.getFileById(ss.getId()).makeCopy(name, folder);
+  // Keep last 30 backups
+  var files = [];
+  var it = folder.getFiles();
+  while (it.hasNext()) { var f = it.next(); if (f.getName().indexOf('PersonalBrainOS_AutoBackup_') === 0) files.push(f); }
+  files.sort(function(a, b) { return b.getDateCreated() - a.getDateCreated(); });
+  for (var i = 30; i < files.length; i++) files[i].setTrashed(true);
+}`;
+
 function openSettingsDrawer() {
   const mode = localStorage.getItem("pbos_mode") || "demo";
   const cid = getCleanClientId();
+  const lastBkp = localStorage.getItem("pbos_last_backup_at") || "Never";
   openDrawer("Storage & Google Sheet Setup", `
     <p class="muted">Zero-cost BYO storage: use Demo Mode locally or sign in with Google to sync with your own private Google Sheet.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-primary" id="stQuickGoogle">Sign in with Google</button>
+      <button class="btn btn-outline" id="stSignOut">Sign Out &amp; Clear Cache</button>
     </div>
     <div class="form-row"><label>Storage Mode</label>
       <select id="stMode">
@@ -3667,15 +3725,47 @@ function openSettingsDrawer() {
       <button class="btn btn-outline" id="stResetDemo">Reset Demo Data</button>
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);margin:8px 0;" />
-    <h3 style="font-size:15px;">Import / Export JSON</h3>
-    <p class="muted">Import tasks, accounts, or inbox items from a local JSON file (skips duplicates).</p>
-    <input type="file" id="stImportFile" accept=".json,application/json" />
+    <h3 style="font-size:15px;">Full Backup &amp; Restore (All 12 Tabs)</h3>
+    <p class="muted">Last backup: <strong>${esc(lastBkp)}</strong>. Includes Tasks, Finance, People/Tree, Checkpoints, Categories &amp; Tag Groups.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button class="btn btn-outline btn-sm" id="stImportBtn">Import File</button>
-      <button class="btn btn-outline btn-sm" id="stExportBtn">Export All JSON</button>
+      <button class="btn btn-primary btn-sm" id="stExportBtn">Download Full JSON</button>
+      <button class="btn btn-outline btn-sm" id="stDriveBkpBtn">Backup to Google Drive</button>
       <button class="btn btn-outline btn-sm" id="stDedupBtn">Remove Duplicates</button>
     </div>
+    <div class="form-row" style="margin-top:6px;"><label>Restore / Import JSON Backup</label><input type="file" id="stImportFile" accept=".json,application/json" /></div>
+    <button class="btn btn-outline btn-sm" id="stImportBtn" style="align-self:flex-start;">Import Backup File</button>
+    <hr style="border:0;border-top:1px solid var(--rule);margin:8px 0;" />
+    <h3 style="font-size:15px;">Nightly Cloud Auto-Backup (Apps Script)</h3>
+    <p class="muted">Open your <code>PersonalBrainOS</code> Google Sheet → <strong>Extensions → Apps Script</strong>, paste this script, and add a daily 2 AM trigger.</p>
+    <button class="btn btn-outline btn-sm" id="stCopyScript" style="align-self:flex-start;">Copy Nightly Backup Script</button>
   `);
+  $("stSignOut").onclick = async () => {
+    if (state.adapter?.signOut) state.adapter.signOut();
+    localStorage.setItem("pbos_mode", "demo");
+    closeDrawer();
+    toast("Signed out & local token cleared");
+    await initAdapter();
+    await loadAll();
+  };
+  $("stCopyScript").onclick = async () => {
+    await navigator.clipboard.writeText(NIGHTLY_APPS_SCRIPT);
+    toast("Nightly backup script copied!");
+  };
+  $("stDriveBkpBtn").onclick = async () => {
+    if (!state.adapter?.backupJsonToDrive) return toast("Switch to Google Sheets mode first");
+    const btn = $("stDriveBkpBtn");
+    btn.disabled = true; btn.textContent = "Backing up...";
+    try {
+      const payload = buildFullBackupPayload();
+      await state.adapter.backupJsonToDrive(payload, `brain-os-backup-${todayISO()}.json`);
+      localStorage.setItem("pbos_last_backup_ms", String(Date.now()));
+      localStorage.setItem("pbos_last_backup_at", `${todayISO()} (Drive)`);
+      toast("Backed up to Google Drive (PersonalBrainOS_Backups)");
+      openSettingsDrawer();
+    } finally {
+      if ($("stDriveBkpBtn")) { $("stDriveBkpBtn").disabled = false; $("stDriveBkpBtn").textContent = "Backup to Google Drive"; }
+    }
+  };
   $("stQuickGoogle").onclick = async () => {
     localStorage.setItem("pbos_mode", "google");
     localStorage.setItem("pbos_google_client_id", getCleanClientId($("stCid").value));
@@ -3701,12 +3791,15 @@ function openSettingsDrawer() {
     }
   };
   $("stExportBtn").onclick = () => {
-    const payload = { inbox: state.inbox, tasks: state.tasks, accounts: state.accounts, txns: state.txns, splits: state.splits };
+    const payload = buildFullBackupPayload();
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `brain-os-backup-${todayISO()}.json`;
     a.click();
+    localStorage.setItem("pbos_last_backup_ms", String(Date.now()));
+    localStorage.setItem("pbos_last_backup_at", `${todayISO()} (JSON)`);
+    toast("Full 12-tab backup downloaded");
   };
   $("stImportBtn").onclick = async () => {
     const btn = $("stImportBtn");
@@ -3732,10 +3825,25 @@ function openSettingsDrawer() {
       for (const p of data.people || []) {
         const k = (p.name || "").trim().toLowerCase();
         if (k && !existingPeople.has(k)) {
-          await state.adapter.addPerson(p.name, p.note || "");
+          await state.adapter.addPerson(p.name, p.note || "", p.kind || "person", p);
           existingPeople.add(k);
           added++;
         }
+      }
+      const existingTxns = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${(t.raw_description || "").toLowerCase()}`));
+      const newTxns = [];
+      for (const t of data.txns || []) {
+        const k = `${t.date}|${Number(t.amount)}|${(t.raw_description || "").toLowerCase()}`;
+        if (!existingTxns.has(k)) { existingTxns.add(k); newTxns.push(t); }
+      }
+      if (newTxns.length) {
+        for (let i = 0; i < newTxns.length; i += 200) await state.adapter.addBankTransactionsBatch(newTxns.slice(i, i + 200));
+        added += newTxns.length;
+      }
+      const existingCps = new Set(state.checkpoints.map((c) => `${c.account_id}|${c.as_of_date}`));
+      for (const c of data.checkpoints || []) {
+        const k = `${c.account_id}|${c.as_of_date}`;
+        if (!existingCps.has(k)) { await state.adapter.addCheckpoint(c); existingCps.add(k); added++; }
       }
       for (const g of data.groups || []) {
         const k = (g.name || "").trim().toLowerCase();
