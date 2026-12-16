@@ -278,7 +278,7 @@ export class LocalDemoAdapter {
     const allSplits = readTab("ExpenseSplits").filter((s) => s.txn_id !== txnId);
     const cleaned = newSplits.map((s) => ({
       split_id: s.split_id || uid("spl"), txn_id: txnId, date: s.date || txn.date,
-      category: s.category || "Other", subcategory: s.subcategory || "",
+      category: s.category ?? ((s.owner || "self") === "self" ? "Other" : ""), subcategory: s.subcategory || "",
       title: (s.title || txn.raw_description).trim(), amount: Number(s.amount),
       owner: s.owner || "self", person: (s.person || "").trim(), note: (s.note || "").trim(),
       need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),

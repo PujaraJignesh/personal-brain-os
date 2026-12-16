@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=44";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=44";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=44";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=45";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=45";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=45";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -2497,7 +2497,7 @@ function openSplitDrawer(txnId) {
             </div>
             <div class="grid-3">
               <div class="form-row"><label>Role / Owner</label><select data-f="owner">${ownerChoices.map(([ov, ol]) => `<option value="${ov}" ${ov === (r.owner || "self") ? "selected" : ""}>${ol}</option>`).join("")}</select></div>
-              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category" ${isReimb ? "disabled" : ""}>${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category" ${isReimb ? "disabled" : ""}>${!isSelf ? `<option value="" ${!r.category ? "selected" : ""}>None</option>` : ""}${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
               <div class="form-row"><label>Subcategory</label><select data-f="subcategory" ${isReimb ? "disabled" : ""}>
                 <option value="">None</option>
                 ${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
@@ -2580,7 +2580,8 @@ function openSplitDrawer(txnId) {
           if (inp.dataset.f === "category") { rows[idx].subcategory = ""; renderSplitBody(); return; }
           if (inp.dataset.f === "owner") {
             if (inp.value === "reimbursement") { rows[idx].category = "Reimbursement"; rows[idx].subcategory = ""; }
-            else if (rows[idx].category === "Reimbursement") { rows[idx].category = isIncome ? defaultCat() : "Other"; }
+            else if (inp.value !== "self") { rows[idx].category = ""; rows[idx].subcategory = ""; }
+            else if (!rows[idx].category || rows[idx].category === "Reimbursement") { rows[idx].category = isIncome ? defaultCat() : "Other"; }
             renderSplitBody();
             return;
           }
