@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=49";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=49";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=49";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=50";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=50";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=50";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1502,7 +1502,7 @@ function renderFinance(root) {
 
     const transferRows = [];
     if ((state.entryOwnerFilter === "all" || state.entryOwnerFilter === "transfer") && !state.entryCatFilter && !state.entryPersonFilter) {
-      const xferTxns = state.txns.filter((t) => t.type === "transfer" || t.type === "cc_payment");
+      const xferTxns = state.txns.filter((t) => t.type === "transfer" || t.type === "investment_purchase" || t.type === "cc_payment");
       const seenXfer = new Set();
       xferTxns.forEach((t) => {
         if (seenXfer.has(t.txn_id)) return;
@@ -1513,7 +1513,8 @@ function renderFinance(root) {
         const cred = t.direction === "credit" ? t : peer;
         const fromName = deb ? (accMap[deb.account_id] || deb.account_id) : "?";
         const toName = cred ? (accMap[cred.account_id] || cred.account_id) : "?";
-        const rowTitle = `${t.type === "cc_payment" ? "CC Payment" : "Transfer"}: ${fromName} → ${toName}`;
+        const typeTitle = t.type === "cc_payment" ? "CC Payment" : t.type === "investment_purchase" ? "Investment" : "Transfer";
+        const rowTitle = `${typeTitle}: ${fromName} → ${toName}`;
         if (eq) {
           const textMatch = `${rowTitle} ${t.raw_description || ""}`.toLowerCase().includes(eq);
           const amtMatch = eqNum && String(t.amount ?? "").includes(eqNum);
@@ -1526,10 +1527,10 @@ function renderFinance(root) {
           txn_id: (deb || t).txn_id,
           title: rowTitle,
           meta: (deb || t).raw_description || "",
-          category: t.type === "cc_payment" ? "CC Bill Payment" : "Transfer",
+          category: t.type === "cc_payment" ? "CC Bill Payment" : t.type === "investment_purchase" ? "Investment Purchase" : "Self Transfer",
           subcategory: peer ? "Linked" : "Single-sided",
           badgeCls: "ignored",
-          badgeLabel: t.type === "cc_payment" ? "cc_payment" : "transfer",
+          badgeLabel: t.type === "cc_payment" ? "cc_payment" : t.type === "investment_purchase" ? "investment" : "transfer",
           person: "",
           account: `${fromName} → ${toName}`,
           amount: Number(t.amount || 0),
@@ -2586,7 +2587,7 @@ function openEditTxnDrawer(txnId) {
           <option value="expense" ${txn.type === "expense" ? "selected" : ""}>Money Out (Debit)</option>
           <option value="income" ${txn.type === "income" ? "selected" : ""}>Money In (Credit)</option>
           <option value="iou_paid_by_other" ${txn.type === "iou_paid_by_other" ? "selected" : ""}>Paid by Someone Else (IOU)</option>
-          ${["transfer", "cc_payment", "settlement"].includes(txn.type) ? `<option value="${esc(txn.type)}" selected>${esc(txn.type)}</option>` : ""}
+          ${["transfer", "investment_purchase", "cc_payment", "settlement"].includes(txn.type) ? `<option value="${esc(txn.type)}" selected>${esc(txn.type)}</option>` : ""}
         </select>
       </div>
     </div>
@@ -2900,7 +2901,8 @@ function openReviewTransferDrawer(debId, credId) {
     </div>
     <div class="form-row"><label>Transfer Type</label>
       <select id="rvXferType">
-        <option value="transfer">Transfer / Investment Purchase</option>
+        <option value="transfer">Self Transfer</option>
+        <option value="investment_purchase">Investment Purchase</option>
         <option value="cc_payment">Credit Card Bill Payment</option>
       </select>
     </div>
@@ -2956,7 +2958,8 @@ function openConvertTransferDrawer(txnId) {
     </div>
     <div class="form-row"><label>Transfer Type</label>
       <select id="cxType">
-        <option value="transfer">Transfer / Investment Purchase</option>
+        <option value="transfer">Self Transfer</option>
+        <option value="investment_purchase">Investment Purchase</option>
         <option value="cc_payment">Credit Card Bill Payment</option>
       </select>
     </div>
@@ -2995,7 +2998,7 @@ function openConvertTransferDrawer(txnId) {
   $("cxBack").onclick = () => openSplitDrawer(txnId);
   $("cxSave").onclick = async () => {
     const xType = $("cxType").value;
-    const label = xType === "cc_payment" ? "CC Bill Payment" : "Transfer";
+    const label = xType === "cc_payment" ? "CC Bill Payment" : xType === "investment_purchase" ? "Investment Purchase" : "Transfer";
     if (linkMode === "existing") {
       const otherId = $("cxExistTxn").value;
       if (!otherId) return toast("Select an existing counterpart transaction");
@@ -3465,7 +3468,7 @@ function openTransferDrawer() {
   const active = state.accounts.filter((a) => a.status !== "closed");
   openDrawer("Inter-Account / CC Payment", `
     <p class="muted">Moves money between accounts (or pays a Credit Card bill) without counting as an expense.</p>
-    <div class="form-row"><label>Transfer Type</label><select id="trType"><option value="transfer">Bank / Wallet Transfer</option><option value="cc_payment">Credit Card Bill Payment</option></select></div>
+    <div class="form-row"><label>Transfer Type</label><select id="trType"><option value="transfer">Self Transfer</option><option value="investment_purchase">Investment Purchase</option><option value="cc_payment">Credit Card Bill Payment</option></select></div>
     <div class="grid-2">
       <div class="form-row"><label>From Account</label><select id="trFrom">${active.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)}</option>`).join("")}</select></div>
       <div class="form-row"><label>To Account</label><select id="trTo">${active.map((a, i) => `<option value="${esc(a.account_id)}" ${i === 1 ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select></div>

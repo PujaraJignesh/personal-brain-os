@@ -113,7 +113,7 @@ export const LINK_TYPES = [
   { id: "works_at", label: "Works at" },
   { id: "related_to", label: "Related / Linked to" },
 ];
-export const TXN_TYPES = ["expense", "income", "transfer", "cc_payment", "iou_paid_by_other", "settlement"];
+export const TXN_TYPES = ["expense", "income", "transfer", "investment_purchase", "cc_payment", "iou_paid_by_other", "settlement"];
 export const CHECKIN_CADENCES = ["off", "daily", "weekly", "monthly"];
 
 export function uid(prefix = "id") {
