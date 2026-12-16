@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=47";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=47";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=47";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=48";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=48";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=48";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -29,6 +29,7 @@ const state = {
   ledgerSearch: "",
   ledgerGroupBy: "", // "" | date | month | account | status | direction
   collapsedLedgerGroups: new Set(),
+  showAllXferSuggestions: false,
   expandedTxns: new Set(),
   selectedTxns: new Set(),
   entryOwnerFilter: "all", // all | expense | income | iou
@@ -532,26 +533,6 @@ function renderTasks(root) {
 
   let bodyHtml = "";
   if (state.taskView === "table") {
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
-    const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const usedCred = new Set();
-    pendingDebs.forEach((d) => {
-      const dMs = new Date((d.date || "") + "T00:00:00").getTime();
-      const match = pendingCreds.find((c) => {
-        if (usedCred.has(c.txn_id) || c.account_id === d.account_id) return false;
-        if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
-        const cMs = new Date((c.date || "") + "T00:00:00").getTime();
-        if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
-      });
-      if (match) {
-        usedCred.add(match.txn_id);
-        transferSuggestions.push({ deb: d, cred: match });
-      }
-    });
-
     bodyHtml = `
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
@@ -570,26 +551,6 @@ function renderTasks(root) {
         </table>
       </div>`;
   } else if (state.taskView === "kanban") {
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
-    const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const usedCred = new Set();
-    pendingDebs.forEach((d) => {
-      const dMs = new Date((d.date || "") + "T00:00:00").getTime();
-      const match = pendingCreds.find((c) => {
-        if (usedCred.has(c.txn_id) || c.account_id === d.account_id) return false;
-        if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
-        const cMs = new Date((c.date || "") + "T00:00:00").getTime();
-        if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
-      });
-      if (match) {
-        usedCred.add(match.txn_id);
-        transferSuggestions.push({ deb: d, cred: match });
-      }
-    });
-
     bodyHtml = `
       <div class="kanban">
         ${PRIORITIES.map((p) => {
@@ -608,26 +569,6 @@ function renderTasks(root) {
   } else {
     const groups = {};
     open.forEach((t) => { (groups[t.domain || "Other"] ||= []).push(t); });
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
-    const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const usedCred = new Set();
-    pendingDebs.forEach((d) => {
-      const dMs = new Date((d.date || "") + "T00:00:00").getTime();
-      const match = pendingCreds.find((c) => {
-        if (usedCred.has(c.txn_id) || c.account_id === d.account_id) return false;
-        if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
-        const cMs = new Date((c.date || "") + "T00:00:00").getTime();
-        if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
-      });
-      if (match) {
-        usedCred.add(match.txn_id);
-        transferSuggestions.push({ deb: d, cred: match });
-      }
-    });
-
     bodyHtml = `
       <div class="grid-2">
         ${Object.entries(groups).map(([dom, list]) => `
@@ -1411,15 +1352,19 @@ function renderFinance(root) {
       </div>
       ${transferSuggestions.length ? `
         <div class="card stack" style="padding:10px 14px;background:var(--bg);box-shadow:none;gap:8px;">
-          <strong style="font-size:12.5px;">Possible Transfer Matches (${transferSuggestions.length})</strong>
-          ${transferSuggestions.slice(0, 5).map(({ deb, cred }) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="font-size:12.5px;">Possible Transfer Matches (${transferSuggestions.length})</strong>
+            ${transferSuggestions.length > 5 ? `<button class="btn btn-ghost btn-sm" id="btnToggleXferSug">${state.showAllXferSuggestions ? "Show Less" : `Show All (${transferSuggestions.length})`}</button>` : ""}
+          </div>
+          ${(state.showAllXferSuggestions ? transferSuggestions : transferSuggestions.slice(0, 5)).map(({ deb, cred }) => `
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;border-top:1px solid var(--rule);padding-top:6px;">
               <span>
                 <strong>${esc(deb.date)}</strong> · ${esc(accMap[deb.account_id] || deb.account_id)} → ${esc(accMap[cred.account_id] || cred.account_id)} · <strong>${fmtINR(deb.amount)}</strong>
                 <span class="muted">(${esc((deb.raw_description || "").slice(0, 28))} ↔ ${esc((cred.raw_description || "").slice(0, 28))})</span>
               </span>
               <span style="display:flex;gap:6px;">
-                <button class="btn btn-primary btn-sm" data-app-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Approve Transfer</button>
+                <button class="btn btn-outline btn-sm" data-rev-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Review</button>
+                <button class="btn btn-primary btn-sm" data-app-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Approve</button>
                 <button class="btn btn-ghost btn-sm" data-rej-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Reject</button>
               </span>
             </div>`).join("")}
@@ -1526,26 +1471,6 @@ function renderFinance(root) {
 
     const entries = [...splitRows, ...transferRows].sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || ""));
     const entTotal = entries.filter((e) => e.kind !== "transfer" || state.entryOwnerFilter === "transfer").reduce((sum, s) => sum + s.amount, 0);
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
-    const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const usedCred = new Set();
-    pendingDebs.forEach((d) => {
-      const dMs = new Date((d.date || "") + "T00:00:00").getTime();
-      const match = pendingCreds.find((c) => {
-        if (usedCred.has(c.txn_id) || c.account_id === d.account_id) return false;
-        if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
-        const cMs = new Date((c.date || "") + "T00:00:00").getTime();
-        if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
-      });
-      if (match) {
-        usedCred.add(match.txn_id);
-        transferSuggestions.push({ deb: d, cred: match });
-      }
-    });
-
     bodyHtml = `
       <div class="stack">
         <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:8px;">
@@ -1586,26 +1511,6 @@ function renderFinance(root) {
   } else if (state.financeView === "reports") {
     bodyHtml = renderFinanceReports();
   } else if (state.financeView === "accounts") {
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
-    const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const usedCred = new Set();
-    pendingDebs.forEach((d) => {
-      const dMs = new Date((d.date || "") + "T00:00:00").getTime();
-      const match = pendingCreds.find((c) => {
-        if (usedCred.has(c.txn_id) || c.account_id === d.account_id) return false;
-        if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
-        const cMs = new Date((c.date || "") + "T00:00:00").getTime();
-        if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
-      });
-      if (match) {
-        usedCred.add(match.txn_id);
-        transferSuggestions.push({ deb: d, cred: match });
-      }
-    });
-
     bodyHtml = `
       <div class="grid-3">
         ${balances.map((a) => {
@@ -1649,26 +1554,6 @@ function renderFinance(root) {
 
     const entities = state.people.filter((p) => (p.status || "active") !== "archived" && (p.kind === "company" || p.kind === "entity"));
     const txnMapRec = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
-    const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const usedCred = new Set();
-    pendingDebs.forEach((d) => {
-      const dMs = new Date((d.date || "") + "T00:00:00").getTime();
-      const match = pendingCreds.find((c) => {
-        if (usedCred.has(c.txn_id) || c.account_id === d.account_id) return false;
-        if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
-        const cMs = new Date((c.date || "") + "T00:00:00").getTime();
-        if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
-      });
-      if (match) {
-        usedCred.add(match.txn_id);
-        transferSuggestions.push({ deb: d, cred: match });
-      }
-    });
-
     bodyHtml = `
       <div class="stack">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -1804,6 +1689,13 @@ function renderFinance(root) {
   if ($("chkAllTxns")) $("chkAllTxns").onchange = toggleAllVisible;
   if ($("btnSelAllTxns")) $("btnSelAllTxns").onclick = toggleAllVisible;
   if ($("btnBulkClear")) $("btnBulkClear").onclick = () => { state.selectedTxns.clear(); render(); };
+  if ($("btnToggleXferSug")) $("btnToggleXferSug").onclick = () => { state.showAllXferSuggestions = !state.showAllXferSuggestions; render(); };
+  root.querySelectorAll("[data-rev-xfer]").forEach((b) => {
+    b.onclick = () => {
+      const [debId, credId] = b.dataset.revXfer.split("|");
+      openReviewTransferDrawer(debId, credId);
+    };
+  });
   root.querySelectorAll("[data-app-xfer]").forEach((b) => {
     b.onclick = async () => {
       const [debId, credId] = b.dataset.appXfer.split("|");
@@ -2904,6 +2796,61 @@ function openSplitDrawer(txnId) {
 
   openDrawer("Categorize & Itemize", "");
   renderSplitBody();
+}
+
+function openReviewTransferDrawer(debId, credId) {
+  const deb = state.txns.find((t) => t.txn_id === debId);
+  const cred = state.txns.find((t) => t.txn_id === credId);
+  if (!deb || !cred) return;
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  openDrawer("Review Possible Transfer", `
+    <p class="muted">Compare both entries in full before linking them as a single Transfer.</p>
+    <div class="card stack" style="background:var(--bg);box-shadow:none;gap:4px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="tag tag-over">Outgoing (Debit)</span>
+        <strong style="font-family:'IBM Plex Mono',monospace;color:var(--over);">-${fmtINR(deb.amount)}</strong>
+      </div>
+      <div><strong>${esc(accMap[deb.account_id] || deb.account_id)}</strong> · ${esc(deb.date)}${deb.time ? ` ${esc(deb.time)}` : ""}</div>
+      <div style="font-size:13px;">${esc(deb.raw_description)}</div>
+      ${deb.merchant ? `<div class="muted" style="font-size:12px;">Merchant: ${esc(deb.merchant)}</div>` : ""}
+    </div>
+    <div class="card stack" style="background:var(--bg);box-shadow:none;gap:4px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="tag tag-ok">Incoming (Credit)</span>
+        <strong style="font-family:'IBM Plex Mono',monospace;color:var(--ok);">+${fmtINR(cred.amount)}</strong>
+      </div>
+      <div><strong>${esc(accMap[cred.account_id] || cred.account_id)}</strong> · ${esc(cred.date)}${cred.time ? ` ${esc(cred.time)}` : ""}</div>
+      <div style="font-size:13px;">${esc(cred.raw_description)}</div>
+      ${cred.merchant ? `<div class="muted" style="font-size:12px;">Merchant: ${esc(cred.merchant)}</div>` : ""}
+    </div>
+    <div class="form-row"><label>Transfer Type</label>
+      <select id="rvXferType">
+        <option value="transfer">Transfer / Investment Purchase</option>
+        <option value="cc_payment">Credit Card Bill Payment</option>
+      </select>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+      <button class="btn btn-ghost" id="rvXferRej">Reject Match</button>
+      <button class="btn btn-primary" id="rvXferApp">Approve &amp; Link Transfer</button>
+    </div>
+  `);
+  $("rvXferRej").onclick = () => {
+    const key = `${debId}|${credId}`;
+    const arr = JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]");
+    if (!arr.includes(key)) arr.push(key);
+    localStorage.setItem("pbos_dismissed_xfer_pairs", JSON.stringify(arr));
+    closeDrawer();
+    toast("Match rejected");
+    render();
+  };
+  $("rvXferApp").onclick = async () => {
+    const xType = $("rvXferType").value;
+    await state.adapter.updateBankTransaction(debId, { reconcile_status: "ignored", type: xType, transfer_ref: credId });
+    await state.adapter.updateBankTransaction(credId, { reconcile_status: "ignored", type: xType, transfer_ref: debId });
+    closeDrawer();
+    toast("Transfer linked & approved");
+    await loadAll();
+  };
 }
 
 function openConvertTransferDrawer(txnId) {
