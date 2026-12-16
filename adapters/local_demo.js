@@ -190,8 +190,9 @@ export class LocalDemoAdapter {
     const tm = time || "";
     const amt = Number(amount);
     const label = type === "cc_payment" ? "CC Bill Payment" : "Transfer";
-    const outTxn = { txn_id: uid("txn"), date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "" };
-    const inTxn = { txn_id: uid("txn"), date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "" };
+    const idOut = uid("txn"), idIn = uid("txn");
+    const outTxn = { txn_id: idOut, date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "", transfer_ref: idIn };
+    const inTxn = { txn_id: idIn, date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "", transfer_ref: idOut };
     txns.unshift(inTxn, outTxn);
     writeTab("BankTransactions", txns);
     return [outTxn, inTxn];
@@ -204,11 +205,11 @@ export class LocalDemoAdapter {
   async addBankTransaction(txn) {
     const rows = readTab("BankTransactions");
     const row = {
-      txn_id: uid("txn"), date: txn.date || todayISO(), time: txn.time || "", account_id: txn.account_id || "",
+      txn_id: txn.txn_id || uid("txn"), date: txn.date || todayISO(), time: txn.time || "", account_id: txn.account_id || "",
       amount: Number(txn.amount), direction: txn.direction || "debit",
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
-      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(),
+      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(), transfer_ref: txn.transfer_ref || "",
     };
     rows.unshift(row);
     writeTab("BankTransactions", rows);
@@ -256,10 +257,10 @@ export class LocalDemoAdapter {
   async addBankTransactionsBatch(items) {
     const rows = readTab("BankTransactions");
     const created = items.map((t) => ({
-      txn_id: uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
+      txn_id: t.txn_id || uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
       amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
       source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
-      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "",
+      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", transfer_ref: t.transfer_ref || "",
     }));
     writeTab("BankTransactions", [...created, ...rows]);
     return created;

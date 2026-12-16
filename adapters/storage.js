@@ -23,7 +23,7 @@ export const HEADERS = {
   Inbox: ["id", "created_at", "raw_text", "source", "status", "converted_ref"],
   Tasks: ["id", "title", "next_action", "priority", "domain", "project", "status", "due_date", "created_at", "updated_at"],
   Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day", "checkin_cadence", "owner_person", "exclude_net_worth"],
-  BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time"],
+  BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time", "transfer_ref"],
   ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
   People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website", "links"],
   Groups: ["group_id", "name", "type", "status"],

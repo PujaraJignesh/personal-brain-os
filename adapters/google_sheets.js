@@ -264,9 +264,10 @@ export class GoogleSheetsAdapter {
     const tm = time || "";
     const amt = Number(amount);
     const label = type === "cc_payment" ? "CC Bill Payment" : "Transfer";
+    const idOut = uid("txn"), idIn = uid("txn");
     return this.addBankTransactionsBatch([
-      { date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
-      { date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type },
+      { txn_id: idOut, date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, transfer_ref: idIn },
+      { txn_id: idIn, date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, transfer_ref: idOut },
     ]);
   }
 
@@ -276,11 +277,11 @@ export class GoogleSheetsAdapter {
   }
   async addBankTransaction(txn) {
     return this._appendRow("BankTransactions", {
-      txn_id: uid("txn"), date: txn.date || todayISO(), time: txn.time || "", account_id: txn.account_id || "",
+      txn_id: txn.txn_id || uid("txn"), date: txn.date || todayISO(), time: txn.time || "", account_id: txn.account_id || "",
       amount: Number(txn.amount), direction: txn.direction || "debit",
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
-      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(),
+      merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(), transfer_ref: txn.transfer_ref || "",
     });
   }
   async updateBankTransaction(txnId, patch) {
@@ -326,10 +327,10 @@ export class GoogleSheetsAdapter {
     const cols = HEADERS.BankTransactions;
     const now = nowISO();
     const created = items.map((t) => ({
-      txn_id: uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
+      txn_id: t.txn_id || uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
       amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
       source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
-      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now,
+      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now, transfer_ref: t.transfer_ref || "",
     }));
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:Z:append?valueInputOption=RAW`, {
       method: "POST",
