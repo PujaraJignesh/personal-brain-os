@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=51";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=51";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=51";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=52";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=52";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=52";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1464,6 +1464,7 @@ function renderFinance(root) {
         <div class="card" style="padding:10px 14px;background:var(--bg);box-shadow:none;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <strong>${selCount} selected</strong>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button class="btn btn-primary btn-sm" id="btnBulkCategorize">Categorize Selected</button>
             <button class="btn btn-outline btn-sm" id="btnBulkIgnore">Mark Ignored / Transfer</button>
             <select id="bulkGrpSel" style="max-width:150px;padding:4px 8px;font-size:12px;">
               <option value="">Assign Group...</option>
@@ -1805,6 +1806,13 @@ function renderFinance(root) {
   if ($("chkAllTxns")) $("chkAllTxns").onchange = toggleAllVisible;
   if ($("btnSelAllTxns")) $("btnSelAllTxns").onclick = toggleAllVisible;
   if ($("btnBulkClear")) $("btnBulkClear").onclick = () => { state.selectedTxns.clear(); render(); };
+  if ($("btnBulkCategorize")) $("btnBulkCategorize").onclick = () => {
+    const selTxns = state.txns.filter((t) => state.selectedTxns.has(t.txn_id) && t.reconcile_status !== "ignored" && t.type !== "iou_paid_by_other");
+    if (!selTxns.length) return toast("Select at least one non-transfer transaction");
+    const dirs = new Set(selTxns.map((t) => t.direction));
+    if (dirs.size > 1) return toast("Select either Debits or Credits together (not mixed)");
+    openSplitDrawer(selTxns[0].txn_id, selTxns.slice(1).map((t) => t.txn_id), true);
+  };
   if ($("btnToggleXferSug")) $("btnToggleXferSug").onclick = () => { state.showAllXferSuggestions = !state.showAllXferSuggestions; render(); };
   root.querySelectorAll("[data-rev-xfer]").forEach((b) => {
     b.onclick = () => {
@@ -2680,13 +2688,16 @@ function openEditTxnDrawer(txnId) {
   };
 }
 
-function openSplitDrawer(txnId, preselectedSimilarIds = null) {
+function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = false) {
   const txn = state.txns.find((t) => t.txn_id === txnId);
   if (!txn) return;
   const isPaidByOther = txn.type === "iou_paid_by_other";
   const isIncome = txn.type === "income";
   const baseDesc = normTxnDesc(txn);
   const preSet = Array.isArray(preselectedSimilarIds) && preselectedSimilarIds.length ? new Set(preselectedSimilarIds) : null;
+  const preSelectedTxns = preSet
+    ? state.txns.filter((t) => preSet.has(t.txn_id) && t.txn_id !== txnId && t.direction === txn.direction && t.type !== "iou_paid_by_other")
+    : [];
   const simDesc = state.txns.filter((t) =>
     t.txn_id !== txnId &&
     t.direction === txn.direction &&
@@ -2695,12 +2706,14 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null) {
     normTxnDesc(t) === baseDesc
   );
   const simDescAmt = simDesc.filter((t) => Math.abs(Number(t.amount) - Number(txn.amount)) < 0.01);
-  let applySimilarMode = preSet
-    ? (state.ledgerGroupBy === "desc_amt" && simDescAmt.length ? "desc_amt" : "desc")
-    : (simDescAmt.length ? "desc_amt" : "desc");
-  let applySimilarChecked = Boolean(preSet && simDesc.length);
+  let applySimilarMode = fromSelection && preSelectedTxns.length
+    ? "selected"
+    : preSet
+      ? (state.ledgerGroupBy === "desc_amt" && simDescAmt.length ? "desc_amt" : "desc")
+      : (simDescAmt.length ? "desc_amt" : "desc");
+  let applySimilarChecked = Boolean((fromSelection && preSelectedTxns.length) || (preSet && simDesc.length));
   const getSimilarTargets = () => {
-    if (preSet && applySimilarMode === "bunch") return state.txns.filter((t) => preSet.has(t.txn_id));
+    if (applySimilarMode === "selected") return preSelectedTxns;
     return applySimilarMode === "desc_amt" ? simDescAmt : simDesc;
   };
   const getParentCats = () => {
@@ -2809,19 +2822,23 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null) {
         }).join("")}
       </div>
 
-      ${simDesc.length ? (() => {
+      ${(preSelectedTxns.length || simDesc.length) ? (() => {
         const targetList = getSimilarTargets();
+        const modeOpts = [
+          ...(preSelectedTxns.length ? [["selected", `Selected Rows (${preSelectedTxns.length})`]] : []),
+          ...(simDescAmt.length ? [["desc_amt", `Same Desc + Amount (${simDescAmt.length})`]] : []),
+          ...(simDesc.length && simDesc.length !== simDescAmt.length ? [["desc", `Same Description (${simDesc.length})`]] : simDesc.length && !simDescAmt.length ? [["desc", `Same Description (${simDesc.length})`]] : []),
+        ];
         return `
         <div class="card" style="padding:10px 12px;background:var(--bg);box-shadow:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-size:12.5px;">
             <input type="checkbox" id="applySimilarChk" ${applySimilarChecked ? "checked" : ""} />
-            <span>Also apply to <strong>${targetList.length}</strong> other pending txn${targetList.length === 1 ? "" : "s"}</span>
+            <span>Also apply to <strong>${targetList.length}</strong> other ${applySimilarMode === "selected" ? "selected" : "pending"} txn${targetList.length === 1 ? "" : "s"}</span>
           </label>
-          ${simDescAmt.length && simDesc.length !== simDescAmt.length ? `
+          ${modeOpts.length > 1 ? `
             <select id="applySimilarMode" style="width:auto;padding:3px 8px;font-size:12px;">
-              <option value="desc_amt" ${applySimilarMode === "desc_amt" ? "selected" : ""}>Same Desc + Amount (${simDescAmt.length})</option>
-              <option value="desc" ${applySimilarMode === "desc" ? "selected" : ""}>Same Description (${simDesc.length})</option>
-            </select>` : `<span class="muted" style="font-size:11.5px;">${applySimilarMode === "desc_amt" ? "Same Desc + Amount" : "Same Description"}</span>`}
+              ${modeOpts.map(([val, lab]) => `<option value="${val}" ${applySimilarMode === val ? "selected" : ""}>${lab}</option>`).join("")}
+            </select>` : `<span class="muted" style="font-size:11.5px;">${modeOpts[0]?.[1] || ""}</span>`}
         </div>`;
       })() : ""}
 
@@ -2953,6 +2970,7 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null) {
           extraCount += 1;
         }
       }
+      if (fromSelection) state.selectedTxns.clear();
       closeDrawer();
       toast(extraCount ? `Saved ${1 + extraCount} transactions` : "Saved");
       await loadAll();
