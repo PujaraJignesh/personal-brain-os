@@ -17,6 +17,7 @@ export const TABS = {
   CHECKPOINTS: "BalanceCheckpoints",
   ATTACHMENTS: "Attachments",
   META: "Meta",
+  GOALS: "Goals",
 };
 
 export const HEADERS = {
@@ -37,6 +38,7 @@ export const HEADERS = {
   BalanceCheckpoints: ["checkpoint_id", "account_id", "as_of_date", "recorded_balance", "note", "created_at"],
   Attachments: ["attachment_id", "parent_type", "parent_id", "file_name", "mime_type", "drive_file_id", "drive_url", "uploaded_at"],
   Meta: ["key", "value", "updated_at"],
+  Goals: ["goal_id", "name", "goal_type", "target_amount", "target_pct", "horizon_filter", "purpose_filter", "liquidity_filter", "linked_account_ids", "linked_entity_ids", "target_date", "status", "note"],
 };
 
 export const DEFAULT_TAG_GROUPS = [
@@ -142,6 +144,11 @@ export const PAYOUT_FREQS = [
   ["quarterly", "Quarterly"],
   ["half_yearly", "Half-Yearly"],
   ["annual", "Annual"],
+];
+export const GOAL_TYPES = [
+  ["buffer", "Target Balance / Buffer (e.g. Short-Term Saving)"],
+  ["income_pct", "% of Monthly Income Rule (e.g. 25% → Savings)"],
+  ["milestone", "Milestone / Purchase Goal (e.g. Car + Linked Entities)"],
 ];
 
 export function uid(prefix = "id") {

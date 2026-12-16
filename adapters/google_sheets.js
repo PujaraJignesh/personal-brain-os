@@ -625,4 +625,28 @@ export class GoogleSheetsAdapter {
     if (cleanA.length !== accs.length) await this._overwriteTab("Accounts", cleanA);
     return (tasks.length - cleanT.length) + (accs.length - cleanA.length);
   }
+
+  async listGoals() { return this._readTab("Goals").catch(() => []); }
+  async addGoal(g) {
+    return this._appendRow("Goals", {
+      goal_id: uid("goal"), name: (g.name || "").trim(), goal_type: g.goal_type || "buffer",
+      target_amount: Number(g.target_amount || 0), target_pct: Number(g.target_pct || 0),
+      horizon_filter: g.horizon_filter || "", purpose_filter: g.purpose_filter || "",
+      liquidity_filter: g.liquidity_filter || "",
+      linked_account_ids: g.linked_account_ids || "", linked_entity_ids: g.linked_entity_ids || "",
+      target_date: g.target_date || "", status: g.status || "active", note: g.note || "",
+    });
+  }
+  async updateGoal(goalId, patch) {
+    const rows = await this._readTab("Goals");
+    const idx = rows.findIndex((g) => g.goal_id === goalId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    await this._overwriteTab("Goals", rows);
+    return rows[idx];
+  }
+  async deleteGoal(goalId) {
+    const rows = await this._readTab("Goals");
+    await this._overwriteTab("Goals", rows.filter((g) => g.goal_id !== goalId));
+  }
 }

@@ -490,4 +490,31 @@ export class LocalDemoAdapter {
     }
     return net;
   }
+
+  async listGoals() { return readTab("Goals"); }
+  async addGoal(g) {
+    const rows = readTab("Goals");
+    const row = {
+      goal_id: uid("goal"), name: (g.name || "").trim(), goal_type: g.goal_type || "buffer",
+      target_amount: Number(g.target_amount || 0), target_pct: Number(g.target_pct || 0),
+      horizon_filter: g.horizon_filter || "", purpose_filter: g.purpose_filter || "",
+      liquidity_filter: g.liquidity_filter || "",
+      linked_account_ids: g.linked_account_ids || "", linked_entity_ids: g.linked_entity_ids || "",
+      target_date: g.target_date || "", status: g.status || "active", note: g.note || "",
+    };
+    rows.push(row);
+    writeTab("Goals", rows);
+    return row;
+  }
+  async updateGoal(goalId, patch) {
+    const rows = readTab("Goals");
+    const idx = rows.findIndex((g) => g.goal_id === goalId);
+    if (idx < 0) return null;
+    rows[idx] = { ...rows[idx], ...patch };
+    writeTab("Goals", rows);
+    return rows[idx];
+  }
+  async deleteGoal(goalId) {
+    writeTab("Goals", readTab("Goals").filter((g) => g.goal_id !== goalId));
+  }
 }

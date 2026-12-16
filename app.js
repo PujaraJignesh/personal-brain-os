@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=54";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=54";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=54";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=55";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=55";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=55";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -60,6 +60,7 @@ const state = {
   checkpoints: [],
   attachments: [],
   meta: [],
+  goals: [],
   peopleView: "cards", // cards | tree
   peopleFilter: "all",
   peopleSearch: "",
@@ -118,7 +119,7 @@ async function initAdapter() {
 }
 
 async function loadAll() {
-  const [inbox, tasks, accounts, txns, splits, people, groups, categories, tagGroups, checkpoints, attachments, meta] = await Promise.all([
+  const [inbox, tasks, accounts, txns, splits, people, groups, categories, tagGroups, checkpoints, attachments, meta, goals] = await Promise.all([
     state.adapter.listInbox(),
     state.adapter.listTasks(),
     state.adapter.listAccounts(),
@@ -131,6 +132,7 @@ async function loadAll() {
     state.adapter.listCheckpoints(),
     state.adapter.listAttachments(),
     state.adapter.listMeta(),
+    state.adapter.listGoals ? state.adapter.listGoals() : Promise.resolve([]),
   ]);
   state.inbox = inbox;
   state.tasks = tasks;
@@ -144,6 +146,7 @@ async function loadAll() {
   state.checkpoints = checkpoints;
   state.attachments = attachments;
   state.meta = meta;
+  state.goals = goals || [];
   updateBadges();
   render();
 }
@@ -1396,6 +1399,196 @@ function renderCashFlowForecast(balances) {
     </div>`;
 }
 
+function computeGoalProgress(goal, balances) {
+  const linkedAccIds = new Set((goal.linked_account_ids || "").split(",").map((x) => x.trim()).filter(Boolean));
+  const linkedEntIds = new Set((goal.linked_entity_ids || "").split(",").map((x) => x.trim()).filter(Boolean));
+  const holdingItems = state.people
+    .filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p))
+    .map(entityToDimItem);
+  const pool = [...balances.filter((a) => a.status !== "closed"), ...holdingItems];
+
+  const matchesFilters = (item) => {
+    if (goal.purpose_filter && inferPurpose(item) !== goal.purpose_filter) return false;
+    if (goal.liquidity_filter && (item.liquidity || "liquid") !== goal.liquidity_filter) return false;
+    if (goal.horizon_filter && getAccountHorizonInfo(item).label !== goal.horizon_filter) return false;
+    return true;
+  };
+
+  if (goal.goal_type === "income_pct") {
+    const ym = todayISO().slice(0, 7);
+    const monthlyIncome = state.txns
+      .filter((t) => (t.date || "").startsWith(ym) && t.type === "income")
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const targetPct = Number(goal.target_pct || 0);
+    const targetAmt = Math.round(monthlyIncome * (targetPct / 100) * 100) / 100;
+    const targetAccIds = new Set(
+      balances
+        .filter((a) => a.status !== "closed" && (linkedAccIds.size ? linkedAccIds.has(a.account_id) : (!goal.purpose_filter || inferPurpose(a) === goal.purpose_filter)))
+        .map((a) => a.account_id)
+    );
+    const actualAmt = state.txns
+      .filter((t) => (t.date || "").startsWith(ym) && t.direction === "credit" && targetAccIds.has(t.account_id) && (t.type === "transfer" || t.type === "investment_purchase" || t.type === "income"))
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const pct = targetAmt > 0 ? Math.min(100, Math.round((actualAmt / targetAmt) * 100)) : 0;
+    return {
+      current: actualAmt,
+      target: targetAmt,
+      pct,
+      subtitle: `This month (${ym}): ${fmtINR(actualAmt)} / ${fmtINR(targetAmt)} (${targetPct}% of ${fmtINR(monthlyIncome)} income)`,
+    };
+  }
+
+  let matched = [];
+  if (goal.goal_type === "milestone" || linkedAccIds.size || linkedEntIds.size) {
+    matched = pool.filter((it) => (it._isEntity ? linkedEntIds.has(it.person_id) : linkedAccIds.has(it.account_id)));
+  } else {
+    matched = pool.filter(matchesFilters);
+  }
+  const current = matched.reduce((s, it) => s + Number(it.balance || 0), 0);
+  const target = Number(goal.target_amount || 0);
+  const pct = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
+  return {
+    current,
+    target,
+    pct,
+    subtitle: `${fmtINR(current)} / ${fmtINR(target)} (${pct}%) · ${matched.length} linked/matching item${matched.length === 1 ? "" : "s"}`,
+  };
+}
+
+function renderGoalsSection(balances) {
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const perMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
+  const goals = state.goals || [];
+  return `
+    <div class="stack">
+      <div class="toolbar" style="margin-bottom:0;justify-content:space-between;">
+        <span class="muted" style="font-size:12.5px;">Track short/long-term buffers, % of monthly income rules, and entity-linked purchase goals.</span>
+        <button class="btn btn-primary btn-sm" id="btnAddGoal">+ New Goal</button>
+      </div>
+      ${goals.length === 0
+        ? `<div class="card"><p class="muted">No goals yet. Click <strong>+ New Goal</strong> to create a buffer goal (e.g., keep ₹200 Short-Term Saving), an income rule (e.g., 25% of monthly income), or a purchase milestone (e.g., Car).</p></div>`
+        : `<div class="grid-3">
+            ${goals.map((g) => {
+              const prog = computeGoalProgress(g, balances);
+              const lAccs = (g.linked_account_ids || "").split(",").map((x) => x.trim()).filter(Boolean);
+              const lEnts = (g.linked_entity_ids || "").split(",").map((x) => x.trim()).filter(Boolean);
+              const typeLabel = g.goal_type === "income_pct" ? "% Income Rule" : g.goal_type === "milestone" ? "Milestone" : "Buffer";
+              const barColor = prog.pct >= 100 ? "var(--ok)" : "var(--accent)";
+              return `
+              <div class="card" style="display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <strong>${esc(g.name)}</strong>
+                  <span class="tag tag-${prog.pct >= 100 ? "income" : "Low"}">${esc(typeLabel)}</span>
+                </div>
+                <div style="font-size:12.5px;"><strong>${esc(prog.subtitle)}</strong></div>
+                <div style="height:8px;background:var(--bg);border-radius:99px;overflow:hidden;border:1px solid var(--rule);">
+                  <div style="height:100%;width:${prog.pct}%;background:${barColor};transition:width .2s;"></div>
+                </div>
+                <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;">
+                  ${g.purpose_filter ? `<span class="tag tag-Low">${esc(g.purpose_filter)}</span>` : ""}
+                  ${g.liquidity_filter ? `<span class="tag tag-Low">${esc(g.liquidity_filter)}</span>` : ""}
+                  ${g.horizon_filter ? `<span class="tag tag-Low">${esc(g.horizon_filter)}</span>` : ""}
+                  ${g.target_date ? `<span>Target: ${esc(g.target_date)}</span>` : ""}
+                </div>
+                ${lAccs.length ? `<div class="muted" style="font-size:11.5px;">Accounts: ${lAccs.map((id) => esc(accMap[id] || id)).join(", ")}</div>` : ""}
+                ${lEnts.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;font-size:11.5px;"><span class="muted">Entities:</span>${lEnts.map((id) => {
+                  const ent = perMap[id];
+                  return `<button type="button" class="btn btn-ghost btn-sm" data-cf-ent="${esc(id)}" style="padding:1px 6px;font-size:11px;">${esc(ent?.name || id)}</button>`;
+                }).join("")}</div>` : ""}
+                ${g.note ? `<div class="muted" style="font-size:11.5px;">${esc(g.note)}</div>` : ""}
+                <div style="display:flex;gap:6px;margin-top:auto;">
+                  <button class="btn btn-outline btn-sm" data-edit-goal="${esc(g.goal_id)}">Edit</button>
+                  <button class="btn btn-ghost btn-sm" data-del-goal="${esc(g.goal_id)}" style="color:var(--over);">Delete</button>
+                </div>
+              </div>`;
+            }).join("")}
+          </div>`}
+    </div>`;
+}
+
+function openGoalDrawer(goalId = null) {
+  const g = goalId ? state.goals.find((x) => x.goal_id === goalId) : null;
+  const gType = g?.goal_type || "buffer";
+  const activeAccs = state.accounts.filter((a) => a.status !== "closed");
+  const activeEnts = state.people.filter((p) => (p.status || "active") !== "archived");
+  const selAccs = new Set((g?.linked_account_ids || "").split(",").map((x) => x.trim()).filter(Boolean));
+  const selEnts = new Set((g?.linked_entity_ids || "").split(",").map((x) => x.trim()).filter(Boolean));
+
+  openDrawer(g ? `Edit Goal — ${g.name}` : "New Financial Goal", `
+    <div class="form-row"><label>Goal Name</label><input type="text" id="glName" value="${esc(g?.name || "")}" placeholder="e.g., Short-Term Saving Buffer, 25% Savings Rule, Buy Car" /></div>
+    <div class="form-row"><label>Goal Type</label>
+      <select id="glType">${GOAL_TYPES.map(([k, l]) => `<option value="${k}" ${k === gType ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+    </div>
+    <div class="grid-3">
+      <div class="form-row" id="glAmtRow"><label>Target Amount (INR)</label><input type="number" step="0.01" id="glAmt" value="${esc(g?.target_amount || "")}" placeholder="e.g., 5000" /></div>
+      <div class="form-row" id="glPctRow"><label>Target % of Income</label><input type="number" step="0.1" id="glPct" value="${esc(g?.target_pct || "")}" placeholder="e.g., 25" /></div>
+      <div class="form-row"><label>Target Date (optional)</label><input type="date" id="glDate" value="${esc(g?.target_date || "")}" /></div>
+    </div>
+    <div class="grid-3" id="glFiltersRow">
+      <div class="form-row"><label>Purpose Filter</label>
+        <select id="glPur"><option value="">Any</option>${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${k}" ${k === (g?.purpose_filter || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      </div>
+      <div class="form-row"><label>Liquidity Filter</label>
+        <select id="glLiq"><option value="">Any</option>${ACCOUNT_LIQUIDITIES.map(([k, l]) => `<option value="${k}" ${k === (g?.liquidity_filter || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      </div>
+      <div class="form-row"><label>Horizon Filter</label>
+        <select id="glHor">
+          <option value="">Any</option>
+          <option value="Short-Term" ${g?.horizon_filter === "Short-Term" ? "selected" : ""}>Short-Term</option>
+          <option value="Long-Term" ${g?.horizon_filter === "Long-Term" ? "selected" : ""}>Long-Term</option>
+          <option value="Open / No Maturity" ${g?.horizon_filter === "Open / No Maturity" ? "selected" : ""}>Open / No Maturity</option>
+        </select>
+      </div>
+    </div>
+    <div class="stack" style="gap:6px;">
+      <strong style="font-size:12.5px;">Link Specific Accounts (optional)</strong>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;max-height:110px;overflow-y:auto;padding:6px;border:1px solid var(--rule);border-radius:6px;">
+        ${activeAccs.map((a) => `<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;margin:0;"><input type="checkbox" class="gl-acc-chk" value="${esc(a.account_id)}" ${selAccs.has(a.account_id) ? "checked" : ""} /> ${esc(a.name)}</label>`).join("")}
+      </div>
+    </div>
+    <div class="stack" style="gap:6px;">
+      <strong style="font-size:12.5px;">Link Specific Entities / Holdings (e.g., Car, Bond, FD)</strong>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;max-height:110px;overflow-y:auto;padding:6px;border:1px solid var(--rule);border-radius:6px;">
+        ${activeEnts.map((p) => `<label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;margin:0;"><input type="checkbox" class="gl-ent-chk" value="${esc(p.person_id)}" ${selEnts.has(p.person_id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("")}
+      </div>
+    </div>
+    <div class="form-row"><label>Note (optional)</label><input type="text" id="glNote" value="${esc(g?.note || "")}" /></div>
+    <button class="btn btn-primary" id="glSave">${g ? "Save Goal" : "Create Goal"}</button>
+  `);
+
+  const syncTypeUI = () => {
+    const t = $("glType").value;
+    $("glAmtRow").classList.toggle("hidden", t === "income_pct");
+    $("glPctRow").classList.toggle("hidden", t !== "income_pct");
+    $("glFiltersRow").classList.toggle("hidden", t === "milestone");
+  };
+  syncTypeUI();
+  $("glType").onchange = syncTypeUI;
+
+  $("glSave").onclick = async () => {
+    const name = $("glName").value.trim();
+    if (!name) return toast("Goal name required");
+    const payload = {
+      name,
+      goal_type: $("glType").value,
+      target_amount: Number($("glAmt").value || 0),
+      target_pct: Number($("glPct").value || 0),
+      target_date: $("glDate").value,
+      purpose_filter: $("glPur").value,
+      liquidity_filter: $("glLiq").value,
+      horizon_filter: $("glHor").value,
+      linked_account_ids: [...document.querySelectorAll(".gl-acc-chk:checked")].map((c) => c.value).join(","),
+      linked_entity_ids: [...document.querySelectorAll(".gl-ent-chk:checked")].map((c) => c.value).join(","),
+      note: $("glNote").value.trim(),
+    };
+    if (g) await state.adapter.updateGoal(g.goal_id, payload);
+    else await state.adapter.addGoal(payload);
+    closeDrawer();
+    toast(g ? "Goal updated" : "Goal created");
+    await loadAll();
+  };
+}
+
 function getShortTermMonths() {
   const n = Number(localStorage.getItem("pbos_short_term_months") || 12);
   return Number.isFinite(n) && n > 0 ? n : 12;
@@ -2009,6 +2202,8 @@ function renderFinance(root) {
     bodyHtml = renderAccountsSection(balances);
   } else if (state.financeView === "cashflow") {
     bodyHtml = renderCashFlowForecast(balances);
+  } else if (state.financeView === "goals") {
+    bodyHtml = renderGoalsSection(balances);
   } else {
     const byPerson = {};
     openIOUs.forEach((s) => {
@@ -2111,6 +2306,7 @@ function renderFinance(root) {
         <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
         <button class="chip ${state.financeView === "cashflow" ? "active" : ""}" data-fview="cashflow">Cash-Flow</button>
+        <button class="chip ${state.financeView === "goals" ? "active" : ""}" data-fview="goals">Goals (${state.goals.length})</button>
         <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">IOUs &amp; Groups</button>
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" id="btnCategories">Categories</button>
@@ -2299,6 +2495,16 @@ function renderFinance(root) {
   if ($("matHorFilt")) $("matHorFilt").onchange = (e) => { state.matrixHorizonFilter = e.target.value; render(); };
   root.querySelectorAll("[data-cfwin]").forEach((b) => { b.onclick = () => { state.cashflowMonths = Number(b.dataset.cfwin); render(); }; });
   root.querySelectorAll("[data-cf-ent]").forEach((el) => { el.onclick = () => openPersonDetailDrawer(el.dataset.cfEnt); });
+  if ($("btnAddGoal")) $("btnAddGoal").onclick = () => openGoalDrawer();
+  root.querySelectorAll("[data-edit-goal]").forEach((b) => { b.onclick = () => openGoalDrawer(b.dataset.editGoal); });
+  root.querySelectorAll("[data-del-goal]").forEach((b) => {
+    b.onclick = async () => {
+      if (!confirm("Delete this goal?")) return;
+      await state.adapter.deleteGoal(b.dataset.delGoal);
+      toast("Goal deleted");
+      await loadAll();
+    };
+  });
   $("btnCategories").onclick = () => openCategoriesDrawer();
   $("btnTagGroups").onclick = () => openTagGroupsDrawer();
   $("btnAddAccount").onclick = () => openNewAccountDrawer();
@@ -4761,6 +4967,7 @@ function buildFullBackupPayload() {
     checkpoints: state.checkpoints,
     attachments: state.attachments,
     meta: state.meta,
+    goals: state.goals,
   };
 }
 
