@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=50";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=50";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=50";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=51";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=51";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=51";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1191,6 +1191,19 @@ function fmtStatusLabel(s) {
   return s || "Pending";
 }
 
+function normTxnDesc(t) {
+  const raw = (t?.merchant || t?.raw_description || "").trim();
+  const cleaned = raw
+    .replace(/\b[A-Z]{2,6}\d{6,}[A-Z0-9]*\b/gi, "")
+    .replace(/\b\d{2}[-/]\d{2}[-/]\d{2,4}\b/g, "")
+    .replace(/\b\d{6,}\b/g, "")
+    .replace(/\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,}\b/gi, "")
+    .replace(/\/{2,}/g, "/")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[\/\-\s]+|[\/\-\s]+$/g, "");
+  return cleaned || raw || "Unknown";
+}
+
 function getFilteredLedgerTxns() {
   const lq = state.ledgerSearch.trim().toLowerCase();
   const lqNum = lq.replace(/[₹,\s]/g, "");
@@ -1322,6 +1335,8 @@ function renderFinance(root) {
       if (state.ledgerGroupBy === "account") return t.type === "iou_paid_by_other" ? "Paid by Other" : (accMap[t.account_id] || t.account_id || "Unknown");
       if (state.ledgerGroupBy === "status") return fmtStatusLabel(t.reconcile_status || "unsplit");
       if (state.ledgerGroupBy === "direction") return t.direction === "credit" ? "Credit (In)" : "Debit (Out)";
+      if (state.ledgerGroupBy === "desc") return normTxnDesc(t);
+      if (state.ledgerGroupBy === "desc_amt") return `${normTxnDesc(t)} · ${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}`;
       return "";
     };
 
@@ -1342,11 +1357,17 @@ function renderFinance(root) {
         const cred = items.filter((x) => x.direction === "credit").reduce((s, x) => s + Number(x.amount || 0), 0);
         const deb = items.filter((x) => x.direction !== "credit").reduce((s, x) => s + Number(x.amount || 0), 0);
         const net = cred - deb;
+        const grpIds = items.map((x) => x.txn_id).join(",");
+        const pendingIds = items.filter((x) => x.reconcile_status === "unsplit" && x.type !== "iou_paid_by_other").map((x) => x.txn_id);
         return `
           <tr class="clickable" data-lgrp="${esc(k)}" style="background:var(--bg);font-weight:600;">
             <td colspan="5" style="padding:8px 12px;">
               <span>${isCol ? "▸" : "▾"} ${esc(k)}</span>
               <span class="muted" style="font-weight:400;font-size:12px;margin-left:8px;">${items.length} txn${items.length === 1 ? "" : "s"}</span>
+              <span style="display:inline-flex;gap:4px;margin-left:8px;">
+                <button type="button" class="btn btn-ghost btn-sm" data-sel-grp="${esc(grpIds)}" style="padding:1px 7px;font-size:11px;">Select</button>
+                ${pendingIds.length ? `<button type="button" class="btn btn-outline btn-sm" data-cat-grp="${esc(pendingIds.join(","))}" style="padding:1px 8px;font-size:11px;">Categorize (${pendingIds.length})</button>` : ""}
+              </span>
             </td>
             <td class="num" style="font-size:12px;">
               ${cred > 0 ? `<span style="color:var(--ok);">+${fmtINR(cred)}</span> ` : ""}
@@ -1384,8 +1405,10 @@ function renderFinance(root) {
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;align-items:center;">
-          <select id="ledgerGroupBy" style="max-width:145px;padding:4px 8px;font-size:12px;">
+          <select id="ledgerGroupBy" style="max-width:155px;padding:4px 8px;font-size:12px;">
             <option value="" ${!state.ledgerGroupBy ? "selected" : ""}>Group: None</option>
+            <option value="desc" ${state.ledgerGroupBy === "desc" ? "selected" : ""}>Group: Description</option>
+            <option value="desc_amt" ${state.ledgerGroupBy === "desc_amt" ? "selected" : ""}>Group: Desc + Amount</option>
             <option value="date" ${state.ledgerGroupBy === "date" ? "selected" : ""}>Group: Date</option>
             <option value="month" ${state.ledgerGroupBy === "month" ? "selected" : ""}>Group: Month</option>
             <option value="account" ${state.ledgerGroupBy === "account" ? "selected" : ""}>Group: Account</option>
@@ -1733,6 +1756,23 @@ function renderFinance(root) {
       if (state.collapsedLedgerGroups.has(k)) state.collapsedLedgerGroups.delete(k);
       else state.collapsedLedgerGroups.add(k);
       render();
+    };
+  });
+  root.querySelectorAll("[data-sel-grp]").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const ids = b.dataset.selGrp.split(",").filter(Boolean);
+      const allIn = ids.length > 0 && ids.every((id) => state.selectedTxns.has(id));
+      if (allIn) ids.forEach((id) => state.selectedTxns.delete(id));
+      else ids.forEach((id) => state.selectedTxns.add(id));
+      render();
+    };
+  });
+  root.querySelectorAll("[data-cat-grp]").forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const ids = b.dataset.catGrp.split(",").filter(Boolean);
+      if (ids.length) openSplitDrawer(ids[0], ids.slice(1));
     };
   });
   if ($("ledgerSort")) $("ledgerSort").onchange = (e) => { state.ledgerSort = e.target.value; state.pages.ledger = 1; render(); };
@@ -2640,11 +2680,29 @@ function openEditTxnDrawer(txnId) {
   };
 }
 
-function openSplitDrawer(txnId) {
+function openSplitDrawer(txnId, preselectedSimilarIds = null) {
   const txn = state.txns.find((t) => t.txn_id === txnId);
   if (!txn) return;
   const isPaidByOther = txn.type === "iou_paid_by_other";
   const isIncome = txn.type === "income";
+  const baseDesc = normTxnDesc(txn);
+  const preSet = Array.isArray(preselectedSimilarIds) && preselectedSimilarIds.length ? new Set(preselectedSimilarIds) : null;
+  const simDesc = state.txns.filter((t) =>
+    t.txn_id !== txnId &&
+    t.direction === txn.direction &&
+    t.reconcile_status === "unsplit" &&
+    t.type !== "iou_paid_by_other" &&
+    normTxnDesc(t) === baseDesc
+  );
+  const simDescAmt = simDesc.filter((t) => Math.abs(Number(t.amount) - Number(txn.amount)) < 0.01);
+  let applySimilarMode = preSet
+    ? (state.ledgerGroupBy === "desc_amt" && simDescAmt.length ? "desc_amt" : "desc")
+    : (simDescAmt.length ? "desc_amt" : "desc");
+  let applySimilarChecked = Boolean(preSet && simDesc.length);
+  const getSimilarTargets = () => {
+    if (preSet && applySimilarMode === "bunch") return state.txns.filter((t) => preSet.has(t.txn_id));
+    return applySimilarMode === "desc_amt" ? simDescAmt : simDesc;
+  };
   const getParentCats = () => {
     const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
     return activeCats.filter((c) => !c.parent_id && (isIncome ? c.kind === "income" : c.kind !== "income"));
@@ -2751,6 +2809,22 @@ function openSplitDrawer(txnId) {
         }).join("")}
       </div>
 
+      ${simDesc.length ? (() => {
+        const targetList = getSimilarTargets();
+        return `
+        <div class="card" style="padding:10px 12px;background:var(--bg);box-shadow:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+          <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-size:12.5px;">
+            <input type="checkbox" id="applySimilarChk" ${applySimilarChecked ? "checked" : ""} />
+            <span>Also apply to <strong>${targetList.length}</strong> other pending txn${targetList.length === 1 ? "" : "s"}</span>
+          </label>
+          ${simDescAmt.length && simDesc.length !== simDescAmt.length ? `
+            <select id="applySimilarMode" style="width:auto;padding:3px 8px;font-size:12px;">
+              <option value="desc_amt" ${applySimilarMode === "desc_amt" ? "selected" : ""}>Same Desc + Amount (${simDescAmt.length})</option>
+              <option value="desc" ${applySimilarMode === "desc" ? "selected" : ""}>Same Description (${simDesc.length})</option>
+            </select>` : `<span class="muted" style="font-size:11.5px;">${applySimilarMode === "desc_amt" ? "Same Desc + Amount" : "Same Description"}</span>`}
+        </div>`;
+      })() : ""}
+
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-outline btn-sm" id="addSplitRow">+ Add Split</button>
         ${isIncome ? "" : `<button class="btn btn-outline btn-sm" id="splitEquallyBtn">Split Equally w/ Friends</button>`}
@@ -2844,13 +2918,43 @@ function openSplitDrawer(txnId) {
       renderSplitBody();
     };
 
+    if ($("applySimilarChk")) $("applySimilarChk").onchange = (e) => {
+      applySimilarChecked = e.target.checked;
+    };
+    if ($("applySimilarMode")) $("applySimilarMode").onchange = (e) => {
+      applySimilarMode = e.target.value;
+      renderSplitBody();
+    };
+
     $("saveSplits").onclick = async () => {
       for (const r of rows) {
         if (r.person && r.person.trim()) await state.adapter.addPerson(r.person.trim(), "", isIncome ? "company" : "person");
       }
       await state.adapter.saveTransactionSplits(txnId, rows);
+      let extraCount = 0;
+      if (applySimilarChecked) {
+        const targets = getSimilarTargets();
+        const baseAmt = Number(txn.amount || 0);
+        for (const t2 of targets) {
+          const t2Amt = Number(t2.amount || 0);
+          let scaledRows;
+          if (Math.abs(t2Amt - baseAmt) < 0.01 || baseAmt <= 0) {
+            scaledRows = rows.map((r) => ({ ...r, title: r.title === txn.raw_description ? t2.raw_description : r.title, group_id: r.group_id || t2.group_id || "" }));
+          } else {
+            let running = 0;
+            scaledRows = rows.map((r, i) => {
+              const isLast = i === rows.length - 1;
+              const amt = isLast ? Math.round((t2Amt - running) * 100) / 100 : Math.round((t2Amt * (Number(r.amount || 0) / baseAmt)) * 100) / 100;
+              running += amt;
+              return { ...r, amount: amt, title: r.title === txn.raw_description ? t2.raw_description : r.title, group_id: r.group_id || t2.group_id || "" };
+            });
+          }
+          await state.adapter.saveTransactionSplits(t2.txn_id, scaledRows);
+          extraCount += 1;
+        }
+      }
       closeDrawer();
-      toast("Saved");
+      toast(extraCount ? `Saved ${1 + extraCount} transactions` : "Saved");
       await loadAll();
     };
 
