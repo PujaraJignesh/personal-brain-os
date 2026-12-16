@@ -22,7 +22,12 @@ export const TABS = {
 export const HEADERS = {
   Inbox: ["id", "created_at", "raw_text", "source", "status", "converted_ref"],
   Tasks: ["id", "title", "next_action", "priority", "domain", "project", "status", "due_date", "created_at", "updated_at"],
-  Accounts: ["account_id", "name", "type", "opening_balance", "currency", "status", "credit_limit", "billing_day", "due_day", "checkin_cadence", "owner_person", "exclude_net_worth"],
+  Accounts: [
+    "account_id", "name", "type", "opening_balance", "currency", "status",
+    "credit_limit", "billing_day", "due_day", "checkin_cadence", "owner_person", "exclude_net_worth",
+    "platform", "asset_class", "purpose", "liquidity", "maturity_date",
+    "interest_rate", "payout_freq", "payout_account_id", "account_ref", "details",
+  ],
   BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time", "transfer_ref"],
   ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
   People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website", "links"],
@@ -115,6 +120,29 @@ export const LINK_TYPES = [
 ];
 export const TXN_TYPES = ["expense", "income", "transfer", "investment_purchase", "cc_payment", "iou_paid_by_other", "settlement"];
 export const CHECKIN_CADENCES = ["off", "daily", "weekly", "monthly"];
+export const ACCOUNT_ASSET_CLASSES = [
+  "Savings / Bank", "Cash / Wallet", "Credit Card",
+  "Fixed Deposit (FD)", "Recurring Deposit (RD)", "Corporate Bonds",
+  "Mutual Funds / SIP", "Stocks & IPO", "PPF / Tax Asset", "Loan", "Other",
+];
+export const ACCOUNT_PURPOSES = [
+  ["operating", "Operating / Spending"],
+  ["saving", "Saving"],
+  ["investment", "Investment"],
+  ["debt", "Debt / Credit"],
+];
+export const ACCOUNT_LIQUIDITIES = [
+  ["liquid", "Liquid"],
+  ["locked", "Locked / Illiquid"],
+];
+export const PAYOUT_FREQS = [
+  ["", "None / N.A."],
+  ["cumulative", "Cumulative (at Maturity)"],
+  ["monthly", "Monthly"],
+  ["quarterly", "Quarterly"],
+  ["half_yearly", "Half-Yearly"],
+  ["annual", "Annual"],
+];
 
 export function uid(prefix = "id") {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;

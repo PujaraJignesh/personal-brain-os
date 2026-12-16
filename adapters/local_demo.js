@@ -169,6 +169,11 @@ export class LocalDemoAdapter {
       credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
       checkin_cadence: acc.checkin_cadence || "off",
       owner_person: acc.owner_person || "Self", exclude_net_worth: acc.exclude_net_worth ? "true" : "",
+      platform: acc.platform || "", asset_class: acc.asset_class || "",
+      purpose: acc.purpose || "", liquidity: acc.liquidity || "liquid",
+      maturity_date: acc.maturity_date || "", interest_rate: acc.interest_rate || "",
+      payout_freq: acc.payout_freq || "", payout_account_id: acc.payout_account_id || "",
+      account_ref: acc.account_ref || "", details: acc.details || "",
     };
     rows.push(row);
     writeTab("Accounts", rows);
