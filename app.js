@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=45";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=45";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=45";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=46";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=46";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=46";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -338,6 +338,10 @@ function setRoute(route, pushHistory = true) {
 
 function render() {
   const root = $("viewRoot");
+  const active = document.activeElement;
+  const keepFocus = active && root.contains(active) && active.id && active.tagName === "INPUT"
+    ? { id: active.id, start: active.selectionStart, end: active.selectionEnd }
+    : null;
   if (state.route === "focus") {
     $("pageTitle").textContent = "Focus & Today";
     $("pageSub").textContent = `${todayISO()} · OS awareness across Inbox, Tasks, and Finance`;
@@ -358,6 +362,15 @@ function render() {
     $("pageTitle").textContent = "People & Entities";
     $("pageSub").textContent = "OS-wide directory of friends, family, employers, companies, and entities";
     renderPeople(root);
+  }
+  if (keepFocus) {
+    const el = $(keepFocus.id);
+    if (el) {
+      el.focus();
+      if (keepFocus.start !== null && el.setSelectionRange) {
+        try { el.setSelectionRange(keepFocus.start, keepFocus.end); } catch {}
+      }
+    }
   }
 }
 
@@ -1113,6 +1126,7 @@ function fmtStatusLabel(s) {
 
 function getFilteredLedgerTxns() {
   const lq = state.ledgerSearch.trim().toLowerCase();
+  const lqNum = lq.replace(/[₹,\s]/g, "");
   const signedAmt = (t) => (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
   return state.txns
     .filter((t) => {
@@ -1121,7 +1135,11 @@ function getFilteredLedgerTxns() {
       if (state.ledgerDir && t.direction !== state.ledgerDir) return false;
       if (state.ledgerFrom && (t.date || "") < state.ledgerFrom) return false;
       if (state.ledgerTo && (t.date || "") > state.ledgerTo) return false;
-      if (lq && !`${t.raw_description || ""} ${t.merchant || ""}`.toLowerCase().includes(lq)) return false;
+      if (lq) {
+        const textMatch = `${t.raw_description || ""} ${t.merchant || ""} ${t.date || ""}`.toLowerCase().includes(lq);
+        const amtMatch = lqNum && String(t.amount ?? "").includes(lqNum);
+        if (!textMatch && !amtMatch) return false;
+      }
       return true;
     })
     .slice()
@@ -1343,7 +1361,12 @@ function renderFinance(root) {
       if (state.entryOwnerFilter === "iou" && s.owner === "self") return false;
       if (state.entryCatFilter && s.category !== state.entryCatFilter) return false;
       if (state.entryPersonFilter && (s.person || "").trim() !== state.entryPersonFilter) return false;
-      if (eq && !`${s.title} ${s.category} ${s.subcategory || ""} ${s.person || ""} ${s.tags || ""}`.toLowerCase().includes(eq)) return false;
+      if (eq) {
+        const eqNum = eq.replace(/[₹,\s]/g, "");
+        const textMatch = `${s.title} ${s.category} ${s.subcategory || ""} ${s.person || ""} ${s.tags || ""}`.toLowerCase().includes(eq);
+        const amtMatch = eqNum && String(s.amount ?? "").includes(eqNum);
+        if (!textMatch && !amtMatch) return false;
+      }
       return true;
     }).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
     const entTotal = entries.reduce((sum, s) => sum + Number(s.amount || 0), 0);
