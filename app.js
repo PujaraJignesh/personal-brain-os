@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=48";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=48";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=48";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=49";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=49";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=49";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -64,6 +64,8 @@ const state = {
   peopleFilter: "all",
   peopleSearch: "",
   treeFocusId: "",
+  pages: {},
+  pageSizes: {},
 };
 
 const $ = (id) => document.getElementById(id);
@@ -337,6 +339,63 @@ function setRoute(route, pushHistory = true) {
   render();
 }
 
+function paginateRows(key, items) {
+  const size = state.pageSizes[key] ?? 50;
+  const total = items.length;
+  const totalPages = size > 0 ? Math.max(1, Math.ceil(total / size)) : 1;
+  const page = Math.min(Math.max(1, state.pages[key] || 1), totalPages);
+  state.pages[key] = page;
+  const startIdx = size > 0 ? (page - 1) * size : 0;
+  const endIdx = size > 0 ? Math.min(startIdx + size, total) : total;
+  const pageItems = size > 0 ? items.slice(startIdx, endIdx) : items;
+  return { pageItems, page, size, total, totalPages, start: total ? startIdx + 1 : 0, end: endIdx };
+}
+
+function renderPager(key, meta) {
+  if (!meta || meta.total === 0) return "";
+  return `
+    <div class="pager" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 14px;border-top:1px solid var(--rule);font-size:12.5px;">
+      <div class="muted">Showing <strong>${meta.start}–${meta.end}</strong> of <strong>${meta.total}</strong></div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <label class="muted" style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12px;">Rows
+          <select data-pager-size="${esc(key)}" style="width:auto;padding:3px 8px;font-size:12px;">
+            ${[25, 50, 100, 0].map((n) => `<option value="${n}" ${meta.size === n ? "selected" : ""}>${n === 0 ? "All" : n}</option>`).join("")}
+          </select>
+        </label>
+        ${meta.totalPages > 1 ? `
+          <button class="btn btn-outline btn-sm" data-pager-prev="${esc(key)}" ${meta.page <= 1 ? "disabled" : ""}>← Prev</button>
+          <span class="muted">Page <strong>${meta.page}</strong> of ${meta.totalPages}</span>
+          <button class="btn btn-outline btn-sm" data-pager-next="${esc(key)}" ${meta.page >= meta.totalPages ? "disabled" : ""}>Next →</button>
+        ` : ""}
+      </div>
+    </div>`;
+}
+
+function bindPagers(root) {
+  root.querySelectorAll("[data-pager-size]").forEach((sel) => {
+    sel.onchange = () => {
+      const k = sel.dataset.pagerSize;
+      state.pageSizes[k] = Number(sel.value);
+      state.pages[k] = 1;
+      render();
+    };
+  });
+  root.querySelectorAll("[data-pager-prev]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.pagerPrev;
+      state.pages[k] = Math.max(1, (state.pages[k] || 1) - 1);
+      render();
+    };
+  });
+  root.querySelectorAll("[data-pager-next]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.pagerNext;
+      state.pages[k] = (state.pages[k] || 1) + 1;
+      render();
+    };
+  });
+}
+
 function render() {
   const root = $("viewRoot");
   const active = document.activeElement;
@@ -364,6 +423,7 @@ function render() {
     $("pageSub").textContent = "OS-wide directory of friends, family, employers, companies, and entities";
     renderPeople(root);
   }
+  bindPagers(root);
   if (keepFocus) {
     const el = $(keepFocus.id);
     if (el) {
@@ -533,12 +593,13 @@ function renderTasks(root) {
 
   let bodyHtml = "";
   if (state.taskView === "table") {
+    const taskPage = paginateRows("tasks", open);
     bodyHtml = `
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
           <thead><tr><th>Priority</th><th>Task</th><th>Domain</th><th>Project</th><th>Due</th><th></th></tr></thead>
           <tbody>
-            ${open.map((t) => `
+            ${taskPage.pageItems.map((t) => `
               <tr class="clickable" ${t.isSystem ? `data-sys-task="${esc(t.id)}"` : `data-open-task="${esc(t.id)}"`}>
                 <td><span class="tag tag-${esc(t.priority)}">${esc(t.priority)}</span>${t.isSystem ? ' <span class="tag tag-Low">SYS</span>' : ""}</td>
                 <td><strong>${esc(t.title)}</strong><div class="muted">${esc(t.next_action)}</div></td>
@@ -549,6 +610,7 @@ function renderTasks(root) {
               </tr>`).join("")}
           </tbody>
         </table>
+        ${renderPager("tasks", taskPage)}
       </div>`;
   } else if (state.taskView === "kanban") {
     bodyHtml = `
@@ -607,10 +669,10 @@ function renderTasks(root) {
   `;
 
   root.querySelectorAll("[data-tview]").forEach((b) => { b.onclick = () => { state.taskView = b.dataset.tview; render(); }; });
-  root.querySelectorAll("[data-tpri]").forEach((b) => { b.onclick = () => { state.taskFilterPriority = b.dataset.tpri; render(); }; });
-  $("togglePersonal").onclick = () => { state.personalOnly = !state.personalOnly; render(); };
-  $("toggleSnoozed").onclick = () => { state.showSnoozed = !state.showSnoozed; render(); };
-  $("taskSearchInput").oninput = (e) => { state.taskSearch = e.target.value; render(); };
+  root.querySelectorAll("[data-tpri]").forEach((b) => { b.onclick = () => { state.taskFilterPriority = b.dataset.tpri; state.pages.tasks = 1; render(); }; });
+  $("togglePersonal").onclick = () => { state.personalOnly = !state.personalOnly; state.pages.tasks = 1; render(); };
+  $("toggleSnoozed").onclick = () => { state.showSnoozed = !state.showSnoozed; state.pages.tasks = 1; render(); };
+  $("taskSearchInput").oninput = (e) => { state.taskSearch = e.target.value; state.pages.tasks = 1; render(); };
   root.querySelectorAll("[data-done-task]").forEach((b) => {
     b.onclick = async (e) => {
       e.stopPropagation();
@@ -1093,7 +1155,9 @@ function renderFinanceReports() {
           </div>`}
       </div>
 
-      ${drillItems.length ? `
+      ${drillItems.length ? (() => {
+        const drillPage = paginateRows("repDrill", drillItems);
+        return `
         <div class="card" style="padding:0;overflow-x:auto;">
           <div style="padding:12px 16px;border-bottom:1px solid var(--rule);display:flex;justify-content:space-between;">
             <strong>Drill-down: ${esc(state.repDrillKey)} (${drillItems.length})</strong>
@@ -1102,7 +1166,7 @@ function renderFinanceReports() {
           <table>
             <thead><tr><th>Date</th><th>Title</th><th>Category</th><th>Need</th><th>Tags</th><th class="num">Amount</th></tr></thead>
             <tbody>
-              ${drillItems.map((it) => `
+              ${drillPage.pageItems.map((it) => `
                 <tr class="clickable" data-split-txn="${esc(it.txn_id)}">
                   <td>${esc(it.date)}</td>
                   <td>${esc(it.title)}</td>
@@ -1113,7 +1177,9 @@ function renderFinanceReports() {
                 </tr>`).join("")}
             </tbody>
           </table>
-        </div>` : ""}
+          ${renderPager("repDrill", drillPage)}
+        </div>`;
+      })() : ""}
     </div>`;
 }
 
@@ -1171,9 +1237,11 @@ function renderFinance(root) {
     const hasLedgerFilters = Boolean(state.ledgerAccount || state.ledgerDir || state.ledgerFrom || state.ledgerTo || state.ledgerSearch);
     const splitsByTxn = {};
     state.splits.forEach((s) => (splitsByTxn[s.txn_id] ||= []).push(s));
-    const anyWithChildren = filtered.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
-    const allExpanded = anyWithChildren && filtered.every((t) => !(splitsByTxn[t.txn_id] || []).length || state.expandedTxns.has(t.txn_id));
-    const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
+    const ledgerPage = paginateRows("ledger", filtered);
+    const pageItems = ledgerPage.pageItems;
+    const anyWithChildren = pageItems.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
+    const allExpanded = anyWithChildren && pageItems.every((t) => !(splitsByTxn[t.txn_id] || []).length || state.expandedTxns.has(t.txn_id));
+    const allSel = pageItems.length > 0 && pageItems.every((t) => state.selectedTxns.has(t.txn_id));
     const selCount = state.selectedTxns.size;
 
     // Filtered Running Balance anchored to the FIRST (earliest) checkpoint per account
@@ -1261,10 +1329,10 @@ function renderFinance(root) {
     if (filtered.length === 0) {
       rowsHtml = `<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>`;
     } else if (!state.ledgerGroupBy) {
-      rowsHtml = filtered.map(renderTxnRow).join("");
+      rowsHtml = pageItems.map(renderTxnRow).join("");
     } else {
       const grpMap = new Map();
-      filtered.forEach((t) => {
+      pageItems.forEach((t) => {
         const k = getGroupKey(t);
         if (!grpMap.has(k)) grpMap.set(k, []);
         grpMap.get(k).push(t);
@@ -1388,6 +1456,7 @@ function renderFinance(root) {
           <thead><tr><th style="width:32px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
+        ${renderPager("ledger", ledgerPage)}
       </div>`;
   } else if (state.financeView === "entries") {
     const txnMapEnt = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
@@ -1488,12 +1557,15 @@ function renderFinance(root) {
           <input type="text" id="entSearch" value="${esc(state.entrySearch)}" placeholder="Search entries..." style="max-width:190px;margin-left:auto;" />
         </div>
         <div class="muted" style="font-size:12.5px;">${entries.length} entr${entries.length === 1 ? "y" : "ies"} · Total <strong>${fmtINR(entTotal)}</strong>${state.entryOwnerFilter === "all" && transferRows.length ? " (transfers excluded from total)" : ""}</div>
+        ${(() => {
+          const entriesPage = paginateRows("entries", entries);
+          return `
         <div class="card" style="padding:0;overflow-x:auto;">
           <table>
             <thead><tr><th>Date</th><th>Entry / Tags</th><th>Category</th><th>Owner / Entity</th><th>Account</th><th class="num">Amount</th></tr></thead>
             <tbody>
               ${entries.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No entries match these filters.</td></tr>` :
-                entries.map((s) => `
+                entriesPage.pageItems.map((s) => `
                   <tr class="clickable" data-split-txn="${esc(s.txn_id)}">
                     <td>${esc(s.date)}${s.time ? `<div class="muted" style="font-size:11px;">${esc(s.time)}</div>` : ""}</td>
                     <td><strong>${esc(s.title)}</strong>${s.meta ? `<div class="muted" style="font-size:11px;">${esc(s.meta)}</div>` : ""}</td>
@@ -1504,7 +1576,9 @@ function renderFinance(root) {
                   </tr>`).join("")}
             </tbody>
           </table>
-        </div>
+          ${renderPager("entries", entriesPage)}
+        </div>`;
+        })()}
       </div>`;
   } else if (state.financeView === "dashboard") {
     bodyHtml = renderFinanceDashboard(balances);
@@ -1650,8 +1724,8 @@ function renderFinance(root) {
   `;
 
   root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
-  root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; render(); }; });
-  if ($("ledgerGroupBy")) $("ledgerGroupBy").onchange = (e) => { state.ledgerGroupBy = e.target.value; state.collapsedLedgerGroups.clear(); render(); };
+  root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; state.pages.ledger = 1; render(); }; });
+  if ($("ledgerGroupBy")) $("ledgerGroupBy").onchange = (e) => { state.ledgerGroupBy = e.target.value; state.collapsedLedgerGroups.clear(); state.pages.ledger = 1; render(); };
   root.querySelectorAll("[data-lgrp]").forEach((tr) => {
     tr.onclick = () => {
       const k = tr.dataset.lgrp;
@@ -1660,14 +1734,15 @@ function renderFinance(root) {
       render();
     };
   });
-  if ($("ledgerSort")) $("ledgerSort").onchange = (e) => { state.ledgerSort = e.target.value; render(); };
-  if ($("ledAcc")) $("ledAcc").onchange = (e) => { state.ledgerAccount = e.target.value; render(); };
-  if ($("ledDir")) $("ledDir").onchange = (e) => { state.ledgerDir = e.target.value; render(); };
-  if ($("ledFrom")) $("ledFrom").onchange = (e) => { state.ledgerFrom = e.target.value; render(); };
-  if ($("ledTo")) $("ledTo").onchange = (e) => { state.ledgerTo = e.target.value; render(); };
-  if ($("ledSearch")) $("ledSearch").oninput = (e) => { state.ledgerSearch = e.target.value; render(); };
+  if ($("ledgerSort")) $("ledgerSort").onchange = (e) => { state.ledgerSort = e.target.value; state.pages.ledger = 1; render(); };
+  if ($("ledAcc")) $("ledAcc").onchange = (e) => { state.ledgerAccount = e.target.value; state.pages.ledger = 1; render(); };
+  if ($("ledDir")) $("ledDir").onchange = (e) => { state.ledgerDir = e.target.value; state.pages.ledger = 1; render(); };
+  if ($("ledFrom")) $("ledFrom").onchange = (e) => { state.ledgerFrom = e.target.value; state.pages.ledger = 1; render(); };
+  if ($("ledTo")) $("ledTo").onchange = (e) => { state.ledgerTo = e.target.value; state.pages.ledger = 1; render(); };
+  if ($("ledSearch")) $("ledSearch").oninput = (e) => { state.ledgerSearch = e.target.value; state.pages.ledger = 1; render(); };
   if ($("ledClearFilters")) $("ledClearFilters").onclick = () => {
     state.ledgerAccount = ""; state.ledgerDir = ""; state.ledgerFrom = ""; state.ledgerTo = ""; state.ledgerSearch = "";
+    state.pages.ledger = 1;
     render();
   };
   root.querySelectorAll("[data-sel-txn]").forEach((cb) => {
@@ -1680,10 +1755,10 @@ function renderFinance(root) {
     };
   });
   const toggleAllVisible = () => {
-    const filtered = getFilteredLedgerTxns();
-    const allSel = filtered.length > 0 && filtered.every((t) => state.selectedTxns.has(t.txn_id));
-    if (allSel) filtered.forEach((t) => state.selectedTxns.delete(t.txn_id));
-    else filtered.forEach((t) => state.selectedTxns.add(t.txn_id));
+    const pageTxns = paginateRows("ledger", getFilteredLedgerTxns()).pageItems;
+    const allSel = pageTxns.length > 0 && pageTxns.every((t) => state.selectedTxns.has(t.txn_id));
+    if (allSel) pageTxns.forEach((t) => state.selectedTxns.delete(t.txn_id));
+    else pageTxns.forEach((t) => state.selectedTxns.add(t.txn_id));
     render();
   };
   if ($("chkAllTxns")) $("chkAllTxns").onchange = toggleAllVisible;
@@ -1748,18 +1823,18 @@ function renderFinance(root) {
     };
   });
   if ($("btnToggleAllTxns")) $("btnToggleAllTxns").onclick = () => {
-    const filtered = getFilteredLedgerTxns();
+    const pageTxns = paginateRows("ledger", getFilteredLedgerTxns()).pageItems;
     const hasKids = new Set(state.splits.map((s) => s.txn_id));
-    const targets = filtered.filter((t) => hasKids.has(t.txn_id));
+    const targets = pageTxns.filter((t) => hasKids.has(t.txn_id));
     const allOpen = targets.length > 0 && targets.every((t) => state.expandedTxns.has(t.txn_id));
     if (allOpen) targets.forEach((t) => state.expandedTxns.delete(t.txn_id));
     else targets.forEach((t) => state.expandedTxns.add(t.txn_id));
     render();
   };
-  root.querySelectorAll("[data-eown]").forEach((b) => { b.onclick = () => { state.entryOwnerFilter = b.dataset.eown; render(); }; });
-  if ($("entCat")) $("entCat").onchange = (e) => { state.entryCatFilter = e.target.value; render(); };
-  if ($("entPer")) $("entPer").onchange = (e) => { state.entryPersonFilter = e.target.value; render(); };
-  if ($("entSearch")) $("entSearch").oninput = (e) => { state.entrySearch = e.target.value; render(); };
+  root.querySelectorAll("[data-eown]").forEach((b) => { b.onclick = () => { state.entryOwnerFilter = b.dataset.eown; state.pages.entries = 1; render(); }; });
+  if ($("entCat")) $("entCat").onchange = (e) => { state.entryCatFilter = e.target.value; state.pages.entries = 1; render(); };
+  if ($("entPer")) $("entPer").onchange = (e) => { state.entryPersonFilter = e.target.value; state.pages.entries = 1; render(); };
+  if ($("entSearch")) $("entSearch").oninput = (e) => { state.entrySearch = e.target.value; state.pages.entries = 1; render(); };
   root.querySelectorAll("[data-split-txn]").forEach((el) => { el.onclick = () => openSplitDrawer(el.dataset.splitTxn); });
   root.querySelectorAll("[data-edit-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.editAcc); });
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
