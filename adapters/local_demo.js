@@ -308,6 +308,7 @@ export class LocalDemoAdapter {
       relationship: extra.relationship || "", phone: extra.phone || "", email: extra.email || "",
       upi_id: extra.upi_id || "", tax_id: extra.tax_id || "", important_date: extra.important_date || "",
       address: extra.address || "", website: extra.website || "", links: extra.links || "",
+      properties: extra.properties || "",
     };
     rows.push(row);
     writeTab("People", rows);

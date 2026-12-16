@@ -30,7 +30,7 @@ export const HEADERS = {
   ],
   BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time", "transfer_ref"],
   ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
-  People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website", "links"],
+  People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website", "links", "properties"],
   Groups: ["group_id", "name", "type", "status"],
   Categories: ["category_id", "name", "parent_id", "kind", "status"],
   TagGroups: ["tag_group_id", "name", "values", "suggested_categories", "status"],

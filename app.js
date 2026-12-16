@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=53";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=53";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=53";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=54";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=54";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=54";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -65,11 +65,13 @@ const state = {
   peopleSearch: "",
   treeFocusId: "",
   accountsView: "cards", // cards | matrix
+  matrixSource: "combined", // accounts | holdings | combined
   matrixRowDim: "platform",
   matrixColDim: "asset_class",
   matrixPurposeFilter: "",
   matrixLiquidityFilter: "",
   matrixHorizonFilter: "",
+  cashflowMonths: 12,
   pages: {},
   pageSizes: {},
 };
@@ -1237,6 +1239,163 @@ function getFilteredLedgerTxns() {
     });
 }
 
+function parseEntityProps(p) {
+  if (!p?.properties) return {};
+  if (typeof p.properties === "object") return p.properties;
+  try {
+    const parsed = JSON.parse(p.properties);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isHoldingEntity(p) {
+  const pr = parseEntityProps(p);
+  return pr.is_holding === "true" || pr.is_holding === true || Boolean(pr.purchase_value || pr.maturity_date || pr.asset_class);
+}
+
+function entityToDimItem(p) {
+  const pr = parseEntityProps(p);
+  return {
+    _isEntity: true,
+    person_id: p.person_id,
+    account_id: p.person_id,
+    name: p.name,
+    type: "investment",
+    status: p.status || "active",
+    balance: Number(pr.current_value || pr.purchase_value || 0),
+    purchase_value: Number(pr.purchase_value || 0),
+    purchase_date: pr.purchase_date || "",
+    platform: pr.platform || "",
+    asset_class: pr.asset_class || "Other",
+    purpose: pr.purpose || "investment",
+    liquidity: pr.liquidity || "locked",
+    maturity_date: pr.maturity_date || "",
+    interest_rate: pr.interest_rate || "",
+    payout_freq: pr.payout_freq || "",
+    payout_account_id: pr.payout_account_id || "",
+    linked_account_id: pr.linked_account_id || "",
+    owner_person: pr.owner_person || "Self",
+  };
+}
+
+function addMonthsISO(isoDate, months) {
+  const d = new Date(isoDate + "T00:00:00");
+  if (Number.isNaN(d.getTime())) return "";
+  const day = d.getDate();
+  d.setMonth(d.getMonth() + months);
+  if (d.getDate() < day) d.setDate(0);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${dd}`;
+}
+
+function renderCashFlowForecast(balances) {
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const today = todayISO();
+  const monthsAhead = Number(state.cashflowMonths || 12);
+  const horizonEnd = monthsAhead > 0 ? addMonthsISO(today, monthsAhead) : "9999-12-31";
+  const stepMap = { monthly: 1, quarterly: 3, half_yearly: 6, annual: 12 };
+
+  const instruments = [
+    ...balances.filter((a) => a.status !== "closed" && (a.maturity_date || (a.interest_rate && a.payout_freq)))
+      .map((a) => ({ ...a, _isEntity: false, principal: Number(a.balance || 0), anchor: today })),
+    ...state.people.filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p))
+      .map((p) => {
+        const it = entityToDimItem(p);
+        return { ...it, principal: Number(it.purchase_value || it.balance || 0), anchor: it.purchase_date || today };
+      }),
+  ];
+
+  const events = [];
+  instruments.forEach((inst) => {
+    const P = Number(inst.principal || 0);
+    const rate = Number(inst.interest_rate || 0) / 100;
+    const mat = (inst.maturity_date || "").trim();
+    const freq = (inst.payout_freq || "").trim();
+    const destName = inst.payout_account_id ? (accMap[inst.payout_account_id] || inst.payout_account_id) : "Unassigned";
+
+    if (freq && stepMap[freq] && P > 0 && rate > 0) {
+      const step = stepMap[freq];
+      const endLimit = mat && mat < horizonEnd ? mat : horizonEnd;
+      let cur = inst.anchor || today;
+      let guard = 0;
+      while (guard++ < 240) {
+        cur = addMonthsISO(cur, step);
+        if (!cur || cur > endLimit) break;
+        if (cur > today) {
+          events.push({
+            date: cur,
+            name: inst.name,
+            platform: inst.platform || "",
+            kind: "Interest / Coupon",
+            dest: destName,
+            amount: Math.round(P * rate * (step / 12) * 100) / 100,
+            id: inst._isEntity ? inst.person_id : inst.account_id,
+            isEntity: inst._isEntity,
+          });
+        }
+      }
+    }
+
+    if (mat && mat > today && mat <= horizonEnd) {
+      let matAmt = P;
+      if (freq === "cumulative" && P > 0 && rate > 0 && inst.anchor) {
+        const yrs = Math.max(0, (new Date(mat + "T00:00:00") - new Date(inst.anchor + "T00:00:00")) / (365.25 * 86400000));
+        matAmt = Math.round((P + P * rate * yrs) * 100) / 100;
+      }
+      events.push({
+        date: mat,
+        name: inst.name,
+        platform: inst.platform || "",
+        kind: freq === "cumulative" ? "Maturity (Principal + Int)" : "Maturity Principal",
+        dest: destName,
+        amount: matAmt,
+        id: inst._isEntity ? inst.person_id : inst.account_id,
+        isEntity: inst._isEntity,
+      });
+    }
+  });
+
+  events.sort((a, b) => a.date.localeCompare(b.date));
+  const totalInflow = events.reduce((s, e) => s + e.amount, 0);
+  const intTotal = events.filter((e) => e.kind === "Interest / Coupon").reduce((s, e) => s + e.amount, 0);
+  const matTotal = events.filter((e) => e.kind !== "Interest / Coupon").reduce((s, e) => s + e.amount, 0);
+
+  return `
+    <div class="stack">
+      <div class="toolbar" style="margin-bottom:0;gap:6px;">
+        ${[[6, "Next 6 Months"], [12, "Next 12 Months"], [24, "Next 24 Months"], [0, "All Future"]].map(([m, l]) =>
+          `<button class="chip ${Number(state.cashflowMonths) === m ? "active" : ""}" data-cfwin="${m}">${l}</button>`
+        ).join("")}
+      </div>
+      <div class="strip">
+        <div class="stat-card"><b>${fmtINR(totalInflow)}</b><span>Projected Inflow</span></div>
+        <div class="stat-card"><b>${fmtINR(intTotal)}</b><span>Interest / Coupons</span></div>
+        <div class="stat-card"><b>${fmtINR(matTotal)}</b><span>Maturing Principals</span></div>
+        <div class="stat-card"><b>${events.length}</b><span>Scheduled Events</span></div>
+      </div>
+      <div class="card" style="padding:0;overflow-x:auto;">
+        <table>
+          <thead><tr><th>Date</th><th>Instrument / Account</th><th>Event</th><th>Payout To</th><th class="num">Expected Amount</th></tr></thead>
+          <tbody>
+            ${events.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">No upcoming maturity dates or interest schedules found. Add <strong>Maturity Date</strong> / <strong>Interest Rate</strong> / <strong>Payout Frequency</strong> on an Account or Entity Holding.</td></tr>` :
+              events.map((e) => `
+                <tr class="clickable" ${e.isEntity ? `data-cf-ent="${esc(e.id)}"` : `data-edit-acc="${esc(e.id)}"`}>
+                  <td>${esc(e.date)}</td>
+                  <td><strong>${esc(e.name)}</strong>${e.platform ? `<div class="muted" style="font-size:11px;">${esc(e.platform)}</div>` : ""}</td>
+                  <td><span class="tag tag-${e.kind === "Interest / Coupon" ? "income" : "Low"}">${esc(e.kind)}</span></td>
+                  <td class="muted">${esc(e.dest)}</td>
+                  <td class="num" style="color:var(--ok);">+${fmtINR(e.amount)}</td>
+                </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
 function getShortTermMonths() {
   const n = Number(localStorage.getItem("pbos_short_term_months") || 12);
   return Number.isFinite(n) && n > 0 ? n : 12;
@@ -1323,7 +1482,15 @@ function renderAccountsSection(balances) {
       ["horizon", "Short vs Long Term"],
       ["owner", "Owner"],
     ];
-    const filtered = balances.filter((a) => {
+    const holdingItems = state.people
+      .filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p))
+      .map(entityToDimItem);
+    const pool = state.matrixSource === "accounts"
+      ? balances
+      : state.matrixSource === "holdings"
+        ? holdingItems
+        : [...balances, ...holdingItems];
+    const filtered = pool.filter((a) => {
       if (a.status === "closed") return false;
       if (state.matrixPurposeFilter && inferPurpose(a) !== state.matrixPurposeFilter) return false;
       if (state.matrixLiquidityFilter && (a.liquidity || "liquid") !== state.matrixLiquidityFilter) return false;
@@ -1348,6 +1515,13 @@ function renderAccountsSection(balances) {
     return `
       ${headerHtml}
         <div class="toolbar" style="margin-bottom:0;gap:8px;flex-wrap:wrap;align-items:center;">
+          <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Source
+            <select id="matSource" style="width:auto;padding:4px 8px;font-size:12px;">
+              <option value="combined" ${state.matrixSource === "combined" ? "selected" : ""}>Accounts + Holdings</option>
+              <option value="accounts" ${state.matrixSource === "accounts" ? "selected" : ""}>Accounts Only</option>
+              <option value="holdings" ${state.matrixSource === "holdings" ? "selected" : ""}>Holdings (Entities) Only</option>
+            </select>
+          </label>
           <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Rows
             <select id="matRowDim" style="width:auto;padding:4px 8px;font-size:12px;">
               ${dims.map(([k, l]) => `<option value="${k}" ${state.matrixRowDim === k ? "selected" : ""}>${l}</option>`).join("")}
@@ -1392,10 +1566,11 @@ function renderAccountsSection(balances) {
                       ${colKeys.map((ck) => {
                         const cell = cellMap.get(`${rk}|||${ck}`);
                         if (!cell) return `<td class="num muted">—</td>`;
-                        const firstId = cell.accs[0].account_id;
-                        return `<td class="num clickable" data-edit-acc="${esc(firstId)}" title="${esc(cell.accs.map((x) => x.name).join(", "))}">
+                        const first = cell.accs[0];
+                        const clickAttr = first._isEntity ? `data-cf-ent="${esc(first.person_id)}"` : `data-edit-acc="${esc(first.account_id)}"`;
+                        return `<td class="num clickable" ${clickAttr} title="${esc(cell.accs.map((x) => x.name).join(", "))}">
                           <strong>${fmtINR(cell.sum)}</strong>
-                          ${cell.accs.length > 1 ? `<div class="muted" style="font-size:10.5px;">${cell.accs.length} accts</div>` : ""}
+                          ${cell.accs.length > 1 ? `<div class="muted" style="font-size:10.5px;">${cell.accs.length} items</div>` : ""}
                         </td>`;
                       }).join("")}
                       <td class="num"><strong>${fmtINR(rowSum)}</strong></td>
@@ -1832,6 +2007,8 @@ function renderFinance(root) {
     bodyHtml = renderFinanceReports();
   } else if (state.financeView === "accounts") {
     bodyHtml = renderAccountsSection(balances);
+  } else if (state.financeView === "cashflow") {
+    bodyHtml = renderCashFlowForecast(balances);
   } else {
     const byPerson = {};
     openIOUs.forEach((s) => {
@@ -1933,6 +2110,7 @@ function renderFinance(root) {
         <button class="chip ${state.financeView === "entries" ? "active" : ""}" data-fview="entries">Entries (${state.splits.length})</button>
         <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
+        <button class="chip ${state.financeView === "cashflow" ? "active" : ""}" data-fview="cashflow">Cash-Flow</button>
         <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">IOUs &amp; Groups</button>
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" id="btnCategories">Categories</button>
@@ -2113,11 +2291,14 @@ function renderFinance(root) {
     a.click();
   };
   root.querySelectorAll("[data-aview]").forEach((b) => { b.onclick = () => { state.accountsView = b.dataset.aview; render(); }; });
+  if ($("matSource")) $("matSource").onchange = (e) => { state.matrixSource = e.target.value; render(); };
   if ($("matRowDim")) $("matRowDim").onchange = (e) => { state.matrixRowDim = e.target.value; render(); };
   if ($("matColDim")) $("matColDim").onchange = (e) => { state.matrixColDim = e.target.value; render(); };
   if ($("matPurFilt")) $("matPurFilt").onchange = (e) => { state.matrixPurposeFilter = e.target.value; render(); };
   if ($("matLiqFilt")) $("matLiqFilt").onchange = (e) => { state.matrixLiquidityFilter = e.target.value; render(); };
   if ($("matHorFilt")) $("matHorFilt").onchange = (e) => { state.matrixHorizonFilter = e.target.value; render(); };
+  root.querySelectorAll("[data-cfwin]").forEach((b) => { b.onclick = () => { state.cashflowMonths = Number(b.dataset.cfwin); render(); }; });
+  root.querySelectorAll("[data-cf-ent]").forEach((el) => { el.onclick = () => openPersonDetailDrawer(el.dataset.cfEnt); });
   $("btnCategories").onclick = () => openCategoriesDrawer();
   $("btnTagGroups").onclick = () => openTagGroupsDrawer();
   $("btnAddAccount").onclick = () => openNewAccountDrawer();
@@ -2560,6 +2741,33 @@ function openPersonDetailDrawer(personId) {
     </div>
 
     ${p.note ? `<p class="muted">${esc(p.note)}</p>` : ""}
+    ${(() => {
+      const pr = parseEntityProps(p);
+      const custom = Array.isArray(pr.custom) ? pr.custom : [];
+      const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+      const hold = isHoldingEntity(p);
+      if (!hold && !custom.length) return "";
+      const hor = hold ? getAccountHorizonInfo({ maturity_date: pr.maturity_date, asset_class: pr.asset_class }) : null;
+      return `
+        <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12.5px;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>Entity Properties</strong>
+            ${hor && hor.label !== "Open / No Maturity" ? `<span class="tag tag-${hor.label === "Short-Term" ? "Medium" : "Low"}">${esc(hor.label)}</span>` : ""}
+          </div>
+          ${hold ? `
+            ${pr.platform ? `<div>🏛 <strong>Platform:</strong> ${esc(pr.platform)}</div>` : ""}
+            ${pr.asset_class ? `<div>📦 <strong>Asset Class:</strong> ${esc(pr.asset_class)}</div>` : ""}
+            ${pr.linked_account_id ? `<div>🔗 <strong>Linked Account:</strong> ${esc(accMap[pr.linked_account_id] || pr.linked_account_id)}</div>` : ""}
+            ${pr.purpose || pr.liquidity ? `<div>🧭 <strong>Classification:</strong> ${esc(pr.purpose || "investment")} · ${esc(pr.liquidity || "locked")}</div>` : ""}
+            ${pr.purchase_date || pr.purchase_value ? `<div>💰 <strong>Purchase:</strong> ${pr.purchase_value ? fmtINR(pr.purchase_value) : "—"}${pr.purchase_date ? ` on ${esc(pr.purchase_date)}` : ""}</div>` : ""}
+            ${pr.current_value ? `<div>📈 <strong>Current Value:</strong> ${fmtINR(pr.current_value)}</div>` : ""}
+            ${pr.interest_rate || pr.payout_freq ? `<div>📊 <strong>Yield:</strong> ${pr.interest_rate ? `${esc(pr.interest_rate)}% p.a.` : "—"}${pr.payout_freq ? ` · ${esc(pr.payout_freq)}` : ""}</div>` : ""}
+            ${pr.maturity_date ? `<div>📅 <strong>Maturity:</strong> ${esc(hor.detail)}</div>` : ""}
+            ${pr.payout_account_id ? `<div>🏦 <strong>Payout To:</strong> ${esc(accMap[pr.payout_account_id] || pr.payout_account_id)}</div>` : ""}
+          ` : ""}
+          ${custom.map((c) => `<div>🏷 <strong>${esc(c.key)}:</strong> ${esc(c.value)}</div>`).join("")}
+        </div>`;
+    })()}
     <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
       ${[p.phone && `<div>📞 <strong>Phone:</strong> ${esc(p.phone)}</div>`,
          p.email && `<div>✉ <strong>Email:</strong> ${esc(p.email)}</div>`,
@@ -3732,9 +3940,127 @@ function openTagGroupsDrawer() {
   };
 }
 
+function renderEntityPropsEditor(props = {}, kind = "person") {
+  const platforms = [...new Set([
+    ...state.accounts.map((a) => (a.platform || "").trim()),
+    ...state.people.map((x) => (parseEntityProps(x).platform || "").trim()),
+  ].filter(Boolean))].sort();
+  const activeAccs = state.accounts.filter((a) => a.status !== "closed");
+  const isHold = props.is_holding === "true" || props.is_holding === true || Boolean(props.purchase_value || props.maturity_date || props.asset_class);
+  const custom = Array.isArray(props.custom) ? props.custom : [];
+  return `
+    <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;">
+      <input type="checkbox" id="entHoldChk" ${isHold || kind === "entity" ? "checked" : ""} />
+      Financial Holding / Instrument (Bond, FD, RD, MF, Stock, Policy)
+    </label>
+    <div id="entHoldPane" class="stack ${isHold || kind === "entity" ? "" : "hidden"}" style="gap:8px;padding:10px;border:1px solid var(--rule);border-radius:8px;">
+      <div class="grid-2">
+        <div class="form-row"><label>Platform</label>
+          <input type="text" id="epPropPlat" list="entPlatList" value="${esc(props.platform || "")}" placeholder="e.g., Stable Money, Zerodha" />
+          <datalist id="entPlatList">${platforms.map((pl) => `<option value="${esc(pl)}">`).join("")}</datalist>
+        </div>
+        <div class="form-row"><label>Linked Account</label>
+          <select id="epPropLinkAcc"><option value="">None</option>${activeAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === props.linked_account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="form-row"><label>Asset Class</label>
+          <select id="epPropAsset">${ACCOUNT_ASSET_CLASSES.map((c) => `<option value="${esc(c)}" ${c === (props.asset_class || "Corporate Bonds") ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+        </div>
+        <div class="form-row"><label>Purpose</label>
+          <select id="epPropPur">${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${esc(k)}" ${k === (props.purpose || "investment") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        </div>
+        <div class="form-row"><label>Liquidity</label>
+          <select id="epPropLiq">${ACCOUNT_LIQUIDITIES.map(([k, l]) => `<option value="${esc(k)}" ${k === (props.liquidity || "locked") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        </div>
+      </div>
+      <div class="grid-3">
+        <div class="form-row"><label>Purchase Date</label><input type="date" id="epPropPurDate" value="${esc(props.purchase_date || "")}" /></div>
+        <div class="form-row"><label>Purchase Value (INR)</label><input type="number" step="0.01" id="epPropPurVal" value="${esc(props.purchase_value || "")}" placeholder="0.00" /></div>
+        <div class="form-row"><label>Current Value (optional)</label><input type="number" step="0.01" id="epPropCurVal" value="${esc(props.current_value || "")}" placeholder="Same as purchase" /></div>
+      </div>
+      <div class="grid-2">
+        <div class="form-row"><label>Maturity / Lock-in End</label><input type="date" id="epPropMat" value="${esc(props.maturity_date || "")}" /></div>
+        <div class="form-row"><label>Interest Rate (% p.a.)</label><input type="number" step="0.01" id="epPropRate" value="${esc(props.interest_rate || "")}" placeholder="e.g., 9.5" /></div>
+      </div>
+      <div class="grid-2">
+        <div class="form-row"><label>Payout Frequency</label>
+          <select id="epPropFreq">${PAYOUT_FREQS.map(([k, l]) => `<option value="${esc(k)}" ${k === (props.payout_freq || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+        </div>
+        <div class="form-row"><label>Payout To Account</label>
+          <select id="epPropPayAcc"><option value="">None</option>${activeAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === props.payout_account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
+        </div>
+      </div>
+    </div>
+    <div class="stack" style="gap:6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:12.5px;">Custom Properties (Key → Value)</strong>
+        <button type="button" class="btn btn-outline btn-sm" id="btnAddCustomProp">+ Add Property</button>
+      </div>
+      <div id="customPropsList" class="stack" style="gap:6px;">
+        ${custom.map((c) => `
+          <div class="custom-prop-row" style="display:flex;gap:6px;align-items:center;">
+            <input type="text" class="cp-key" value="${esc(c.key)}" placeholder="Property name (e.g., ISIN, Issuer)" style="flex:1;" />
+            <input type="text" class="cp-val" value="${esc(c.value)}" placeholder="Value" style="flex:1;" />
+            <button type="button" class="btn btn-ghost btn-sm cp-del">&times;</button>
+          </div>`).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function bindEntityPropsEditor() {
+  if ($("entHoldChk")) $("entHoldChk").onchange = (e) => {
+    $("entHoldPane")?.classList.toggle("hidden", !e.target.checked);
+  };
+  const bindDel = (row) => {
+    row.querySelector(".cp-del").onclick = () => row.remove();
+  };
+  $("customPropsList")?.querySelectorAll(".custom-prop-row").forEach(bindDel);
+  if ($("btnAddCustomProp")) $("btnAddCustomProp").onclick = () => {
+    const div = document.createElement("div");
+    div.className = "custom-prop-row";
+    div.style.cssText = "display:flex;gap:6px;align-items:center;";
+    div.innerHTML = `
+      <input type="text" class="cp-key" placeholder="Property name (e.g., ISIN, Issuer)" style="flex:1;" />
+      <input type="text" class="cp-val" placeholder="Value" style="flex:1;" />
+      <button type="button" class="btn btn-ghost btn-sm cp-del">&times;</button>`;
+    bindDel(div);
+    $("customPropsList").appendChild(div);
+  };
+}
+
+function readEntityPropsEditor() {
+  const isHold = Boolean($("entHoldChk")?.checked);
+  const custom = [...($("customPropsList")?.querySelectorAll(".custom-prop-row") || [])].map((row) => ({
+    key: row.querySelector(".cp-key").value.trim(),
+    value: row.querySelector(".cp-val").value.trim(),
+  })).filter((c) => c.key && c.value);
+  const out = {};
+  if (isHold) {
+    out.is_holding = "true";
+    out.platform = $("epPropPlat").value.trim();
+    out.linked_account_id = $("epPropLinkAcc").value;
+    out.asset_class = $("epPropAsset").value;
+    out.purpose = $("epPropPur").value;
+    out.liquidity = $("epPropLiq").value;
+    out.purchase_date = $("epPropPurDate").value;
+    out.purchase_value = $("epPropPurVal").value.trim();
+    out.current_value = $("epPropCurVal").value.trim();
+    out.maturity_date = $("epPropMat").value;
+    out.interest_rate = $("epPropRate").value.trim();
+    out.payout_freq = $("epPropFreq").value;
+    out.payout_account_id = $("epPropPayAcc").value;
+  }
+  if (custom.length) out.custom = custom;
+  return Object.keys(out).length ? JSON.stringify(out) : "";
+}
+
 function openEditPersonDrawer(personId) {
   const p = state.people.find((x) => x.person_id === personId);
   if (!p) return;
+  const props = parseEntityProps(p);
   openDrawer(`Edit — ${p.name}`, `
     <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
     <div class="grid-3">
@@ -3756,8 +4082,10 @@ function openEditPersonDrawer(personId) {
     </div>
     <div class="form-row"><label>Address / City</label><input type="text" id="epAddr" value="${esc(p.address || "")}" /></div>
     <div class="form-row"><label>Note</label><input type="text" id="epNote" value="${esc(p.note || "")}" /></div>
+    ${renderEntityPropsEditor(props, p.kind || "person")}
     <button class="btn btn-primary" id="epSave">Save Changes</button>
   `);
+  bindEntityPropsEditor();
   $("epSave").onclick = async () => {
     const name = $("epName").value.trim();
     if (!name) return toast("Name required");
@@ -3773,6 +4101,7 @@ function openEditPersonDrawer(personId) {
       website: $("epWeb").value.trim(),
       address: $("epAddr").value.trim(),
       note: $("epNote").value.trim(),
+      properties: readEntityPropsEditor(),
     });
     closeDrawer();
     toast("Updated");
@@ -3784,7 +4113,7 @@ function openPeopleDrawer() {
   openDrawer("Add Person / Entity", `
     <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
     <div class="grid-3">
-      <div class="form-row"><label>Name</label><input type="text" id="perName" placeholder="e.g., Acme Corp or Neha" /></div>
+      <div class="form-row"><label>Name</label><input type="text" id="perName" placeholder="e.g., Navi Corporate Bond or Neha" /></div>
       <div class="form-row"><label>Kind</label><select id="perKind">${ENTITY_KINDS.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
       <div class="form-row"><label>Relationship</label><input type="text" list="relPresets" id="perRel" placeholder="e.g., Spouse, Employer" /></div>
     </div>
@@ -3801,9 +4130,17 @@ function openPeopleDrawer() {
       <div class="form-row"><label>Website / Portal URL</label><input type="url" id="perWeb" placeholder="https://..." /></div>
     </div>
     <div class="form-row"><label>Address / City</label><input type="text" id="perAddr" /></div>
-    <div class="form-row"><label>Note (optional)</label><input type="text" id="perNote" placeholder="e.g., Employer, Landlord" /></div>
+    <div class="form-row"><label>Note (optional)</label><input type="text" id="perNote" placeholder="e.g., Employer, Bond Holding" /></div>
+    ${renderEntityPropsEditor({}, "person")}
     <button class="btn btn-primary" id="perSave">Add Person / Entity</button>
   `);
+  bindEntityPropsEditor();
+  if ($("perKind")) $("perKind").onchange = (e) => {
+    if (e.target.value === "entity" && $("entHoldChk") && !$("entHoldChk").checked) {
+      $("entHoldChk").checked = true;
+      $("entHoldPane")?.classList.remove("hidden");
+    }
+  };
   $("perSave").onclick = async () => {
     const name = $("perName").value.trim();
     if (!name) return toast("Name required");
@@ -3816,6 +4153,7 @@ function openPeopleDrawer() {
       important_date: $("perDate").value,
       website: $("perWeb").value.trim(),
       address: $("perAddr").value.trim(),
+      properties: readEntityPropsEditor(),
     });
     closeDrawer();
     toast("Added");
