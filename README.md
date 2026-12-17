@@ -23,14 +23,14 @@ A **zero-hosting-cost, local-first / BYO-storage Personal Life & Cognitive OS** 
   - Filters, **Sort** (Latest/Oldest, signed Largest/Smallest Amount), and **Group By** (`Description`, `Desc + Amount`, `Date`, `Month`, `Account`, `Status`, `Debit/Credit`) with group-level `Select` and `Categorize (N)`.
   - **Bulk Actions:** `Categorize Selected` (also supports bulk **Convert to Transfer**), `Mark Ignored / Transfer`, `Assign Group`, `Delete Selected`.
   - **Smart Transfer Suggestions:** Detects cross-account matching pairs with full **Review** modal, fingerprint-based **Reject**, **Not Transfer** exclusion, and Sheet `Meta` sync.
-  - **Categorize & Itemize:** Split any debit or credit across categories, subcategories (with inline `+ Add subcategory...`), Need Tiers, Tag Groups (including `Platform`, `Channel`, `Meal`, `Asset`, `Context`, `Billing`), People/Entities (inline Name + Kind picker), Groups, **Holding Entity + Units**, and **"Also apply to similar/selected pending transactions"** batch save.
+  - **Categorize & Itemize:** Unified categorization roles for any debit or credit: `Expense / Income (Self)`, **`Transfer / Investment Purchase`** (1-to-1 or multi-holding splits across SIPs/bonds + custody account + units), **`Transfer / Sale Return`** (auto-derives Cost Basis & Realized Gain/Loss from linked Holding units), **`Investment Fee / Charge`** (tied to a Holding Entity for net return calculation), **TDS Deducted** (logs Gross Interest + credits `TDS / Tax Asset`), `IOU` roles (`Receivable`, `Payable`, `Reimbursement`, `IOU Repayment`, `IOU Received`), inline `+ Add subcategory...` & inline Name+Kind person/entity creation, Need Tiers, Tag Groups (`Platform`, `Channel`, `Meal`, `Asset`, `Context`, `Billing`), Groups, and **"Also apply to similar/selected pending transactions"** batch save.
   - **IOUs:** Supports `Receivable (Paid for Other)`, `Payable (Owed)`, `Reimbursement`, `IOU Repayment (Paying Back)`, and `IOU Received (Paid Back)`.
 - **Entries (`ExpenseSplits` + Linked Transfers):** Paginated unified ledger across expenses, income, IOUs, and single-row paired transfers.
 - **Reports:** Multi-axis breakdown with **Category**, **Subcategory**, **Tag** (`Channel`, `Platform`, etc.), **Need Tier**, **Account**, **Owner**, and **Group** filters, **Sort by Total ₹ or Order/Visit Count** (with `Nx · avg`), paginated drill-down, and CSV export.
 - **Accounts & Check-ins (`Cards | Multi-D Matrix`):**
-  - Multi-dimensional attributes (`Platform`, `Provider`, `Asset Class`, `Purpose`, `Liquidity`, `Duration`, `Maturity Date`, `Interest Rate`, `Interest Type: Compound/Simple`, `Payout Frequency`, `Payout To Account`, `Account Ref/ID`, `Details`).
+  - **Custody Container Model:** Accounts represent pure custody/containers (`Savings Bank`, `Current Account`, `Demat`, `FD`, `RD`, `Platform / Wallet`, `Credit Card`, `Cash`, `Tax Asset`, `Loan`) carrying `Platform`, `Provider` (`SBI`, `ICICI`, `CDSL`, `NSDL`), and `Account Ref / Details`; instrument properties (`Purpose`, `Liquidity`, `Duration`, `Maturity`, `Interest Rate`, `Compound/Simple`) live on Holding Entities. Dedicated bank accounts linked to a `Saving` Goal automatically classify as `Saving`.
   - **Dynamic Short-Term vs. Long-Term** horizon computed from `maturity_date − today` against a configurable threshold (default `12 months` in **Setup**).
-  - **Multi-D Matrix:** Pivot any **Row × Column** dimension across `Accounts + Holdings` (with zero double-counting for linked holdings), `Accounts Only`, or `Holdings Only`.
+  - **Multi-D Matrix:** Pivot any **Row × Column** dimension (`Platform`, `Provider`, `Asset Class`, `Purpose`, `Liquidity`, `Horizon`, `Owner`) across `Accounts + Holdings` (with zero double-counting for linked holdings), `Accounts Only`, or `Holdings Only`.
 - **Cash-Flow Forecast:** Projects 6 / 12 / 24-month or all-future **Interest / Coupon** payouts and **Maturing Principals** (supporting both Compound and Simple interest) across Accounts and Holding Entities.
 - **Goals & Allocation Rules (`Goals`):** Supports **Target Balance / Buffer** goals, **% of Monthly Income** rules, and **Entity-linked Milestone** goals.
 - **IOUs & Groups:** Bidirectional IOU balances (`Settle Up`), Companies/Entities summary, and Group/Event totals.
@@ -53,7 +53,7 @@ A **zero-hosting-cost, local-first / BYO-storage Personal Life & Cognitive OS** 
 2. `Tasks` (`id`, `title`, `next_action`, `priority`, `domain`, `project`, `status`, `due_date`, `created_at`, `updated_at`)
 3. `Accounts` (`account_id`, `name`, `type`, `opening_balance`, `currency`, `status`, `credit_limit`, `billing_day`, `due_day`, `checkin_cadence`, `owner_person`, `exclude_net_worth`, `platform`, `asset_class`, `purpose`, `liquidity`, `maturity_date`, `interest_rate`, `payout_freq`, `payout_account_id`, `account_ref`, `details`, `provider`, `interest_type`, `duration_months`)
 4. `BankTransactions` (`txn_id`, `date`, `account_id`, `amount`, `direction`, `raw_description`, `source`, `reconcile_status`, `type`, `merchant`, `group_id`, `updated_at`, `time`, `transfer_ref`, `holding_entity_id`, `units`)
-5. `ExpenseSplits` (`split_id`, `txn_id`, `date`, `category`, `subcategory`, `title`, `amount`, `owner`, `person`, `note`, `need_tier`, `tags`, `group_id`, `settled_status`, `holding_entity_id`, `units`)
+5. `ExpenseSplits` (`split_id`, `txn_id`, `date`, `category`, `subcategory`, `title`, `amount`, `owner`, `person`, `note`, `need_tier`, `tags`, `group_id`, `settled_status`, `holding_entity_id`, `units`, `target_account_id`, `tds_amount`, `tds_account_id`, `transfer_type`)
 6. `People` (`person_id`, `name`, `note`, `status`, `kind`, `relationship`, `phone`, `email`, `upi_id`, `tax_id`, `important_date`, `address`, `website`, `links`, `properties`)
 7. `Groups` (`group_id`, `name`, `type`, `status`)
 8. `Categories` (`category_id`, `name`, `parent_id`, `kind`, `status`)
@@ -67,7 +67,7 @@ A **zero-hosting-cost, local-first / BYO-storage Personal Life & Cognitive OS** 
 
 ## Security & Backups
 - **Sign Out & Clear Cache:** Revokes the browser OAuth token and clears cached local IDs.
-- **Full 13-Tab JSON Backup & Restore:** **Sheet Settings → Download Full JSON / Import Backup File** exports and restores all tabs without duplicates.
+- **Full 13-Tab JSON Backup & Restore:** **Sheet Settings → Download Full JSON / Import Backup File** exports and restores all 13 tabs (`Accounts`, `People`, `BankTransactions`, `ExpenseSplits`, `Categories`, `TagGroups`, `BalanceCheckpoints`, `Groups`, `Goals`, `Tasks`, `Inbox`, `Meta`) without duplicates, and existing Sheets auto-sync new schema headers (`A:AZ`) on connect.
 - **1-Click Drive Backup:** Saves a dated JSON snapshot into `PersonalBrainOS_Backups` in Google Drive (with a 7-day System Task reminder).
 - **Nightly Cloud Auto-Backup:** **Sheet Settings → Copy Nightly Backup Script** provides a Google Apps Script for `Extensions → Apps Script` with a 2 AM daily trigger (retains last 30 spreadsheet copies in `PersonalBrainOS_Backups`).
 

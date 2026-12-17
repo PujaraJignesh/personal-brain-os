@@ -216,6 +216,7 @@ export class LocalDemoAdapter {
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
       merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(), transfer_ref: txn.transfer_ref || "",
+      holding_entity_id: txn.holding_entity_id || "", units: txn.units || "",
     };
     rows.unshift(row);
     writeTab("BankTransactions", rows);
@@ -292,6 +293,8 @@ export class LocalDemoAdapter {
       need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),
       group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
       holding_entity_id: s.holding_entity_id || "", units: s.units || "",
+      target_account_id: s.target_account_id || "", tds_amount: s.tds_amount || "",
+      tds_account_id: s.tds_account_id || "", transfer_type: s.transfer_type || "",
     }));
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);

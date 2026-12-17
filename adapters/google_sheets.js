@@ -98,7 +98,9 @@ export class GoogleSheetsAdapter {
       this.spreadsheetId = found.files[0].id;
       localStorage.setItem("pbos_sheet_id", this.spreadsheetId);
       const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=sheets.properties.title`);
-      await this._ensureMissingTabs(meta.sheets.map((s) => s.properties.title));
+      const titles = meta.sheets.map((s) => s.properties.title);
+      await this._ensureMissingTabs(titles);
+      await this._syncHeaders(titles);
       return this.spreadsheetId;
     }
 
@@ -169,6 +171,18 @@ export class GoogleSheetsAdapter {
     }
   }
 
+  async _syncHeaders(existingTitles) {
+    const existing = new Set(existingTitles);
+    const updates = Object.entries(HEADERS)
+      .filter(([tab]) => existing.has(tab))
+      .map(([tab, cols]) => ({ range: `${tab}!A1`, values: [cols] }));
+    if (!updates.length) return;
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values:batchUpdate`, {
+      method: "POST",
+      body: JSON.stringify({ valueInputOption: "RAW", data: updates }),
+    });
+  }
+
   async init() {
     await this._auth();
     const id = await this._ensureSpreadsheet();
@@ -176,7 +190,7 @@ export class GoogleSheetsAdapter {
   }
 
   async _readTab(tab) {
-    const res = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:Z`);
+    const res = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:AZ`);
     const rows = res.values || [];
     const cols = HEADERS[tab];
     return rows.map((r, i) => ({ ...rowToObj(cols, r), _rowNum: i + 2 }));
@@ -184,7 +198,7 @@ export class GoogleSheetsAdapter {
 
   async _appendRow(tab, obj) {
     const cols = HEADERS[tab];
-    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A:Z:append?valueInputOption=RAW`, {
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A:AZ:append?valueInputOption=RAW`, {
       method: "POST",
       body: JSON.stringify({ values: [objToRow(cols, obj)] }),
     });
@@ -197,7 +211,7 @@ export class GoogleSheetsAdapter {
       method: "PUT",
       body: JSON.stringify({ values: [cols] }),
     });
-    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:Z:clear`, { method: "POST", body: "{}" });
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:AZ:clear`, { method: "POST", body: "{}" });
     if (objects.length > 0) {
       await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2?valueInputOption=RAW`, {
         method: "PUT",
@@ -288,6 +302,7 @@ export class GoogleSheetsAdapter {
       raw_description: (txn.raw_description || "").trim(), source: txn.source || "manual",
       reconcile_status: txn.reconcile_status || "unsplit", type: txn.type || "expense",
       merchant: (txn.merchant || "").trim(), group_id: txn.group_id || "", updated_at: nowISO(), transfer_ref: txn.transfer_ref || "",
+      holding_entity_id: txn.holding_entity_id || "", units: txn.units || "",
     });
   }
   async updateBankTransaction(txnId, patch) {
@@ -339,7 +354,7 @@ export class GoogleSheetsAdapter {
       type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now, transfer_ref: t.transfer_ref || "",
       holding_entity_id: t.holding_entity_id || "", units: t.units || "",
     }));
-    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:Z:append?valueInputOption=RAW`, {
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:AZ:append?valueInputOption=RAW`, {
       method: "POST",
       body: JSON.stringify({ values: created.map((o) => objToRow(cols, o)) }),
     });
@@ -364,6 +379,8 @@ export class GoogleSheetsAdapter {
       need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),
       group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
       holding_entity_id: s.holding_entity_id || "", units: s.units || "",
+      target_account_id: s.target_account_id || "", tds_amount: s.tds_amount || "",
+      tds_account_id: s.tds_account_id || "", transfer_type: s.transfer_type || "",
     }));
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);

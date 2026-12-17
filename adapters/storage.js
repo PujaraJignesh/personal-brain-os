@@ -31,7 +31,7 @@ export const HEADERS = {
     "provider", "interest_type", "duration_months",
   ],
   BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time", "transfer_ref", "holding_entity_id", "units"],
-  ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status", "holding_entity_id", "units"],
+  ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status", "holding_entity_id", "units", "target_account_id", "tds_amount", "tds_account_id", "transfer_type"],
   People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website", "links", "properties"],
   Groups: ["group_id", "name", "type", "status"],
   Categories: ["category_id", "name", "parent_id", "kind", "status"],
@@ -111,7 +111,7 @@ export const PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 export const DOMAINS = ["Health", "Finance", "Admin", "Home", "Travel", "Learning", "Career", "Ideas", "Work"];
 export const EXPENSE_CATEGORIES = ["Food", "Groceries", "Fuel", "Transport", "Bills & Utilities", "Health", "Maintenance", "Shopping", "Subscriptions", "Travel", "Entertainment", "Other"];
 export const NEED_TIERS = ["Essential", "Lifestyle", "Occasion"];
-export const SPLIT_OWNERS = ["self", "receivable", "payable", "reimbursement", "iou_repayment", "iou_received"];
+export const SPLIT_OWNERS = ["self", "xfer", "holding_fee", "receivable", "payable", "reimbursement", "iou_repayment", "iou_received"];
 export function isIOUOwner(owner) {
   return owner === "receivable" || owner === "payable" || owner === "reimbursement" || owner === "iou_repayment" || owner === "iou_received";
 }

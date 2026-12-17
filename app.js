@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=60";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=60";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=60";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, DEFAULT_TAG_GROUPS, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=61";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=61";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=61";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -151,6 +151,17 @@ async function loadAll() {
   state.attachments = attachments;
   state.meta = meta;
   state.goals = goals || [];
+  if (!localStorage.getItem("pbos_synced_tg_platform")) {
+    const hasPlat = state.tagGroups.some((g) => (g.name || "").trim().toLowerCase() === "platform");
+    if (!hasPlat) {
+      const platDef = DEFAULT_TAG_GROUPS.find((g) => g.tag_group_id === "tg_platform");
+      if (platDef) {
+        await state.adapter.addTagGroup({ name: platDef.name, values: platDef.values, suggested_categories: platDef.suggested_categories });
+        state.tagGroups = await state.adapter.listTagGroups();
+      }
+    }
+    localStorage.setItem("pbos_synced_tg_platform", "1");
+  }
   updateBadges();
   render();
 }
@@ -958,18 +969,29 @@ function renderFinanceDashboard(balances) {
     return (acc?.owner_person || "Self") === state.dashOwner;
   };
   const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD && matchDashOwner(txnMap[s.txn_id]));
-  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && t.type === "income" && matchDashOwner(t));
+  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && (t.type === "income" || state.splits.some((s) => s.txn_id === t.txn_id && s.owner === "self")) && matchDashOwner(t));
   const pIncome = pIncomeTxns.reduce((sum, t) => {
     const tSplits = state.splits.filter((s) => s.txn_id === t.txn_id);
-    if (tSplits.length > 0) return sum + tSplits.filter((s) => (s.owner || "self") === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+    if (tSplits.length > 0) return sum + tSplits.filter((s) => (s.owner || "self") === "self").reduce((a, b) => a + Number(b.amount || 0) + Number(b.tds_amount || 0), 0);
     return sum + Number(t.amount || 0);
   }, 0);
   const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
   const savRate = pIncome > 0 ? Math.round(((pIncome - pSpend) / pIncome) * 100) : 0;
 
-  const bankCash = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "bank" || a.type === "cash")).reduce((s, a) => s + a.balance, 0);
-  const invTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "investment" || a.type === "tax_asset")).reduce((s, a) => s + a.balance, 0);
+  const bankCash = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["bank", "current", "cash", "wallet", "platform"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  const invTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["investment", "demat", "fd", "rd", "tax_asset"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
   const debtTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
+  const holdMktInfo = (() => {
+    const holdings = state.people.filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p));
+    let cost = 0, mkt = 0, hasNavDiff = false;
+    holdings.forEach((h) => {
+      const st = computeHoldingStats(h.person_id);
+      cost += st.totalInvested;
+      mkt += st.currentVal;
+      if (Math.abs(st.currentVal - st.totalInvested) >= 1) hasNavDiff = true;
+    });
+    return { hasNavDiff, cost, mkt, pnl: Math.round((mkt - cost) * 100) / 100 };
+  })();
   const owners = getAccountOwners();
 
   const pieBuckets = {};
@@ -1001,7 +1023,11 @@ function renderFinanceDashboard(balances) {
 
       <div class="grid-3">
         <div class="card"><div class="muted">Bank &amp; Cash (Live)</div><strong style="font-size:20px;">${fmtINR(bankCash)}</strong></div>
-        <div class="card"><div class="muted">Investments &amp; Tax Assets</div><strong style="font-size:20px;">${fmtINR(invTotal)}</strong></div>
+        <div class="card">
+          <div class="muted">Investments &amp; Tax Assets</div>
+          <strong style="font-size:20px;">${fmtINR(invTotal)}</strong>
+          ${holdMktInfo.hasNavDiff ? `<div class="muted" style="font-size:11.5px;margin-top:2px;">Mkt: ${fmtINR(holdMktInfo.mkt)} · <span style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</span></div>` : ""}
+        </div>
         <div class="card"><div class="muted">Credit Cards &amp; Loans</div><strong style="font-size:20px;color:var(--over);">${fmtINR(debtTotal)}</strong></div>
       </div>
 
@@ -1043,14 +1069,11 @@ function getReportDateBounds() {
   return getPeriodBounds(state.repPeriod, state.repFrom, state.repTo);
 }
 
-function renderFinanceReports() {
+function getFilteredReportSplits() {
   const [fromD, toD] = getReportDateBounds();
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
   const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
-  const grpMap = Object.fromEntries(state.groups.map((g) => [g.group_id, g.name]));
-
-  const rows = state.splits.filter((s) => {
+  return state.splits.filter((s) => {
     if (s.owner !== "self") return false;
     if (txnMap[s.txn_id]?.type === "income") return false;
     if (s.date < fromD || s.date > toD) return false;
@@ -1070,6 +1093,15 @@ function renderFinanceReports() {
     }
     return true;
   });
+}
+
+function renderFinanceReports() {
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
+  const grpMap = Object.fromEntries(state.groups.map((g) => [g.group_id, g.name]));
+
+  const rows = getFilteredReportSplits();
 
   const repCats = [...new Set(state.splits.filter((s) => s.owner === "self").map((s) => s.category || "Other"))].sort();
   const repSubcats = [...new Set(state.splits.filter((s) => s.owner === "self" && (!state.repCategory || (s.category || "Other") === state.repCategory)).map((s) => s.subcategory).filter(Boolean))].sort();
@@ -1315,39 +1347,86 @@ function isHoldingEntity(p) {
 function computeHoldingStats(entityId) {
   const p = state.people.find((x) => x.person_id === entityId);
   const pr = parseEntityProps(p);
+  const accTypeMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.type]));
+  const isCustodyType = (t) => ["investment", "demat", "fd", "rd", "tax_asset"].includes(t);
   const lots = [];
-  const seenTxn = new Set();
+  const splitTxns = new Set();
+  let fees = 0;
+  let realizedReturn = 0;
+
   state.splits.forEach((s) => {
     if (s.holding_entity_id !== entityId) return;
+    if (s.owner === "xfer") return; // Tracked on the custody transfer counterpart row
     const t = state.txns.find((x) => x.txn_id === s.txn_id);
-    const isBuy = t ? t.direction === "debit" : true;
-    lots.push({ date: s.date, amount: Number(s.amount || 0), units: Number(s.units || 0), isBuy, desc: s.title, txn_id: s.txn_id });
-    seenTxn.add(s.txn_id);
+    if (s.owner === "holding_fee") {
+      const fAmt = Number(s.amount || 0);
+      fees += fAmt;
+      lots.push({ date: s.date, amount: fAmt, units: 0, kind: "Fee", isBuy: false, desc: s.title, txn_id: s.txn_id });
+      splitTxns.add(s.txn_id);
+      return;
+    }
+    if (t && (t.type === "income" || t.direction === "credit")) {
+      const rAmt = Number(s.amount || 0) + Number(s.tds_amount || 0);
+      realizedReturn += rAmt;
+      lots.push({ date: s.date, amount: rAmt, units: 0, kind: rAmt >= 0 ? "Income / Gain" : "Loss", isBuy: false, desc: s.title, txn_id: s.txn_id });
+      splitTxns.add(s.txn_id);
+      return;
+    }
+    lots.push({ date: s.date, amount: Number(s.amount || 0), units: Number(s.units || 0), kind: "Buy", isBuy: true, desc: s.title, txn_id: s.txn_id });
+    splitTxns.add(s.txn_id);
   });
+
   state.txns.forEach((t) => {
-    if (t.holding_entity_id !== entityId || seenTxn.has(t.txn_id)) return;
-    const isBuy = t.direction === "debit";
-    lots.push({ date: t.date, amount: Number(t.amount || 0), units: Number(t.units || 0), isBuy, desc: t.raw_description, txn_id: t.txn_id });
+    if (t.holding_entity_id !== entityId || t.type === "tds_credit") return;
+    const peer = t.transfer_ref ? state.txns.find((o) => o.txn_id === t.transfer_ref) : null;
+    // If legacy data tagged both legs of a transfer pair, skip the non-custody leg (or debit leg if tied)
+    if (peer && peer.holding_entity_id === entityId) {
+      const tCust = isCustodyType(accTypeMap[t.account_id]);
+      const pCust = isCustodyType(accTypeMap[peer.account_id]);
+      if (!tCust && pCust) return;
+      if (tCust === pCust && t.direction === "debit") return;
+    }
+    if (t.reconcile_status === "ignored" || t.source === "split_xfer" || t.transfer_ref) {
+      // Custody account leg: credit = units entering custody (Buy), debit = units leaving custody (Sell)
+      const isBuy = t.direction === "credit";
+      lots.push({ date: t.date, amount: Number(t.amount || 0), units: Number(t.units || 0), kind: isBuy ? "Buy" : "Sell", isBuy, desc: t.raw_description, txn_id: t.transfer_ref || t.txn_id });
+    } else if (!splitTxns.has(t.txn_id)) {
+      const isBuy = t.direction === "debit";
+      lots.push({ date: t.date, amount: Number(t.amount || 0), units: Number(t.units || 0), kind: isBuy ? "Buy" : "Sell", isBuy, desc: t.raw_description, txn_id: t.txn_id });
+    }
   });
+
   lots.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
   let boughtUnits = 0, boughtAmt = 0, netUnits = 0, netInvested = 0;
   lots.forEach((l) => {
-    if (l.isBuy) {
+    if (l.kind === "Buy") {
       boughtUnits += l.units;
       boughtAmt += l.amount;
       netUnits += l.units;
       netInvested += l.amount;
-    } else {
+    } else if (l.kind === "Sell") {
       netUnits -= l.units;
       netInvested -= l.amount;
     }
   });
   const avgPrice = boughtUnits > 0 ? Math.round((boughtAmt / boughtUnits) * 100) / 100 : 0;
   const currentNav = Number(pr.current_nav || 0);
-  const fallbackVal = Number(pr.current_value || pr.purchase_value || 0) || netInvested;
+  const fallbackVal = boughtUnits > 0 || netInvested > 0
+    ? Math.max(0, netUnits > 0 ? (Number(pr.current_value || 0) || netInvested) : 0)
+    : Number(pr.current_value || pr.purchase_value || 0);
   const currentVal = currentNav > 0 && netUnits > 0 ? Math.round(netUnits * currentNav * 100) / 100 : fallbackVal;
-  const costBasis = boughtUnits > 0 && netUnits > 0 ? Math.round(avgPrice * netUnits * 100) / 100 : (Number(pr.purchase_value || 0) || netInvested);
-  return { lots, totalUnits: Math.round(netUnits * 10000) / 10000, avgPrice, totalInvested: costBasis, currentNav, currentVal, pnl: Math.round((currentVal - costBasis) * 100) / 100 };
+  const costBasis = boughtUnits > 0 && netUnits > 0
+    ? Math.round(avgPrice * netUnits * 100) / 100
+    : Math.max(0, netUnits > 0 || !lots.some((l) => l.kind === "Sell") ? (Number(pr.purchase_value || 0) || netInvested) : 0);
+  const unrealizedPnl = Math.round((currentVal - costBasis) * 100) / 100;
+  const netReturn = Math.round((realizedReturn + unrealizedPnl - fees) * 100) / 100;
+  return {
+    lots, totalUnits: Math.round(netUnits * 10000) / 10000, avgPrice, totalInvested: costBasis,
+    currentNav, currentVal, pnl: unrealizedPnl, unrealizedPnl,
+    fees: Math.round(fees * 100) / 100,
+    realizedReturn: Math.round(realizedReturn * 100) / 100,
+    netReturn,
+  };
 }
 
 function entityToDimItem(p) {
@@ -1742,8 +1821,19 @@ function inferAssetClass(a) {
   return "Savings / Bank";
 }
 
+function getGoalSavingAccountIds() {
+  const ids = new Set();
+  (state.goals || []).forEach((g) => {
+    if (g.purpose_filter === "saving" && g.linked_account_ids) {
+      g.linked_account_ids.split(",").map((x) => x.trim()).filter(Boolean).forEach((id) => ids.add(id));
+    }
+  });
+  return ids;
+}
+
 function inferPurpose(a) {
   if (a.purpose) return a.purpose;
+  if (a.account_id && getGoalSavingAccountIds().has(a.account_id)) return "saving";
   if (a.type === "credit_card" || a.type === "loan") return "debt";
   if (a.type === "fd" || a.type === "rd") return "saving";
   if (a.type === "demat" || a.type === "investment" || a.type === "tax_asset") return "investment";
@@ -2239,11 +2329,14 @@ function renderFinance(root) {
     const perOpts = [...new Set(state.splits.map((s) => (s.person || "").trim()).filter(Boolean))].sort();
 
     // Build unified rows: splits + paired single-row transfers
-    const splitRows = state.entryOwnerFilter === "transfer" ? [] : state.splits.filter((s) => {
+    const splitRows = state.splits.filter((s) => {
       const parentType = txnMapEnt[s.txn_id]?.type || "expense";
-      if (state.entryOwnerFilter === "expense" && (s.owner !== "self" || parentType === "income")) return false;
+      const isXfer = s.owner === "xfer";
+      if (state.entryOwnerFilter === "transfer") return isXfer;
+      if (isXfer && state.entryOwnerFilter !== "all") return false;
+      if (state.entryOwnerFilter === "expense" && ((s.owner !== "self" && s.owner !== "holding_fee") || parentType === "income")) return false;
       if (state.entryOwnerFilter === "income" && parentType !== "income") return false;
-      if (state.entryOwnerFilter === "iou" && s.owner === "self") return false;
+      if (state.entryOwnerFilter === "iou" && (s.owner === "self" || s.owner === "holding_fee" || isXfer)) return false;
       if (state.entryCatFilter && s.category !== state.entryCatFilter) return false;
       if (state.entryPersonFilter && (s.person || "").trim() !== state.entryPersonFilter) return false;
       if (eq) {
@@ -2254,20 +2347,24 @@ function renderFinance(root) {
       return true;
     }).map((s) => {
       const t = txnMapEnt[s.txn_id] || {};
-      const isInc = t.type === "income";
+      const isInc = t.type === "income" || (t.direction === "credit" && s.owner === "self");
+      const isXfer = s.owner === "xfer";
+      const isFee = s.owner === "holding_fee";
+      const destName = s.target_account_id ? (accMap[s.target_account_id] || s.target_account_id) : "";
+      const srcName = accMap[t.account_id] || t.account_id || "—";
       return {
-        kind: "split",
+        kind: isXfer ? "transfer" : "split",
         date: s.date,
         time: t.time || "",
         txn_id: s.txn_id,
-        title: s.title,
-        meta: [s.need_tier, s.tags].filter(Boolean).join(" · "),
-        category: s.category || (s.owner === "self" ? "Other" : "—"),
+        title: isXfer && destName ? `${s.transfer_type === "investment_purchase" ? "Investment" : "Transfer"}: ${t.direction === "debit" ? `${srcName} → ${destName}` : `${destName} → ${srcName}`}` : s.title,
+        meta: [s.need_tier, s.tags, s.tds_amount ? `TDS ${fmtINR(s.tds_amount)}` : ""].filter(Boolean).join(" · "),
+        category: isXfer ? (s.transfer_type === "investment_purchase" ? "Investment Purchase" : "Transfer") : isFee ? (s.category || "Investment Fee") : (s.category || (s.owner === "self" ? "Other" : "—")),
         subcategory: s.subcategory || "",
-        badgeCls: isInc ? "income" : (s.owner || "self"),
-        badgeLabel: isInc ? "income" : (s.owner || "self"),
+        badgeCls: isXfer ? "ignored" : isFee ? "payable" : isInc ? "income" : (s.owner || "self"),
+        badgeLabel: isXfer ? (s.transfer_type === "investment_purchase" ? "investment" : "transfer") : isFee ? "fee" : isInc ? "income" : (s.owner || "self"),
         person: s.person || "",
-        account: t.type === "iou_paid_by_other" ? "Paid by Other" : (accMap[t.account_id] || t.account_id || "—"),
+        account: t.type === "iou_paid_by_other" ? "Paid by Other" : (isXfer && destName ? `${srcName} → ${destName}` : srcName),
         amount: Number(s.amount || 0),
         isInc,
       };
@@ -2275,7 +2372,7 @@ function renderFinance(root) {
 
     const transferRows = [];
     if ((state.entryOwnerFilter === "all" || state.entryOwnerFilter === "transfer") && !state.entryCatFilter && !state.entryPersonFilter) {
-      const xferTxns = state.txns.filter((t) => t.type === "transfer" || t.type === "investment_purchase" || t.type === "cc_payment");
+      const xferTxns = state.txns.filter((t) => (t.type === "transfer" || t.type === "investment_purchase" || t.type === "cc_payment") && t.source !== "split_xfer");
       const seenXfer = new Set();
       xferTxns.forEach((t) => {
         if (seenXfer.has(t.txn_id)) return;
@@ -2655,9 +2752,7 @@ function renderFinance(root) {
   root.querySelectorAll("[data-rdrill]").forEach((el) => { el.onclick = () => { state.repDrillKey = el.dataset.rdrill; render(); }; });
   if ($("repClearDrill")) $("repClearDrill").onclick = () => { state.repDrillKey = null; render(); };
   if ($("repExportCsv")) $("repExportCsv").onclick = () => {
-    const [fromD, toD] = getReportDateBounds();
-    const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-    const filtered = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && s.date >= fromD && s.date <= toD && (!state.repGroup || s.group_id === state.repGroup));
+    const filtered = getFilteredReportSplits();
     const lines = [["date", "title", "category", "subcategory", "need_tier", "tags", "amount"].join(","), ...filtered.map((s) => [s.date, `"${(s.title || "").replace(/"/g, '""')}"`, s.category, s.subcategory, s.need_tier, `"${s.tags || ""}"`, s.amount].join(","))];
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
@@ -3156,16 +3251,16 @@ function openPersonDetailDrawer(personId) {
     })()}
     ${(() => {
       const stats = computeHoldingStats(personId);
-      if (!stats.lots.length && !stats.currentNav) return "";
+      if (!stats.lots.length && !stats.currentNav && !stats.realizedReturn && !stats.fees) return "";
       return `
         <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12.5px;gap:6px;">
-          <strong>Holdings &amp; Lots (${stats.lots.length})</strong>
-          <div>Units: <strong>${stats.totalUnits}</strong> · Avg Price: <strong>${fmtINR(stats.avgPrice)}</strong> · Invested: <strong>${fmtINR(stats.totalInvested)}</strong></div>
-          ${stats.currentNav ? `<div>NAV: ${fmtINR(stats.currentNav)} · Current: <strong>${fmtINR(stats.currentVal)}</strong> · P&amp;L: <strong style="color:${stats.pnl >= 0 ? "var(--ok)" : "var(--over)"};">${stats.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.pnl))}</strong></div>` : ""}
-          ${stats.lots.slice(-6).reverse().map((l) => `
+          <strong>Holdings, Lots &amp; Net Return (${stats.lots.length})</strong>
+          <div>Units: <strong>${stats.totalUnits}</strong> · Avg Cost: <strong>${fmtINR(stats.avgPrice)}</strong> · Cost Basis: <strong>${fmtINR(stats.totalInvested)}</strong></div>
+          <div>${stats.currentNav ? `NAV: ${fmtINR(stats.currentNav)} · ` : ""}Mkt/Val: <strong>${fmtINR(stats.currentVal)}</strong> · Returns/Gains: <strong>${stats.realizedReturn >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.realizedReturn))}</strong>${stats.fees ? ` · Fees: -${fmtINR(stats.fees)}` : ""} · Net Return: <strong style="color:${stats.netReturn >= 0 ? "var(--ok)" : "var(--over)"};">${stats.netReturn >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.netReturn))}</strong></div>
+          ${stats.lots.slice(-8).reverse().map((l) => `
             <div class="clickable" data-open-txn-ent="${esc(l.txn_id)}" style="display:flex;justify-content:space-between;font-size:11.5px;border-top:1px solid var(--rule);padding-top:4px;">
-              <span>${esc(l.date)} · ${l.isBuy ? "Buy" : "Sell"} ${l.units ? `${l.units}u` : ""}</span>
-              <span class="num">${fmtINR(l.amount)}</span>
+              <span>${esc(l.date)} · ${esc(l.kind)} ${l.units ? `${l.units}u` : ""}</span>
+              <span class="num">${l.amount < 0 ? "-" : ""}${fmtINR(Math.abs(l.amount))}</span>
             </div>`).join("")}
         </div>`;
     })()}
@@ -3523,11 +3618,98 @@ function openEditTxnDrawer(txnId) {
   };
 }
 
+async function saveTxnSplitsAndCounterparts(targetTxn, rowTemplates) {
+  const oldChildren = state.txns
+    .filter((t) => t.transfer_ref === targetTxn.txn_id && (t.source === "split_xfer" || t.source === "split_tds"))
+    .map((t) => t.txn_id);
+  if (oldChildren.length) {
+    await state.adapter.deleteBankTransactionsBatch(oldChildren);
+  }
+  // Fast path: 1 full-amount transfer split converts cleanly into a 1-to-1 Transfer pair
+  if (
+    rowTemplates.length === 1 &&
+    rowTemplates[0].owner === "xfer" &&
+    rowTemplates[0].target_account_id &&
+    Math.abs(Number(rowTemplates[0].amount || 0) - Number(targetTxn.amount || 0)) < 0.01
+  ) {
+    const r = rowTemplates[0];
+    const xType = r.transfer_type || "transfer";
+    const label = xType === "cc_payment" ? "CC Bill Payment" : xType === "investment_purchase" ? "Investment Purchase" : "Transfer";
+    const cpId = `txn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    await state.adapter.saveTransactionSplits(targetTxn.txn_id, []);
+    await state.adapter.addBankTransactionsBatch([{
+      txn_id: cpId,
+      date: targetTxn.date,
+      time: targetTxn.time || "",
+      account_id: r.target_account_id,
+      amount: Number(targetTxn.amount),
+      direction: targetTxn.direction === "debit" ? "credit" : "debit",
+      raw_description: `${label} ${targetTxn.direction === "debit" ? "in" : "out"}: ${r.title || targetTxn.raw_description}`,
+      source: targetTxn.source || "manual",
+      reconcile_status: "ignored",
+      type: xType,
+      transfer_ref: targetTxn.txn_id,
+      holding_entity_id: r.holding_entity_id || "",
+      units: r.units || "",
+    }]);
+    await state.adapter.updateBankTransaction(targetTxn.txn_id, {
+      reconcile_status: "ignored",
+      type: xType,
+      transfer_ref: cpId,
+      holding_entity_id: "",
+      units: "",
+    });
+    return;
+  }
+
+  await state.adapter.saveTransactionSplits(targetTxn.txn_id, rowTemplates);
+  const childTxns = [];
+  rowTemplates.forEach((r) => {
+    if (r.owner === "xfer" && r.target_account_id && Number(r.amount || 0) > 0) {
+      const xType = r.transfer_type || "investment_purchase";
+      const label = xType === "cc_payment" ? "CC Bill Payment" : xType === "investment_purchase" ? "Investment Purchase" : "Transfer";
+      childTxns.push({
+        date: targetTxn.date,
+        time: targetTxn.time || "",
+        account_id: r.target_account_id,
+        amount: Number(r.amount),
+        direction: targetTxn.direction === "debit" ? "credit" : "debit",
+        raw_description: `${label} ${targetTxn.direction === "debit" ? "in" : "out"}: ${r.title || targetTxn.raw_description}`,
+        source: "split_xfer",
+        reconcile_status: "ignored",
+        type: xType,
+        transfer_ref: targetTxn.txn_id,
+        holding_entity_id: r.holding_entity_id || "",
+        units: r.units || "",
+      });
+    }
+    if (r.owner === "self" && Number(r.tds_amount || 0) > 0 && r.tds_account_id) {
+      childTxns.push({
+        date: targetTxn.date,
+        time: targetTxn.time || "",
+        account_id: r.tds_account_id,
+        amount: Number(r.tds_amount),
+        direction: "credit",
+        raw_description: `TDS Tax Credit: ${r.title || targetTxn.raw_description}`,
+        source: "split_tds",
+        reconcile_status: "ignored",
+        type: "tds_credit",
+        transfer_ref: targetTxn.txn_id,
+        holding_entity_id: r.holding_entity_id || "",
+        units: "",
+      });
+    }
+  });
+  if (childTxns.length) {
+    await state.adapter.addBankTransactionsBatch(childTxns);
+  }
+}
+
 function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = false) {
   const txn = state.txns.find((t) => t.txn_id === txnId);
   if (!txn) return;
   const isPaidByOther = txn.type === "iou_paid_by_other";
-  const isIncome = txn.type === "income";
+  const isIncome = txn.type === "income" || (txn.direction === "credit" && txn.type !== "iou_paid_by_other");
   const baseDesc = normTxnDesc(txn);
   const preSet = Array.isArray(preselectedSimilarIds) && preselectedSimilarIds.length ? new Set(preselectedSimilarIds) : null;
   const preSelectedTxns = preSet
@@ -3604,22 +3786,32 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
         ${rows.map((r, idx) => {
           const isSelf = (r.owner || "self") === "self";
           const isReimb = r.owner === "reimbursement";
+          const isXferRole = r.owner === "xfer";
+          const isFeeRole = r.owner === "holding_fee";
           const activeCats = state.categories.filter((c) => (c.status || "active") !== "archived");
           const parentCats = getParentCats();
           const catNames = isReimb ? ["Reimbursement"] : [...new Set(parentCats.map((c) => c.name))];
+          if (isFeeRole && !catNames.includes("Investment Fees")) catNames.unshift("Investment Fees");
           const matchingParents = parentCats.filter((c) => c.name === r.category);
           const matchingIds = new Set(matchingParents.map((c) => c.category_id));
           const seenSub = new Set();
           const subCats = activeCats.filter((c) => matchingIds.has(c.parent_id) && !seenSub.has(c.name) && seenSub.add(c.name));
           const ownerChoices = isIncome
-            ? [["self", "Income (Self)"], ["reimbursement", "Reimbursement (Settles IOU)"], ["iou_received", "IOU Received (Paid Back)"], ["payable", "Payable (Owed)"]]
-            : [["self", "Expense (Self)"], ["receivable", "Receivable (Paid for Other)"], ["iou_repayment", "IOU Repayment (Paying Back)"], ["payable", "Payable (Owed)"]];
+            ? [["self", "Income (Self)"], ["xfer", "Transfer / Sale Return"], ["reimbursement", "Reimbursement (Settles IOU)"], ["iou_received", "IOU Received (Paid Back)"], ["payable", "Payable (Owed)"]]
+            : [["self", "Expense (Self)"], ["xfer", "Transfer / Investment Purchase"], ["holding_fee", "Investment Fee / Charge"], ["receivable", "Receivable (Paid for Other)"], ["iou_repayment", "IOU Repayment (Paying Back)"], ["payable", "Payable (Owed)"]];
           const ownerTypeLabel = isReimb ? "Reimbursement (Not Income)"
+            : isFeeRole ? "Investment Fee (Holding Cost)"
             : r.owner === "iou_repayment" ? "IOU Repayment (Paying Back)"
             : r.owner === "iou_received" ? "IOU Received (Paid Back)"
             : esc(r.owner);
           const activeTags = new Set((r.tags || "").split(",").map((x) => x.trim()).filter(Boolean));
           const activeGroups = state.groups.filter((g) => (g.status || "active") !== "archived");
+          const otherAccs = state.accounts.filter((a) => a.status !== "closed" && a.account_id !== txn.account_id);
+          const taxAccs = state.accounts.filter((a) => a.status !== "closed");
+          const holdingEnts = activePeople.filter((p) => p.kind === "entity" || isHoldingEntity(p));
+          const hStats = r.holding_entity_id ? computeHoldingStats(r.holding_entity_id) : null;
+          const saleUnits = Number(r.units || 0);
+          const estSaleCost = hStats && hStats.avgPrice > 0 && saleUnits > 0 ? Math.round(hStats.avgPrice * saleUnits * 100) / 100 : 0;
           const relevantGroups = isSelf ? state.tagGroups.filter((g) => (g.status || "active") !== "archived" && (!g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category))) : [];
           return `
           <div class="split-row" data-idx="${idx}">
@@ -3629,33 +3821,64 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
             </div>
             <div class="grid-3">
               <div class="form-row"><label>Role / Owner</label><select data-f="owner">${ownerChoices.map(([ov, ol]) => `<option value="${ov}" ${ov === (r.owner || "self") ? "selected" : ""}>${ol}</option>`).join("")}</select></div>
-              <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category" ${isReimb ? "disabled" : ""}>${!isSelf ? `<option value="" ${!r.category ? "selected" : ""}>None</option>` : ""}${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
-              <div class="form-row"><label>Subcategory</label><select data-f="subcategory" ${isReimb ? "disabled" : ""}>
-                <option value="">None</option>
-                ${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
-                ${r.subcategory && !subCats.some((sc) => sc.name === r.subcategory) ? `<option selected>${esc(r.subcategory)}</option>` : ""}
-                ${!isReimb ? `<option value="__new__">+ Add subcategory...</option>` : ""}
-              </select></div>
+              ${isXferRole ? `
+                <div class="form-row"><label>Transfer Type</label><select data-f="transfer_type">
+                  <option value="investment_purchase" ${(r.transfer_type || "investment_purchase") === "investment_purchase" ? "selected" : ""}>${isIncome ? "Sale / Redemption" : "Investment Purchase"}</option>
+                  <option value="transfer" ${r.transfer_type === "transfer" ? "selected" : ""}>Self Transfer</option>
+                  <option value="cc_payment" ${r.transfer_type === "cc_payment" ? "selected" : ""}>Credit Card Bill Payment</option>
+                </select></div>
+                <div class="form-row"><label>${isIncome ? "From Custody Account" : "To Account / Custody"}</label><select data-f="target_account_id">
+                  <option value="">Select Account...</option>
+                  ${otherAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === r.target_account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+                </select></div>` : `
+                <div class="form-row"><label>${isSelf ? "Category" : "Category (optional)"}</label><select data-f="category" ${isReimb ? "disabled" : ""}>${!isSelf ? `<option value="" ${!r.category ? "selected" : ""}>None</option>` : ""}${catNames.map((c) => `<option ${c === r.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
+                <div class="form-row"><label>Subcategory</label><select data-f="subcategory" ${isReimb ? "disabled" : ""}>
+                  <option value="">None</option>
+                  ${subCats.map((sc) => `<option ${sc.name === r.subcategory ? "selected" : ""}>${esc(sc.name)}</option>`).join("")}
+                  ${r.subcategory && !subCats.some((sc) => sc.name === r.subcategory) ? `<option selected>${esc(r.subcategory)}</option>` : ""}
+                  ${!isReimb ? `<option value="__new__">+ Add subcategory...</option>` : ""}
+                </select></div>`}
             </div>
-            <div class="grid-3">
-              ${isSelf && !isIncome
-                ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
-                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Type</label><input type="text" value="${ownerTypeLabel}" disabled /></div>`}
-              <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><select data-f="person">
-                <option value="">None</option>
-                ${activePeople.map((p) => `<option value="${esc(p.name)}" ${p.name === r.person ? "selected" : ""}>${esc(p.name)}${p.kind && p.kind !== "person" ? ` (${esc(p.kind)})` : ""}</option>`).join("")}
-                ${r.person && !activePeople.some((p) => p.name === r.person) ? `<option value="${esc(r.person)}" selected>${esc(r.person)}</option>` : ""}
-                <option value="__new_person__">+ Add person / entity...</option>
-              </select></div>
-              <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
-            </div>
+            ${isXferRole ? "" : `
+              <div class="grid-3">
+                ${isSelf && !isIncome
+                  ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
+                  : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Type</label><input type="text" value="${ownerTypeLabel}" disabled /></div>`}
+                <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><select data-f="person">
+                  <option value="">None</option>
+                  ${activePeople.map((p) => `<option value="${esc(p.name)}" ${p.name === r.person ? "selected" : ""}>${esc(p.name)}${p.kind && p.kind !== "person" ? ` (${esc(p.kind)})` : ""}</option>`).join("")}
+                  ${r.person && !activePeople.some((p) => p.name === r.person) ? `<option value="${esc(r.person)}" selected>${esc(r.person)}</option>` : ""}
+                  <option value="__new_person__">+ Add person / entity...</option>
+                </select></div>
+                <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
+              </div>`}
             <div class="grid-2">
-              <div class="form-row"><label>Holding Entity (optional)</label><select data-f="holding_entity_id">
+              <div class="form-row"><label>Holding Entity ${isFeeRole ? "(for return tracking)" : "(optional)"}</label><select data-f="holding_entity_id">
                 <option value="">None</option>
-                ${activePeople.filter((p) => p.kind === "entity" || isHoldingEntity(p)).map((p) => `<option value="${esc(p.person_id)}" ${p.person_id === r.holding_entity_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+                ${holdingEnts.map((p) => `<option value="${esc(p.person_id)}" ${p.person_id === r.holding_entity_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
               </select></div>
-              <div class="form-row"><label>Units (optional)</label><input type="number" step="0.0001" data-f="units" value="${esc(r.units || "")}" placeholder="e.g., 42" /></div>
+              ${isXferRole || (!isFeeRole && !isIncome)
+                ? `<div class="form-row"><label>${isIncome ? "Units Sold" : "Units"}</label><input type="number" step="0.0001" data-f="units" value="${esc(r.units || "")}" placeholder="e.g., 42" /></div>`
+                : isSelf && isIncome
+                  ? `<div class="form-row"><label>TDS Deducted (₹)</label><input type="number" step="0.01" data-f="tds_amount" value="${esc(r.tds_amount || "")}" placeholder="0" /></div>`
+                  : `<div></div>`}
             </div>
+            ${isSelf && isIncome && Number(r.tds_amount || 0) > 0 ? `
+              <div class="grid-2" style="align-items:center;">
+                <div class="form-row"><label>TDS / 26AS Tax Account</label><select data-f="tds_account_id">
+                  <option value="">Select Tax Asset Account...</option>
+                  ${taxAccs.map((a) => `<option value="${esc(a.account_id)}" ${(a.account_id === r.tds_account_id || (!r.tds_account_id && a.type === "tax_asset")) ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+                </select></div>
+                <div class="muted" style="font-size:12px;">Gross Income: <strong>${fmtINR(Number(r.amount || 0) + Number(r.tds_amount || 0))}</strong></div>
+              </div>` : ""}
+            ${isXferRole && isIncome && estSaleCost > 0 ? (() => {
+              const diff = Math.round((Number(txn.amount || 0) - estSaleCost) * 100) / 100;
+              return `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;padding:6px 8px;background:var(--surface);border:1px solid var(--rule);border-radius:6px;">
+                  <span>Cost Basis (${saleUnits}u @ ${fmtINR(hStats.avgPrice)}): <strong>${fmtINR(estSaleCost)}</strong></span>
+                  <button type="button" class="btn btn-outline btn-sm" data-sale-split="${idx}">Split Principal &amp; ${diff >= 0 ? "Gain" : "Loss"} (${diff >= 0 ? "+" : "-"}${fmtINR(Math.abs(diff))})</button>
+                </div>`;
+            })() : ""}
             ${addingPersonIdx === idx ? `
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px;background:var(--surface);border:1px solid var(--rule);border-radius:6px;">
                 <input type="text" id="newPerInlineName" placeholder="Person / company / entity name..." style="flex:2;min-width:140px;" />
@@ -3745,9 +3968,26 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
             return;
           }
           rows[idx][inp.dataset.f] = inp.dataset.f === "amount" ? Number(inp.value) : inp.value;
-          if (inp.dataset.f === "category") { rows[idx].subcategory = ""; renderSplitBody(); return; }
+          if (inp.dataset.f === "category" || inp.dataset.f === "holding_entity_id" || inp.dataset.f === "units") {
+            if (inp.dataset.f === "category") rows[idx].subcategory = "";
+            if (inp.dataset.f !== "units") { renderSplitBody(); return; }
+          }
+          if (inp.dataset.f === "tds_amount") {
+            const wasEmpty = !el.querySelector("[data-f='tds_account_id']");
+            if (Number(inp.value || 0) > 0 && wasEmpty) {
+              if (!rows[idx].tds_account_id) rows[idx].tds_account_id = state.accounts.find((a) => a.status !== "closed" && a.type === "tax_asset")?.account_id || "";
+              renderSplitBody();
+              return;
+            }
+          }
           if (inp.dataset.f === "owner") {
             if (inp.value === "reimbursement") { rows[idx].category = "Reimbursement"; rows[idx].subcategory = ""; }
+            else if (inp.value === "holding_fee") { rows[idx].category = "Investment Fees"; rows[idx].subcategory = ""; }
+            else if (inp.value === "xfer") {
+              rows[idx].category = ""; rows[idx].subcategory = "";
+              if (!rows[idx].transfer_type) rows[idx].transfer_type = "investment_purchase";
+              if (!rows[idx].target_account_id) rows[idx].target_account_id = state.accounts.find((a) => a.status !== "closed" && a.account_id !== txn.account_id && ["demat", "investment", "fd", "rd"].includes(a.type))?.account_id || "";
+            }
             else if (inp.value !== "self") { rows[idx].category = ""; rows[idx].subcategory = ""; }
             else if (!rows[idx].category || rows[idx].category === "Reimbursement") { rows[idx].category = isIncome ? defaultCat() : "Other"; }
             renderSplitBody();
@@ -3785,6 +4025,36 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
     $("drawerBody").querySelectorAll("[data-del-split]").forEach((b) => {
       b.onclick = () => { rows.splice(Number(b.dataset.delSplit), 1); renderSplitBody(); };
     });
+    $("drawerBody").querySelectorAll("[data-sale-split]").forEach((b) => {
+      b.onclick = () => {
+        const sIdx = Number(b.dataset.saleSplit);
+        const row = rows[sIdx];
+        if (!row?.holding_entity_id) return;
+        const st = computeHoldingStats(row.holding_entity_id);
+        const u = Number(row.units || 0);
+        if (!u || st.avgPrice <= 0) return;
+        const cost = Math.round(u * st.avgPrice * 100) / 100;
+        const proceeds = Number(txn.amount || 0);
+        const gain = Math.round((proceeds - cost) * 100) / 100;
+        const entName = state.people.find((p) => p.person_id === row.holding_entity_id)?.name || "Holding";
+        row.amount = cost;
+        rows = rows.slice(0, sIdx + 1);
+        if (Math.abs(gain) >= 0.01) {
+          rows.push({
+            title: `${gain >= 0 ? "Realized Gain" : "Realized Loss"}: ${entName}`,
+            amount: gain,
+            category: defaultCat(),
+            owner: "self",
+            person: "",
+            need_tier: "",
+            tags: "",
+            group_id: txn.group_id || "",
+            holding_entity_id: row.holding_entity_id,
+          });
+        }
+        renderSplitBody();
+      };
+    });
 
     $("addSplitRow").onclick = () => {
       const remNow = Math.max(0, Number(txn.amount) - rows.reduce((s, x) => s + Number(x.amount || 0), 0));
@@ -3817,8 +4087,12 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
     $("saveSplits").onclick = async () => {
       for (const r of rows) {
         if (r.person && r.person.trim()) await state.adapter.addPerson(r.person.trim(), "", isIncome ? "company" : "person");
+        if (Number(r.tds_amount || 0) > 0 && !r.tds_account_id) {
+          r.tds_account_id = state.accounts.find((a) => a.status !== "closed" && a.type === "tax_asset")?.account_id || "";
+          if (!r.tds_account_id) return toast("Select a TDS / 26AS Tax Asset account for TDS");
+        }
       }
-      await state.adapter.saveTransactionSplits(txnId, rows);
+      await saveTxnSplitsAndCounterparts(txn, rows);
       let extraCount = 0;
       if (applySimilarChecked) {
         const targets = getSimilarTargets();
@@ -3837,7 +4111,7 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
               return { ...r, amount: amt, title: r.title === txn.raw_description ? t2.raw_description : r.title, group_id: r.group_id || t2.group_id || "" };
             });
           }
-          await state.adapter.saveTransactionSplits(t2.txn_id, scaledRows);
+          await saveTxnSplitsAndCounterparts(t2, scaledRows);
           extraCount += 1;
         }
       }
@@ -4024,10 +4298,22 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
     if (linkMode === "existing") {
       const otherId = $("cxExistTxn").value;
       if (!otherId) return toast("Select an existing counterpart transaction");
+      const holdEntId = $("cxHoldEnt")?.value || "";
+      const holdUnits = $("cxUnits")?.value.trim() || "";
+      const accTypeMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.type]));
+      const isCust = (aid) => ["investment", "demat", "fd", "rd", "tax_asset"].includes(accTypeMap[aid]);
+      const otherTxn = state.txns.find((t) => t.txn_id === otherId);
+      const txnIsCust = isCust(txn.account_id) && (!otherTxn || !isCust(otherTxn.account_id));
       await state.adapter.saveTransactionSplits(txnId, []);
       await state.adapter.saveTransactionSplits(otherId, []);
-      await state.adapter.updateBankTransaction(txnId, { reconcile_status: "ignored", type: xType, transfer_ref: otherId });
-      await state.adapter.updateBankTransaction(otherId, { reconcile_status: "ignored", type: xType, transfer_ref: txnId });
+      await state.adapter.updateBankTransaction(txnId, {
+        reconcile_status: "ignored", type: xType, transfer_ref: otherId,
+        holding_entity_id: txnIsCust ? holdEntId : "", units: txnIsCust ? holdUnits : "",
+      });
+      await state.adapter.updateBankTransaction(otherId, {
+        reconcile_status: "ignored", type: xType, transfer_ref: txnId,
+        holding_entity_id: !txnIsCust ? holdEntId : "", units: !txnIsCust ? holdUnits : "",
+      });
       closeDrawer();
       toast("Linked existing transactions as Transfer");
       await loadAll();
@@ -4067,7 +4353,7 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
     }
     await state.adapter.addBankTransactionsBatch(counterparts.map((x) => x.cp));
     for (const { src, cp } of counterparts) {
-      await state.adapter.updateBankTransaction(src.txn_id, { reconcile_status: "ignored", type: xType, transfer_ref: cp.txn_id, holding_entity_id: holdEntId, units: holdUnits });
+      await state.adapter.updateBankTransaction(src.txn_id, { reconcile_status: "ignored", type: xType, transfer_ref: cp.txn_id, holding_entity_id: "", units: "" });
     }
     if (fromSelection) state.selectedTxns.clear();
     closeDrawer();
@@ -4380,7 +4666,10 @@ function openCategoriesDrawer() {
 
 function openTagGroupsDrawer() {
   openDrawer("Extensible Tag Groups", `
-    <p class="muted">Add, edit values, or archive custom dimensions without changing your Sheet schema.</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <p class="muted" style="margin:0;">Add, edit values, or archive custom dimensions without changing your Sheet schema.</p>
+      <button class="btn btn-outline btn-sm" id="tgSeedBtn">Sync Defaults</button>
+    </div>
     <div class="stack" style="gap:8px;">
       ${state.tagGroups.map((g) => {
         const isArch = (g.status || "active") === "archived";
@@ -4404,6 +4693,19 @@ function openTagGroupsDrawer() {
     <div class="form-row"><label>Show for Categories (blank = all)</label><input type="text" id="tgCats" placeholder="e.g., Food & Groceries,Health & Medical" /></div>
     <button class="btn btn-primary" id="tgSave">Add Tag Group</button>
   `);
+  if ($("tgSeedBtn")) $("tgSeedBtn").onclick = async () => {
+    const existingNames = new Set(state.tagGroups.map((g) => (g.name || "").trim().toLowerCase()));
+    let added = 0;
+    for (const d of DEFAULT_TAG_GROUPS) {
+      if (!existingNames.has(d.name.trim().toLowerCase())) {
+        await state.adapter.addTagGroup({ name: d.name, values: d.values, suggested_categories: d.suggested_categories });
+        added++;
+      }
+    }
+    toast(added ? `Loaded ${added} default tag group(s)` : "All defaults already present");
+    await loadAll();
+    openTagGroupsDrawer();
+  };
   $("drawerBody").querySelectorAll("[data-ed-tg]").forEach((b) => {
     b.onclick = async () => {
       const g = state.tagGroups.find((x) => x.tag_group_id === b.dataset.edTg);
@@ -5319,8 +5621,8 @@ function openSettingsDrawer() {
       <button class="btn btn-outline" id="stResetDemo">Reset Demo Data</button>
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);margin:8px 0;" />
-    <h3 style="font-size:15px;">Full Backup &amp; Restore (All 12 Tabs)</h3>
-    <p class="muted">Last backup: <strong>${esc(lastBkp)}</strong>. Includes Tasks, Finance, People/Tree, Checkpoints, Categories &amp; Tag Groups.</p>
+    <h3 style="font-size:15px;">Full Backup &amp; Restore (All 13 Tabs)</h3>
+    <p class="muted">Last backup: <strong>${esc(lastBkp)}</strong>. Includes Tasks, Finance, Splits, Goals, People/Tree, Checkpoints, Categories, Tag Groups &amp; Meta.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-primary btn-sm" id="stExportBtn">Download Full JSON</button>
       <button class="btn btn-outline btn-sm" id="stDriveBkpBtn">Backup to Google Drive</button>
@@ -5395,7 +5697,7 @@ function openSettingsDrawer() {
     a.click();
     localStorage.setItem("pbos_last_backup_ms", String(Date.now()));
     localStorage.setItem("pbos_last_backup_at", `${todayISO()} (JSON)`);
-    toast("Full 12-tab backup downloaded");
+    toast("Full 13-tab backup downloaded");
   };
   $("stImportBtn").onclick = async () => {
     const btn = $("stImportBtn");
@@ -5410,6 +5712,9 @@ function openSettingsDrawer() {
       const existingAccs = new Set(state.accounts.map((a) => a.name.trim().toLowerCase()));
       const existingPeople = new Set(state.people.map((p) => p.name.trim().toLowerCase()));
       const existingGroups = new Set(state.groups.map((g) => g.name.trim().toLowerCase()));
+      const existingGoals = new Set((state.goals || []).map((g) => g.name.trim().toLowerCase()));
+      const existingCats = new Set(state.categories.map((c) => `${c.kind || "expense"}|${(c.parent_id || "")}|${(c.name || "").trim().toLowerCase()}`));
+      const existingTgs = new Set(state.tagGroups.map((g) => (g.name || "").trim().toLowerCase()));
       for (const a of data.accounts || []) {
         const k = (a.name || "").trim().toLowerCase();
         if (k && !existingAccs.has(k)) {
@@ -5426,6 +5731,36 @@ function openSettingsDrawer() {
           added++;
         }
       }
+      for (const c of (data.categories || []).filter((x) => !x.parent_id)) {
+        const k = `${c.kind || "expense"}||${(c.name || "").trim().toLowerCase()}`;
+        if (c.name && !existingCats.has(k)) {
+          await state.adapter.addCategory(c);
+          existingCats.add(k);
+          added++;
+        }
+      }
+      state.categories = await state.adapter.listCategories();
+      const catIdRemap = {};
+      (data.categories || []).filter((x) => !x.parent_id).forEach((oldP) => {
+        const match = state.categories.find((np) => !np.parent_id && (np.kind || "expense") === (oldP.kind || "expense") && np.name.trim().toLowerCase() === oldP.name.trim().toLowerCase());
+        if (match) catIdRemap[oldP.category_id] = match.category_id;
+      });
+      for (const c of (data.categories || []).filter((x) => x.parent_id)) {
+        const pid = catIdRemap[c.parent_id] || c.parent_id;
+        const k = `${c.kind || "expense"}|${pid}|${(c.name || "").trim().toLowerCase()}`;
+        if (c.name && !state.categories.some((sc) => sc.parent_id === pid && sc.name.trim().toLowerCase() === c.name.trim().toLowerCase())) {
+          await state.adapter.addCategory({ ...c, parent_id: pid });
+          added++;
+        }
+      }
+      for (const tg of data.tagGroups || []) {
+        const k = (tg.name || "").trim().toLowerCase();
+        if (k && !existingTgs.has(k)) {
+          await state.adapter.addTagGroup(tg);
+          existingTgs.add(k);
+          added++;
+        }
+      }
       const existingTxns = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${(t.raw_description || "").toLowerCase()}`));
       const newTxns = [];
       for (const t of data.txns || []) {
@@ -5435,6 +5770,19 @@ function openSettingsDrawer() {
       if (newTxns.length) {
         for (let i = 0; i < newTxns.length; i += 200) await state.adapter.addBankTransactionsBatch(newTxns.slice(i, i + 200));
         added += newTxns.length;
+      }
+      const allTxnsNow = await state.adapter.listBankTransactions();
+      const txnIdSet = new Set(allTxnsNow.map((t) => t.txn_id));
+      const splitsByTxnImp = {};
+      (data.splits || []).forEach((s) => {
+        if (txnIdSet.has(s.txn_id)) (splitsByTxnImp[s.txn_id] ||= []).push(s);
+      });
+      const existingSplitTxns = new Set(state.splits.map((s) => s.txn_id));
+      for (const [tid, list] of Object.entries(splitsByTxnImp)) {
+        if (!existingSplitTxns.has(tid) && list.length) {
+          await state.adapter.saveTransactionSplits(tid, list);
+          added += list.length;
+        }
       }
       const existingCps = new Set(state.checkpoints.map((c) => `${c.account_id}|${c.as_of_date}`));
       for (const c of data.checkpoints || []) {
@@ -5449,11 +5797,25 @@ function openSettingsDrawer() {
           added++;
         }
       }
+      for (const gl of data.goals || []) {
+        const k = (gl.name || "").trim().toLowerCase();
+        if (k && !existingGoals.has(k) && state.adapter.addGoal) {
+          await state.adapter.addGoal(gl);
+          existingGoals.add(k);
+          added++;
+        }
+      }
       for (const t of data.tasks || []) {
         const k = (t.title || "").trim().toLowerCase();
         if (k && !existingTasks.has(k)) {
           await state.adapter.addTask(t);
           existingTasks.add(k);
+          added++;
+        }
+      }
+      for (const m of data.meta || []) {
+        if (m.key && !state.meta.some((x) => x.key === m.key)) {
+          await state.adapter.setMeta(m.key, m.value);
           added++;
         }
       }
