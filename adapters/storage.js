@@ -109,7 +109,16 @@ export const PRIORITIES = ["Urgent", "High", "Medium", "Low"];
 export const DOMAINS = ["Health", "Finance", "Admin", "Home", "Travel", "Learning", "Career", "Ideas", "Work"];
 export const EXPENSE_CATEGORIES = ["Food", "Groceries", "Fuel", "Transport", "Bills & Utilities", "Health", "Maintenance", "Shopping", "Subscriptions", "Travel", "Entertainment", "Other"];
 export const NEED_TIERS = ["Essential", "Lifestyle", "Occasion"];
-export const SPLIT_OWNERS = ["self", "receivable", "payable", "reimbursement"];
+export const SPLIT_OWNERS = ["self", "receivable", "payable", "reimbursement", "iou_repayment", "iou_received"];
+export function isIOUOwner(owner) {
+  return owner === "receivable" || owner === "payable" || owner === "reimbursement" || owner === "iou_repayment" || owner === "iou_received";
+}
+export function iouSignedAmount(s) {
+  const amt = Number(s?.amount || 0);
+  if (s?.owner === "receivable" || s?.owner === "iou_repayment") return amt;
+  if (s?.owner === "payable" || s?.owner === "reimbursement" || s?.owner === "iou_received") return -amt;
+  return 0;
+}
 export const ENTITY_KINDS = ["person", "company", "entity"];
 export const RELATIONSHIP_PRESETS = ["Self", "Spouse", "Parent", "Child", "Sibling", "Friend", "Colleague", "Landlord", "CA / Advisor", "Current Employer", "Past Employer", "Client", "Vendor", "Broker / Bank", "Household", "Govt / Tax"];
 export const LINK_TYPES = [

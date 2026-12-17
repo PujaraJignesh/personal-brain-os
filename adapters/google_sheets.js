@@ -586,8 +586,8 @@ export class GoogleSheetsAdapter {
     const key = personName.trim().toLowerCase();
     splits.forEach((s) => {
       const isOpen = (s.settled_status || "open") !== "settled";
-      if ((s.person || "").trim().toLowerCase() === key && isOpen && (s.owner === "receivable" || s.owner === "payable")) {
-        net += s.owner === "receivable" ? Number(s.amount || 0) : -Number(s.amount || 0);
+      if ((s.person || "").trim().toLowerCase() === key && isOpen && (s.owner === "receivable" || s.owner === "payable" || s.owner === "iou_repayment" || s.owner === "iou_received")) {
+        net += (s.owner === "receivable" || s.owner === "iou_repayment") ? Number(s.amount || 0) : -Number(s.amount || 0);
         s.settled_status = "settled";
       }
     });

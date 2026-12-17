@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=56";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=56";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=56";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=57";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=57";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=57";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1826,8 +1826,8 @@ function renderFinance(root) {
   const netWorth = balances.filter((a) => accountIncluded(a, "all")).reduce((s, a) => s + a.balance, 0);
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
   const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income").reduce((a, b) => a + b.amount, 0);
-  const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable" || s.owner === "reimbursement"));
-  const netIOU = openIOUs.reduce((s, x) => s + (x.owner === "receivable" ? x.amount : -x.amount), 0);
+  const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner));
+  const netIOU = openIOUs.reduce((s, x) => s + iouSignedAmount(x), 0);
   const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;
   const driftAlerts = state.accounts
     .map((a) => ({ acc: a, bad: getAccountCheckpointWindows(a.account_id).filter((w) => w.mismatch) }))
@@ -2209,7 +2209,7 @@ function renderFinance(root) {
     openIOUs.forEach((s) => {
       const p = (s.person || "Unspecified").trim();
       (byPerson[p] ||= { person: p, net: 0, items: [] });
-      byPerson[p].net += s.owner === "receivable" ? Number(s.amount || 0) : -Number(s.amount || 0);
+      byPerson[p].net += iouSignedAmount(s);
       byPerson[p].items.push(s);
     });
     const people = Object.values(byPerson).sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
@@ -2247,7 +2247,7 @@ function renderFinance(root) {
                   <div class="stack" style="gap:6px;">
                     ${p.items.map((it) => `
                       <div style="display:flex;justify-content:space-between;font-size:13px;border-bottom:1px solid var(--rule);padding-bottom:4px;">
-                        <span>${esc(it.date)} · ${esc(it.title)} <span class="tag tag-${esc(it.owner)}">${it.owner === "receivable" ? "+" : "-"}</span></span>
+                        <span>${esc(it.date)} · ${esc(it.title)} <span class="tag tag-${esc(it.owner)}">${iouSignedAmount(it) >= 0 ? "+" : "-"}</span></span>
                         <span class="num">${fmtINR(it.amount)}</span>
                       </div>`).join("")}
                   </div>
@@ -2871,8 +2871,8 @@ function renderPeople(root) {
                 const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
                 const incSum = linked.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
                 const expSum = linked.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
-                const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"))
-                  .reduce((a, b) => a + (b.owner === "receivable" ? Number(b.amount || 0) : -Number(b.amount || 0)), 0);
+                const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner))
+                  .reduce((a, b) => a + iouSignedAmount(b), 0);
                 const archived = (p.status || "active") === "archived";
                 return `
                   <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
@@ -2935,8 +2935,8 @@ function openPersonDetailDrawer(personId) {
   const linkedSplits = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
   const incSum = linkedSplits.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
   const expSum = linkedSplits.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
-  const iouNet = linkedSplits.filter((s) => (s.settled_status || "open") !== "settled" && (s.owner === "receivable" || s.owner === "payable"))
-    .reduce((a, b) => a + (b.owner === "receivable" ? Number(b.amount || 0) : -Number(b.amount || 0)), 0);
+  const iouNet = linkedSplits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner))
+    .reduce((a, b) => a + iouSignedAmount(b), 0);
 
   openDrawer(p.name, `
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -3396,8 +3396,12 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
           const seenSub = new Set();
           const subCats = activeCats.filter((c) => matchingIds.has(c.parent_id) && !seenSub.has(c.name) && seenSub.add(c.name));
           const ownerChoices = isIncome
-            ? [["self", "Income (Self)"], ["reimbursement", "Reimbursement (Settles IOU)"], ["payable", "Payable (Owed)"]]
-            : [["self", "Expense (Self)"], ["receivable", "Receivable (Paid for Other)"], ["payable", "Payable (Owed)"]];
+            ? [["self", "Income (Self)"], ["reimbursement", "Reimbursement (Settles IOU)"], ["iou_received", "IOU Received (Paid Back)"], ["payable", "Payable (Owed)"]]
+            : [["self", "Expense (Self)"], ["receivable", "Receivable (Paid for Other)"], ["iou_repayment", "IOU Repayment (Paying Back)"], ["payable", "Payable (Owed)"]];
+          const ownerTypeLabel = isReimb ? "Reimbursement (Not Income)"
+            : r.owner === "iou_repayment" ? "IOU Repayment (Paying Back)"
+            : r.owner === "iou_received" ? "IOU Received (Paid Back)"
+            : esc(r.owner);
           const activeTags = new Set((r.tags || "").split(",").map((x) => x.trim()).filter(Boolean));
           const activeGroups = state.groups.filter((g) => (g.status || "active") !== "archived");
           const relevantGroups = isSelf ? state.tagGroups.filter((g) => (g.status || "active") !== "archived" && (!g.suggested_categories || g.suggested_categories.split(",").map((c) => c.trim()).includes(r.category))) : [];
@@ -3420,7 +3424,7 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
             <div class="grid-3">
               ${isSelf && !isIncome
                 ? `<div class="form-row"><label>Need Tier</label><select data-f="need_tier">${NEED_TIERS.map((n) => `<option ${n === (r.need_tier || "Essential") ? "selected" : ""}>${n}</option>`).join("")}</select></div>`
-                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Type</label><input type="text" value="${isReimb ? "Reimbursement (Not Income)" : esc(r.owner)}" disabled /></div>`}
+                : isSelf ? `<div class="form-row"><label>Type</label><input type="text" value="Income" disabled /></div>` : `<div class="form-row"><label>Type</label><input type="text" value="${ownerTypeLabel}" disabled /></div>`}
               <div class="form-row"><label>${isIncome && isSelf ? "From / Entity (Company)" : "Person / Entity"}</label><select data-f="person">
                 <option value="">None</option>
                 ${activePeople.map((p) => `<option value="${esc(p.name)}" ${p.name === r.person ? "selected" : ""}>${esc(p.name)}${p.kind && p.kind !== "person" ? ` (${esc(p.kind)})` : ""}</option>`).join("")}
