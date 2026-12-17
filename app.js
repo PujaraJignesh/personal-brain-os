@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=59";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=59";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=59";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=60";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=60";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=60";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1731,8 +1731,12 @@ function getShortTermMonths() {
 function inferAssetClass(a) {
   if (a.asset_class) return a.asset_class;
   if (a.type === "credit_card") return "Credit Card";
-  if (a.type === "cash" || a.type === "wallet") return "Cash / Wallet";
+  if (a.type === "cash" || a.type === "wallet" || a.type === "platform") return "Cash / Wallet";
   if (a.type === "tax_asset") return "PPF / Tax Asset";
+  if (a.type === "fd") return "Fixed Deposit (FD)";
+  if (a.type === "rd") return "Recurring Deposit (RD)";
+  if (a.type === "demat") return "Demat";
+  if (a.type === "current") return "Current Account";
   if (a.type === "loan") return "Loan";
   if (a.type === "investment") return "Other";
   return "Savings / Bank";
@@ -1741,8 +1745,15 @@ function inferAssetClass(a) {
 function inferPurpose(a) {
   if (a.purpose) return a.purpose;
   if (a.type === "credit_card" || a.type === "loan") return "debt";
-  if (a.type === "investment" || a.type === "tax_asset") return "investment";
+  if (a.type === "fd" || a.type === "rd") return "saving";
+  if (a.type === "demat" || a.type === "investment" || a.type === "tax_asset") return "investment";
   return "operating";
+}
+
+function inferLiquidity(a) {
+  if (a.liquidity) return a.liquidity;
+  if (a.type === "fd" || a.type === "rd" || a.type === "tax_asset") return "locked";
+  return "liquid";
 }
 
 function getAccountHorizonInfo(a) {
@@ -1771,7 +1782,7 @@ function getAccountDimValue(a, dim) {
     const p = inferPurpose(a);
     return ACCOUNT_PURPOSES.find(([k]) => k === p)?.[1] || p;
   }
-  if (dim === "liquidity") return a.liquidity === "locked" ? "Locked" : "Liquid";
+  if (dim === "liquidity") return inferLiquidity(a) === "locked" ? "Locked" : "Liquid";
   if (dim === "horizon") return getAccountHorizonInfo(a).label;
   if (dim === "owner") return a.owner_person || "Self";
   return "Other";
@@ -1781,8 +1792,8 @@ function renderAccountsSection(balances) {
   const activeAccs = balances.filter((a) => a.status !== "closed");
   const savTotal = activeAccs.filter((a) => inferPurpose(a) === "saving").reduce((s, a) => s + a.balance, 0);
   const invTotal = activeAccs.filter((a) => inferPurpose(a) === "investment").reduce((s, a) => s + a.balance, 0);
-  const liqTotal = activeAccs.filter((a) => a.liquidity !== "locked" && inferPurpose(a) !== "debt").reduce((s, a) => s + a.balance, 0);
-  const lockTotal = activeAccs.filter((a) => a.liquidity === "locked").reduce((s, a) => s + a.balance, 0);
+  const liqTotal = activeAccs.filter((a) => inferLiquidity(a) !== "locked" && inferPurpose(a) !== "debt").reduce((s, a) => s + a.balance, 0);
+  const lockTotal = activeAccs.filter((a) => inferLiquidity(a) === "locked").reduce((s, a) => s + a.balance, 0);
   const stTotal = activeAccs.filter((a) => getAccountHorizonInfo(a).label === "Short-Term").reduce((s, a) => s + a.balance, 0);
   const ltTotal = activeAccs.filter((a) => getAccountHorizonInfo(a).label === "Long-Term").reduce((s, a) => s + a.balance, 0);
 
@@ -1835,7 +1846,7 @@ function renderAccountsSection(balances) {
     const filtered = pool.filter((a) => {
       if (a.status === "closed") return false;
       if (state.matrixPurposeFilter && inferPurpose(a) !== state.matrixPurposeFilter) return false;
-      if (state.matrixLiquidityFilter && (a.liquidity || "liquid") !== state.matrixLiquidityFilter) return false;
+      if (state.matrixLiquidityFilter && inferLiquidity(a) !== state.matrixLiquidityFilter) return false;
       if (state.matrixHorizonFilter && getAccountHorizonInfo(a).label !== state.matrixHorizonFilter) return false;
       return true;
     });
@@ -1948,14 +1959,13 @@ function renderAccountsSection(balances) {
               <span class="tag tag-Low">${esc(inferAssetClass(a))}${a.status === "closed" ? " · closed" : ""}</span>
             </div>
             <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;">
-              ${a.platform ? `<span><strong>${esc(a.platform)}</strong></span> · ` : ""}
-              <span>${esc(pur)}</span> · <span>${esc(liq)}</span>
-              ${hor.label !== "Open / No Maturity" ? ` · <span class="tag tag-${hor.label === "Short-Term" ? "Medium" : "Low"}" style="font-size:10.5px;">${esc(hor.label)}</span>` : ""}
+              ${a.platform ? `<span>Platform: <strong>${esc(a.platform)}</strong></span>` : ""}
+              ${a.platform && a.provider ? " · " : ""}
+              ${a.provider ? `<span>Provider: <strong>${esc(a.provider)}</strong></span>` : ""}
             </div>
             <div class="muted" style="font-size:11.5px;">Owner: <strong>${esc(a.owner_person || "Self")}</strong>${(a.exclude_net_worth === "true" || a.exclude_net_worth === true) ? ` · <span style="color:var(--soon);">Excluded from Net Worth</span>` : ""}</div>
             <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
             <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
-            ${a.maturity_date || a.interest_rate ? `<div class="muted" style="font-size:11.5px;">${a.interest_rate ? `${esc(a.interest_rate)}% p.a.` : ""}${a.interest_rate && a.maturity_date ? " · " : ""}${a.maturity_date ? esc(hor.detail) : ""}</div>` : ""}
             ${a.account_ref ? `<div class="muted" style="font-size:11.5px;">Ref/ID: <code>${esc(a.account_ref)}</code></div>` : ""}
             ${a.type === "credit_card" && a.credit_limit ? `<div class="muted">Limit: ${fmtINR(a.credit_limit)} · Due day ${esc(a.due_day || "—")}</div>` : ""}
             ${wins.length ? `<div class="muted" style="color:${bad.length ? "var(--over)" : "var(--ok)"};">${wins.length} checkpoint(s): ${bad.length ? `${bad.length} need entries` : "All OK"}</div>` : ""}
@@ -4073,79 +4083,48 @@ function renderOwnerOptions(selected = "Self") {
   return [...names].map((n) => `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n)}</option>`).join("");
 }
 
+function renderAccountTypeOptions(selected = "bank") {
+  const opts = [
+    ["bank", "Savings Bank"],
+    ["current", "Current Account"],
+    ["demat", "Demat"],
+    ["fd", "FD"],
+    ["rd", "RD"],
+    ["platform", "Platform / Wallet"],
+    ["credit_card", "Credit Card"],
+    ["cash", "Cash"],
+    ["tax_asset", "Tax Asset (PPF/EPF)"],
+    ["loan", "Loan"],
+    ["investment", "Investment (Other)"],
+  ];
+  return opts.map(([v, l]) => `<option value="${v}" ${v === selected ? "selected" : ""}>${l}</option>`).join("");
+}
+
 function renderAccountMetaFields(acc = {}) {
   const platforms = [...new Set(state.accounts.map((a) => (a.platform || "").trim()).filter(Boolean))].sort();
-  const assetCls = inferAssetClass(acc);
-  const purpose = inferPurpose(acc);
-  const liq = acc.liquidity || "liquid";
-  const bankAccs = state.accounts.filter((a) => a.status !== "closed" && a.account_id !== acc.account_id);
   return `
     <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
-    <div class="muted" style="font-size:12px;font-weight:600;">Multi-Dimensional Classification</div>
+    <div class="muted" style="font-size:12px;font-weight:600;">Custody &amp; Platform</div>
     <div class="grid-2">
-      <div class="form-row"><label>Platform (App / Facilitator)</label>
-        <input type="text" id="acMetaPlatform" list="acPlatformList" value="${esc(acc.platform || "")}" placeholder="e.g., Zerodha, Stable Money" />
+      <div class="form-row"><label>Platform (App / Interface)</label>
+        <input type="text" id="acMetaPlatform" list="acPlatformList" value="${esc(acc.platform || "")}" placeholder="e.g., Zerodha, Stable Money, iMobile" />
         <datalist id="acPlatformList">${platforms.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
       </div>
-      <div class="form-row"><label>Provider (Custodian / Bank / Depository)</label>
+      <div class="form-row"><label>Provider (Bank / Custodian / Depository)</label>
         <input type="text" id="acMetaProvider" value="${esc(acc.provider || "")}" placeholder="e.g., SBI, ICICI, CDSL, NSDL" />
-      </div>
-    </div>
-    <div class="grid-3">
-      <div class="form-row"><label>Asset Class</label>
-        <select id="acMetaAsset">${ACCOUNT_ASSET_CLASSES.map((c) => `<option value="${esc(c)}" ${c === assetCls ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
-      </div>
-      <div class="form-row"><label>Purpose</label>
-        <select id="acMetaPurpose">${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${esc(k)}" ${k === purpose ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      </div>
-      <div class="form-row"><label>Liquidity</label>
-        <select id="acMetaLiq">${ACCOUNT_LIQUIDITIES.map(([k, l]) => `<option value="${esc(k)}" ${k === liq ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      </div>
-    </div>
-    <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
-    <div class="muted" style="font-size:12px;font-weight:600;">Horizon &amp; Cash-Flow Metadata (Optional)</div>
-    <div class="grid-3">
-      <div class="form-row"><label>Duration (months)</label><input type="number" id="acMetaDur" value="${esc(acc.duration_months || "")}" placeholder="e.g., 60" /></div>
-      <div class="form-row"><label>Maturity / Lock-in End Date</label><input type="date" id="acMetaMat" value="${esc(acc.maturity_date || "")}" /></div>
-      <div class="form-row"><label>Interest Rate (% p.a.)</label><input type="number" step="0.01" id="acMetaRate" value="${esc(acc.interest_rate || "")}" placeholder="e.g., 8.5" /></div>
-    </div>
-    <div class="grid-3">
-      <div class="form-row"><label>Interest Type</label>
-        <select id="acMetaIntType">
-          <option value="compound" ${(acc.interest_type || "compound") === "compound" ? "selected" : ""}>Compound</option>
-          <option value="simple" ${acc.interest_type === "simple" ? "selected" : ""}>Simple (SI)</option>
-        </select>
-      </div>
-      <div class="form-row"><label>Payout / Compounding</label>
-        <select id="acMetaFreq">${PAYOUT_FREQS.map(([k, l]) => `<option value="${esc(k)}" ${k === (acc.payout_freq || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-      </div>
-      <div class="form-row"><label>Payout To Account</label>
-        <select id="acMetaPayoutAcc"><option value="">None</option>${bankAccs.map((b) => `<option value="${esc(b.account_id)}" ${b.account_id === acc.payout_account_id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>
       </div>
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
     <div class="muted" style="font-size:12px;font-weight:600;">Saved Account Details (Optional)</div>
-    <div class="form-row"><label>Account / Client / Demat ID</label><input type="text" id="acMetaRef" value="${esc(acc.account_ref || "")}" placeholder="e.g., A/C No., Zerodha Client ID, DP ID" /></div>
+    <div class="form-row"><label>Account / Client / Demat ID</label><input type="text" id="acMetaRef" value="${esc(acc.account_ref || "")}" placeholder="e.g., A/C No., Zerodha Client ID, BO/DP ID" /></div>
     <div class="form-row"><label>IFSC / UPI / Nominee / Notes</label><textarea id="acMetaDetails" rows="2" placeholder="IFSC, UPI ID, nominee, login notes...">${esc(acc.details || "")}</textarea></div>
   `;
 }
 
 function readAccountMetaFields() {
-  const dur = $("acMetaDur")?.value.trim() || "";
-  let mat = $("acMetaMat").value;
-  if (!mat && dur && Number(dur) > 0) mat = addMonthsISO(todayISO(), Number(dur));
   return {
     platform: $("acMetaPlatform").value.trim(),
     provider: $("acMetaProvider")?.value.trim() || "",
-    asset_class: $("acMetaAsset").value,
-    purpose: $("acMetaPurpose").value,
-    liquidity: $("acMetaLiq").value,
-    duration_months: dur,
-    maturity_date: mat,
-    interest_rate: $("acMetaRate").value.trim(),
-    interest_type: $("acMetaIntType")?.value || "compound",
-    payout_freq: $("acMetaFreq").value,
-    payout_account_id: $("acMetaPayoutAcc").value,
     account_ref: $("acMetaRef").value.trim(),
     details: $("acMetaDetails").value.trim(),
   };
@@ -4154,11 +4133,11 @@ function readAccountMetaFields() {
 function openNewAccountDrawer() {
   openDrawer("Add Account", `
     <div class="grid-2">
-      <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., Zerodha Coin (SIP)" /></div>
+      <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., CDSL Demat (Zerodha)" /></div>
       <div class="form-row"><label>Account Owner</label><select id="acOwner">${renderOwnerOptions("Self")}</select></div>
     </div>
     <div class="grid-3">
-      <div class="form-row"><label>Type</label><select id="acType"><option value="bank">Bank</option><option value="credit_card">Credit Card</option><option value="cash">Cash</option><option value="wallet">Wallet</option><option value="investment">Investment</option><option value="tax_asset">Tax Asset (PPF/ELSS)</option><option value="loan">Loan</option></select></div>
+      <div class="form-row"><label>Type</label><select id="acType">${renderAccountTypeOptions("bank")}</select></div>
       <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="acOpen" value="0" /></div>
       <div class="form-row"><label>Check-in Cadence</label><select id="acCad">${CHECKIN_CADENCES.map((c) => `<option ${c === "weekly" ? "selected" : ""}>${c}</option>`).join("")}</select></div>
     </div>
@@ -4699,8 +4678,11 @@ function openEditAccountDrawer(accountId) {
       <div class="form-row"><label>Account Name</label><input type="text" id="eaName" value="${esc(acc.name)}" /></div>
       <div class="form-row"><label>Account Owner</label><select id="eaOwner">${renderOwnerOptions(acc.owner_person || "Self")}</select></div>
     </div>
-    <div class="grid-3">
+    <div class="grid-2">
+      <div class="form-row"><label>Type</label><select id="eaType">${renderAccountTypeOptions(acc.type || "bank")}</select></div>
       <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="eaOpen" value="${esc(acc.opening_balance || 0)}" /></div>
+    </div>
+    <div class="grid-2">
       <div class="form-row"><label>Check-in Cadence</label><select id="eaCad">${CHECKIN_CADENCES.map((c) => `<option ${c === (acc.checkin_cadence || "off") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
       <div class="form-row"><label>Status</label><select id="eaStatus"><option value="active" ${acc.status === "active" ? "selected" : ""}>active</option><option value="closed" ${acc.status === "closed" ? "selected" : ""}>closed</option></select></div>
     </div>
@@ -4711,6 +4693,7 @@ function openEditAccountDrawer(accountId) {
   $("eaSave").onclick = async () => {
     await state.adapter.updateAccount(accountId, {
       name: $("eaName").value.trim(),
+      type: $("eaType").value,
       owner_person: $("eaOwner").value,
       opening_balance: Number($("eaOpen").value || 0),
       checkin_cadence: $("eaCad").value,
