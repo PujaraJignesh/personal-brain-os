@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=58";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=58";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=58";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=59";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=59";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=59";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -46,6 +46,10 @@ const state = {
   repAccount: "",
   repOwner: "",
   repNeed: "",
+  repCategory: "",
+  repSubcategory: "",
+  repTag: "",
+  repSortBy: "amount", // amount | count
   repBy: "category", // category | subcategory | need_tier | merchant | account | group | tag:<name>
   repDrillKey: null,
   inbox: [],
@@ -1052,6 +1056,12 @@ function renderFinanceReports() {
     if (s.date < fromD || s.date > toD) return false;
     if (state.repGroup && s.group_id !== state.repGroup) return false;
     if (state.repNeed && (s.need_tier || "Essential") !== state.repNeed) return false;
+    if (state.repCategory && (s.category || "Other") !== state.repCategory) return false;
+    if (state.repSubcategory && (s.subcategory || "") !== state.repSubcategory) return false;
+    if (state.repTag) {
+      const tags = (s.tags || "").split(",").map((x) => x.trim()).filter(Boolean);
+      if (!tags.includes(state.repTag)) return false;
+    }
     const t = txnMap[s.txn_id] || {};
     if (state.repAccount && t.account_id !== state.repAccount) return false;
     if (state.repOwner) {
@@ -1060,6 +1070,10 @@ function renderFinanceReports() {
     }
     return true;
   });
+
+  const repCats = [...new Set(state.splits.filter((s) => s.owner === "self").map((s) => s.category || "Other"))].sort();
+  const repSubcats = [...new Set(state.splits.filter((s) => s.owner === "self" && (!state.repCategory || (s.category || "Other") === state.repCategory)).map((s) => s.subcategory).filter(Boolean))].sort();
+  const repTagOpts = [...new Set(state.splits.flatMap((s) => (s.tags || "").split(",").map((x) => x.trim()).filter(Boolean)))].sort();
 
   const total = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
   const buckets = {};
@@ -1087,8 +1101,12 @@ function renderFinanceReports() {
     }
   });
 
-  const sorted = Object.values(buckets).sort((a, b) => b.total - a.total);
-  const maxVal = Math.max(1, ...sorted.map((b) => b.total));
+  const sorted = Object.values(buckets).sort((a, b) =>
+    state.repSortBy === "count"
+      ? (b.items.length - a.items.length || b.total - a.total)
+      : b.total - a.total
+  );
+  const maxVal = Math.max(1, ...sorted.map((b) => (state.repSortBy === "count" ? b.items.length : b.total)));
   const drillItems = state.repDrillKey && buckets[state.repDrillKey] ? buckets[state.repDrillKey].items : [];
 
   return `
@@ -1132,6 +1150,26 @@ function renderFinanceReports() {
           </div>
         </div>
         <div class="grid-3">
+          <div class="form-row"><label>Category</label>
+            <select id="repCategory">
+              <option value="">All Categories</option>
+              ${repCats.map((c) => `<option value="${esc(c)}" ${state.repCategory === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row"><label>Subcategory</label>
+            <select id="repSubcategory">
+              <option value="">All Subcategories</option>
+              ${repSubcats.map((sc) => `<option value="${esc(sc)}" ${state.repSubcategory === sc ? "selected" : ""}>${esc(sc)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-row"><label>Tag (Channel / Platform / Meal)</label>
+            <select id="repTag">
+              <option value="">All Tags</option>
+              ${repTagOpts.map((tg) => `<option value="${esc(tg)}" ${state.repTag === tg ? "selected" : ""}>${esc(tg)}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+        <div class="grid-3">
           <div class="form-row"><label>Need Tier</label>
             <select id="repNeed">
               <option value="">All Tiers</option>
@@ -1144,8 +1182,14 @@ function renderFinanceReports() {
               ${getAccountOwners().map((o) => `<option value="${esc(o)}" ${state.repOwner === o ? "selected" : ""}>${esc(o)}</option>`).join("")}
             </select>
           </div>
-          <div class="form-row" style="justify-content:flex-end;">
-            <button class="btn btn-outline btn-sm" id="repExportCsv">Export Filtered CSV</button>
+          <div class="form-row"><label>Sort Bars By</label>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="repSortBy" style="flex:1;">
+                <option value="amount" ${state.repSortBy === "amount" ? "selected" : ""}>Total ₹</option>
+                <option value="count" ${state.repSortBy === "count" ? "selected" : ""}>Count (Orders / Visits)</option>
+              </select>
+              <button class="btn btn-outline btn-sm" id="repExportCsv">CSV</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1157,12 +1201,16 @@ function renderFinanceReports() {
         </div>
         ${sorted.length === 0 ? `<p class="muted">No matching self-spend entries in this period.</p>` : `
           <div class="stack" style="gap:8px;">
-            ${sorted.map((b) => `
+            ${sorted.map((b) => {
+              const barVal = state.repSortBy === "count" ? b.items.length : b.total;
+              const avg = b.items.length ? b.total / b.items.length : 0;
+              return `
               <div class="bar-row clickable" data-rdrill="${esc(b.key)}" style="padding:4px 0;">
                 <strong>${esc(b.key)}</strong>
-                <div class="bar-track"><div class="bar-fill" style="width:${Math.round((b.total / maxVal) * 100)}%;"></div></div>
-                <span class="num">${fmtINR(b.total)} (${total > 0 ? Math.round((b.total / total) * 100) : 0}%)</span>
-              </div>`).join("")}
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.round((barVal / maxVal) * 100)}%;"></div></div>
+                <span class="num">${b.items.length}x · ${fmtINR(b.total)} (${total > 0 ? Math.round((b.total / total) * 100) : 0}%) <span class="muted" style="font-size:11px;">avg ${fmtINR(avg)}</span></span>
+              </div>`;
+            }).join("")}
           </div>`}
       </div>
 
@@ -1264,8 +1312,47 @@ function isHoldingEntity(p) {
   return pr.is_holding === "true" || pr.is_holding === true || Boolean(pr.purchase_value || pr.maturity_date || pr.asset_class);
 }
 
+function computeHoldingStats(entityId) {
+  const p = state.people.find((x) => x.person_id === entityId);
+  const pr = parseEntityProps(p);
+  const lots = [];
+  const seenTxn = new Set();
+  state.splits.forEach((s) => {
+    if (s.holding_entity_id !== entityId) return;
+    const t = state.txns.find((x) => x.txn_id === s.txn_id);
+    const isBuy = t ? t.direction === "debit" : true;
+    lots.push({ date: s.date, amount: Number(s.amount || 0), units: Number(s.units || 0), isBuy, desc: s.title, txn_id: s.txn_id });
+    seenTxn.add(s.txn_id);
+  });
+  state.txns.forEach((t) => {
+    if (t.holding_entity_id !== entityId || seenTxn.has(t.txn_id)) return;
+    const isBuy = t.direction === "debit";
+    lots.push({ date: t.date, amount: Number(t.amount || 0), units: Number(t.units || 0), isBuy, desc: t.raw_description, txn_id: t.txn_id });
+  });
+  lots.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  let boughtUnits = 0, boughtAmt = 0, netUnits = 0, netInvested = 0;
+  lots.forEach((l) => {
+    if (l.isBuy) {
+      boughtUnits += l.units;
+      boughtAmt += l.amount;
+      netUnits += l.units;
+      netInvested += l.amount;
+    } else {
+      netUnits -= l.units;
+      netInvested -= l.amount;
+    }
+  });
+  const avgPrice = boughtUnits > 0 ? Math.round((boughtAmt / boughtUnits) * 100) / 100 : 0;
+  const currentNav = Number(pr.current_nav || 0);
+  const fallbackVal = Number(pr.current_value || pr.purchase_value || 0) || netInvested;
+  const currentVal = currentNav > 0 && netUnits > 0 ? Math.round(netUnits * currentNav * 100) / 100 : fallbackVal;
+  const costBasis = boughtUnits > 0 && netUnits > 0 ? Math.round(avgPrice * netUnits * 100) / 100 : (Number(pr.purchase_value || 0) || netInvested);
+  return { lots, totalUnits: Math.round(netUnits * 10000) / 10000, avgPrice, totalInvested: costBasis, currentNav, currentVal, pnl: Math.round((currentVal - costBasis) * 100) / 100 };
+}
+
 function entityToDimItem(p) {
   const pr = parseEntityProps(p);
+  const stats = computeHoldingStats(p.person_id);
   return {
     _isEntity: true,
     person_id: p.person_id,
@@ -1273,15 +1360,18 @@ function entityToDimItem(p) {
     name: p.name,
     type: "investment",
     status: p.status || "active",
-    balance: Number(pr.current_value || pr.purchase_value || 0),
-    purchase_value: Number(pr.purchase_value || 0),
+    balance: stats.currentVal,
+    purchase_value: stats.totalInvested || Number(pr.purchase_value || 0),
     purchase_date: pr.purchase_date || "",
     platform: pr.platform || "",
+    provider: pr.provider || "",
     asset_class: pr.asset_class || "Other",
     purpose: pr.purpose || "investment",
     liquidity: pr.liquidity || "locked",
     maturity_date: pr.maturity_date || "",
     interest_rate: pr.interest_rate || "",
+    interest_type: pr.interest_type || "compound",
+    duration_months: pr.duration_months || "",
     payout_freq: pr.payout_freq || "",
     payout_account_id: pr.payout_account_id || "",
     linked_account_id: pr.linked_account_id || "",
@@ -1353,7 +1443,11 @@ function renderCashFlowForecast(balances) {
       let matAmt = P;
       if (freq === "cumulative" && P > 0 && rate > 0 && inst.anchor) {
         const yrs = Math.max(0, (new Date(mat + "T00:00:00") - new Date(inst.anchor + "T00:00:00")) / (365.25 * 86400000));
-        matAmt = Math.round((P + P * rate * yrs) * 100) / 100;
+        if ((inst.interest_type || "compound") === "simple") {
+          matAmt = Math.round((P + P * rate * yrs) * 100) / 100;
+        } else {
+          matAmt = Math.round((P * Math.pow(1 + rate / 4, 4 * yrs)) * 100) / 100;
+        }
       }
       events.push({
         date: mat,
@@ -1595,6 +1689,40 @@ function openGoalDrawer(goalId = null) {
   };
 }
 
+function getDismissedXferData() {
+  const fromMeta = state.meta.find((m) => m.key === "pbos_dismissed_xfer")?.value;
+  let parsed = null;
+  if (fromMeta) {
+    try { parsed = JSON.parse(fromMeta); } catch {}
+  }
+  if (!parsed) {
+    try { parsed = JSON.parse(localStorage.getItem("pbos_dismissed_xfer") || "null"); } catch {}
+  }
+  const legacyPairs = JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]");
+  return {
+    pairs: new Set([...(parsed?.pairs || []), ...legacyPairs]),
+    sigs: new Set(parsed?.sigs || []),
+    notXfer: new Set(parsed?.notXfer || []),
+  };
+}
+
+function getXferSig(d, c) {
+  return `${normTxnDesc(d)}|${d.account_id}|${Number(d.amount || 0).toFixed(2)}|${normTxnDesc(c)}|${c.account_id}`;
+}
+
+async function saveDismissedXferData(data) {
+  const payload = JSON.stringify({
+    pairs: [...data.pairs],
+    sigs: [...data.sigs],
+    notXfer: [...data.notXfer],
+  });
+  localStorage.setItem("pbos_dismissed_xfer", payload);
+  await state.adapter.setMeta("pbos_dismissed_xfer", payload);
+  const idx = state.meta.findIndex((m) => m.key === "pbos_dismissed_xfer");
+  if (idx >= 0) state.meta[idx].value = payload;
+  else state.meta.push({ key: "pbos_dismissed_xfer", value: payload });
+}
+
 function getShortTermMonths() {
   const n = Number(localStorage.getItem("pbos_short_term_months") || 12);
   return Number.isFinite(n) && n > 0 ? n : 12;
@@ -1637,6 +1765,7 @@ function getAccountHorizonInfo(a) {
 
 function getAccountDimValue(a, dim) {
   if (dim === "platform") return (a.platform || "").trim() || "Unassigned";
+  if (dim === "provider") return (a.provider || "").trim() || "Unassigned";
   if (dim === "asset_class") return inferAssetClass(a);
   if (dim === "purpose") {
     const p = inferPurpose(a);
@@ -1675,6 +1804,7 @@ function renderAccountsSection(balances) {
   if (state.accountsView === "matrix") {
     const dims = [
       ["platform", "Platform"],
+      ["provider", "Provider (Custodian)"],
       ["asset_class", "Asset Class"],
       ["purpose", "Purpose (Saving / Inv)"],
       ["liquidity", "Liquid vs Locked"],
@@ -1684,11 +1814,24 @@ function renderAccountsSection(balances) {
     const holdingItems = state.people
       .filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p))
       .map(entityToDimItem);
+    const linkedAccIds = new Set(holdingItems.map((h) => h.linked_account_id).filter(Boolean));
+    const combinedPool = [...holdingItems];
+    balances.forEach((a) => {
+      if (!linkedAccIds.has(a.account_id)) {
+        combinedPool.push(a);
+      } else {
+        const linkedSum = holdingItems.filter((h) => h.linked_account_id === a.account_id).reduce((s, h) => s + h.balance, 0);
+        const rem = Math.round((a.balance - linkedSum) * 100) / 100;
+        if (Math.abs(rem) >= 1) {
+          combinedPool.push({ ...a, name: `${a.name} (Unallocated)`, balance: rem });
+        }
+      }
+    });
     const pool = state.matrixSource === "accounts"
       ? balances
       : state.matrixSource === "holdings"
         ? holdingItems
-        : [...balances, ...holdingItems];
+        : combinedPool;
     const filtered = pool.filter((a) => {
       if (a.status === "closed") return false;
       if (state.matrixPurposeFilter && inferPurpose(a) !== state.matrixPurposeFilter) return false;
@@ -1974,10 +2117,10 @@ function renderFinance(root) {
       }).join("");
     }
 
-    const dismissedPairs = new Set(JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]"));
+    const dismissed = getDismissedXferData();
     const transferSuggestions = [];
-    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
-    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
+    const pendingDebs = state.txns.filter((t) => !t.transfer_ref && !dismissed.notXfer.has(t.txn_id) && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
+    const pendingCreds = state.txns.filter((t) => !t.transfer_ref && !dismissed.notXfer.has(t.txn_id) && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
     const usedCred = new Set();
     pendingDebs.forEach((d) => {
       const dMs = new Date((d.date || "") + "T00:00:00").getTime();
@@ -1986,7 +2129,7 @@ function renderFinance(root) {
         if (Math.abs(Number(c.amount) - Number(d.amount)) >= 0.01) return false;
         const cMs = new Date((c.date || "") + "T00:00:00").getTime();
         if (Math.abs(cMs - dMs) > 2 * 86400000) return false;
-        return !dismissedPairs.has(`${d.txn_id}|${c.txn_id}`);
+        return !dismissed.pairs.has(`${d.txn_id}|${c.txn_id}`) && !dismissed.sigs.has(getXferSig(d, c));
       });
       if (match) {
         usedCred.add(match.txn_id);
@@ -2052,6 +2195,7 @@ function renderFinance(root) {
                 <button class="btn btn-outline btn-sm" data-rev-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Review</button>
                 <button class="btn btn-primary btn-sm" data-app-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Approve</button>
                 <button class="btn btn-ghost btn-sm" data-rej-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Reject</button>
+                <button class="btn btn-ghost btn-sm" data-not-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}" title="Never suggest these transactions as a transfer">Not Transfer</button>
               </span>
             </div>`).join("")}
         </div>` : ""}
@@ -2409,11 +2553,25 @@ function renderFinance(root) {
     };
   });
   root.querySelectorAll("[data-rej-xfer]").forEach((b) => {
-    b.onclick = () => {
-      const key = b.dataset.rejXfer;
-      const arr = JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]");
-      if (!arr.includes(key)) arr.push(key);
-      localStorage.setItem("pbos_dismissed_xfer_pairs", JSON.stringify(arr));
+    b.onclick = async () => {
+      const [debId, credId] = b.dataset.rejXfer.split("|");
+      const d = state.txns.find((t) => t.txn_id === debId);
+      const c = state.txns.find((t) => t.txn_id === credId);
+      const dis = getDismissedXferData();
+      dis.pairs.add(`${debId}|${credId}`);
+      if (d && c) dis.sigs.add(getXferSig(d, c));
+      await saveDismissedXferData(dis);
+      render();
+    };
+  });
+  root.querySelectorAll("[data-not-xfer]").forEach((b) => {
+    b.onclick = async () => {
+      const [debId, credId] = b.dataset.notXfer.split("|");
+      const dis = getDismissedXferData();
+      dis.notXfer.add(debId);
+      dis.notXfer.add(credId);
+      await saveDismissedXferData(dis);
+      toast("Excluded from future transfer suggestions");
       render();
     };
   });
@@ -2480,6 +2638,10 @@ function renderFinance(root) {
   if ($("repAccount")) $("repAccount").onchange = (e) => { state.repAccount = e.target.value; state.repDrillKey = null; render(); };
   if ($("repOwner")) $("repOwner").onchange = (e) => { state.repOwner = e.target.value; state.repDrillKey = null; render(); };
   if ($("repNeed")) $("repNeed").onchange = (e) => { state.repNeed = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repCategory")) $("repCategory").onchange = (e) => { state.repCategory = e.target.value; state.repSubcategory = ""; state.repDrillKey = null; render(); };
+  if ($("repSubcategory")) $("repSubcategory").onchange = (e) => { state.repSubcategory = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repTag")) $("repTag").onchange = (e) => { state.repTag = e.target.value; state.repDrillKey = null; render(); };
+  if ($("repSortBy")) $("repSortBy").onchange = (e) => { state.repSortBy = e.target.value; render(); };
   root.querySelectorAll("[data-rdrill]").forEach((el) => { el.onclick = () => { state.repDrillKey = el.dataset.rdrill; render(); }; });
   if ($("repClearDrill")) $("repClearDrill").onclick = () => { state.repDrillKey = null; render(); };
   if ($("repExportCsv")) $("repExportCsv").onclick = () => {
@@ -2968,16 +3130,33 @@ function openPersonDetailDrawer(personId) {
           </div>
           ${hold ? `
             ${pr.platform ? `<div>🏛 <strong>Platform:</strong> ${esc(pr.platform)}</div>` : ""}
+            ${pr.provider ? `<div>🏦 <strong>Provider (Custodian/Issuer):</strong> ${esc(pr.provider)}</div>` : ""}
             ${pr.asset_class ? `<div>📦 <strong>Asset Class:</strong> ${esc(pr.asset_class)}</div>` : ""}
             ${pr.linked_account_id ? `<div>🔗 <strong>Linked Account:</strong> ${esc(accMap[pr.linked_account_id] || pr.linked_account_id)}</div>` : ""}
             ${pr.purpose || pr.liquidity ? `<div>🧭 <strong>Classification:</strong> ${esc(pr.purpose || "investment")} · ${esc(pr.liquidity || "locked")}</div>` : ""}
             ${pr.purchase_date || pr.purchase_value ? `<div>💰 <strong>Purchase:</strong> ${pr.purchase_value ? fmtINR(pr.purchase_value) : "—"}${pr.purchase_date ? ` on ${esc(pr.purchase_date)}` : ""}</div>` : ""}
             ${pr.current_value ? `<div>📈 <strong>Current Value:</strong> ${fmtINR(pr.current_value)}</div>` : ""}
-            ${pr.interest_rate || pr.payout_freq ? `<div>📊 <strong>Yield:</strong> ${pr.interest_rate ? `${esc(pr.interest_rate)}% p.a.` : "—"}${pr.payout_freq ? ` · ${esc(pr.payout_freq)}` : ""}</div>` : ""}
+            ${pr.interest_rate || pr.payout_freq ? `<div>📊 <strong>Yield:</strong> ${pr.interest_rate ? `${esc(pr.interest_rate)}% p.a.` : "—"}${pr.interest_type ? ` (${esc(pr.interest_type)})` : ""}${pr.payout_freq ? ` · ${esc(pr.payout_freq)}` : ""}</div>` : ""}
+            ${pr.duration_months ? `<div>⏱ <strong>Duration:</strong> ${esc(pr.duration_months)} months</div>` : ""}
             ${pr.maturity_date ? `<div>📅 <strong>Maturity:</strong> ${esc(hor.detail)}</div>` : ""}
             ${pr.payout_account_id ? `<div>🏦 <strong>Payout To:</strong> ${esc(accMap[pr.payout_account_id] || pr.payout_account_id)}</div>` : ""}
           ` : ""}
           ${custom.map((c) => `<div>🏷 <strong>${esc(c.key)}:</strong> ${esc(c.value)}</div>`).join("")}
+        </div>`;
+    })()}
+    ${(() => {
+      const stats = computeHoldingStats(personId);
+      if (!stats.lots.length && !stats.currentNav) return "";
+      return `
+        <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12.5px;gap:6px;">
+          <strong>Holdings &amp; Lots (${stats.lots.length})</strong>
+          <div>Units: <strong>${stats.totalUnits}</strong> · Avg Price: <strong>${fmtINR(stats.avgPrice)}</strong> · Invested: <strong>${fmtINR(stats.totalInvested)}</strong></div>
+          ${stats.currentNav ? `<div>NAV: ${fmtINR(stats.currentNav)} · Current: <strong>${fmtINR(stats.currentVal)}</strong> · P&amp;L: <strong style="color:${stats.pnl >= 0 ? "var(--ok)" : "var(--over)"};">${stats.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.pnl))}</strong></div>` : ""}
+          ${stats.lots.slice(-6).reverse().map((l) => `
+            <div class="clickable" data-open-txn-ent="${esc(l.txn_id)}" style="display:flex;justify-content:space-between;font-size:11.5px;border-top:1px solid var(--rule);padding-top:4px;">
+              <span>${esc(l.date)} · ${l.isBuy ? "Buy" : "Sell"} ${l.units ? `${l.units}u` : ""}</span>
+              <span class="num">${fmtINR(l.amount)}</span>
+            </div>`).join("")}
         </div>`;
     })()}
     <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
@@ -3023,7 +3202,28 @@ function openPersonDetailDrawer(personId) {
     <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
       <strong>Finance Summary:</strong> Income ${fmtINR(incSum)} · Spend ${fmtINR(expSum)} · Open IOU ${iouNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}
     </div>
+    ${(() => {
+      const lGoals = state.goals.filter((g) => (g.linked_entity_ids || "").split(",").includes(personId));
+      const lTasks = state.tasks.filter((t) => t.status !== "done" && `${t.title} ${t.project}`.toLowerCase().includes(p.name.trim().toLowerCase()));
+      const recentSplits = linkedSplits.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 6);
+      if (!lGoals.length && !lTasks.length && !recentSplits.length) return "";
+      return `
+        <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12px;gap:6px;">
+          <strong>Unified Activity &amp; Links</strong>
+          ${lGoals.length ? `<div>🎯 <strong>Goals:</strong> ${lGoals.map((g) => esc(g.name)).join(", ")}</div>` : ""}
+          ${lTasks.length ? `<div>✅ <strong>Open Tasks (${lTasks.length}):</strong> ${lTasks.slice(0, 4).map((t) => esc(t.title)).join(" · ")}</div>` : ""}
+          ${recentSplits.map((s) => `
+            <div class="clickable" data-open-txn-ent="${esc(s.txn_id)}" style="display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:4px;">
+              <span>${esc(s.date)} · ${esc(s.title)}</span>
+              <span class="num">${fmtINR(s.amount)}</span>
+            </div>`).join("")}
+        </div>`;
+    })()}
   `);
+
+  $("drawerBody").querySelectorAll("[data-open-txn-ent]").forEach((el) => {
+    el.onclick = () => openSplitDrawer(el.dataset.openTxnEnt);
+  });
 
   $("pdEdit").onclick = () => openEditPersonDrawer(personId);
   $("pdFocusTree").onclick = () => {
@@ -3439,6 +3639,13 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
               </select></div>
               <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             </div>
+            <div class="grid-2">
+              <div class="form-row"><label>Holding Entity (optional)</label><select data-f="holding_entity_id">
+                <option value="">None</option>
+                ${activePeople.filter((p) => p.kind === "entity" || isHoldingEntity(p)).map((p) => `<option value="${esc(p.person_id)}" ${p.person_id === r.holding_entity_id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+              </select></div>
+              <div class="form-row"><label>Units (optional)</label><input type="number" step="0.0001" data-f="units" value="${esc(r.units || "")}" placeholder="e.g., 42" /></div>
+            </div>
             ${addingPersonIdx === idx ? `
               <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px;background:var(--surface);border:1px solid var(--rule);border-radius:6px;">
                 <input type="text" id="newPerInlineName" placeholder="Person / company / entity name..." style="flex:2;min-width:140px;" />
@@ -3683,15 +3890,25 @@ function openReviewTransferDrawer(debId, credId) {
       </select>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
+      <button class="btn btn-ghost" id="rvXferNot">Not a Transfer</button>
       <button class="btn btn-ghost" id="rvXferRej">Reject Match</button>
       <button class="btn btn-primary" id="rvXferApp">Approve &amp; Link Transfer</button>
     </div>
   `);
-  $("rvXferRej").onclick = () => {
-    const key = `${debId}|${credId}`;
-    const arr = JSON.parse(localStorage.getItem("pbos_dismissed_xfer_pairs") || "[]");
-    if (!arr.includes(key)) arr.push(key);
-    localStorage.setItem("pbos_dismissed_xfer_pairs", JSON.stringify(arr));
+  $("rvXferNot").onclick = async () => {
+    const dis = getDismissedXferData();
+    dis.notXfer.add(debId);
+    dis.notXfer.add(credId);
+    await saveDismissedXferData(dis);
+    closeDrawer();
+    toast("Excluded from future transfer suggestions");
+    render();
+  };
+  $("rvXferRej").onclick = async () => {
+    const dis = getDismissedXferData();
+    dis.pairs.add(`${debId}|${credId}`);
+    dis.sigs.add(getXferSig(deb, cred));
+    await saveDismissedXferData(dis);
     closeDrawer();
     toast("Match rejected");
     render();
@@ -3766,6 +3983,15 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
         ${targets.map((a) => `<option value="${esc(a.account_id)}">${esc(a.name)} (${esc(a.type)})</option>`).join("")}
       </select>
     </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Holding Entity (optional)</label>
+        <select id="cxHoldEnt">
+          <option value="">None</option>
+          ${state.people.filter((p) => (p.status || "active") !== "archived" && (p.kind === "entity" || isHoldingEntity(p))).map((p) => `<option value="${esc(p.person_id)}">${esc(p.name)}</option>`).join("")}
+        </select>
+      </div>
+      <div class="form-row"><label>Units (optional)</label><input type="number" step="0.0001" id="cxUnits" placeholder="e.g., 42" /></div>
+    </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button class="btn btn-outline" id="cxBack">Back</button>
       <button class="btn btn-primary" id="cxSave">Link Transfer</button>
@@ -3799,6 +4025,8 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
     }
     const targetId = $("cxTarget").value;
     if (!targetId) return toast("Select a target account");
+    const holdEntId = $("cxHoldEnt")?.value || "";
+    const holdUnits = $("cxUnits")?.value.trim() || "";
     const batch = applyBulkXfer ? [txn, ...bulkList] : [txn];
     const counterparts = batch.map((src) => {
       const srcOpp = src.direction === "debit" ? "credit" : "debit";
@@ -3817,6 +4045,8 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
           reconcile_status: "ignored",
           type: xType,
           transfer_ref: src.txn_id,
+          holding_entity_id: holdEntId,
+          units: holdUnits,
         },
       };
     });
@@ -3827,7 +4057,7 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
     }
     await state.adapter.addBankTransactionsBatch(counterparts.map((x) => x.cp));
     for (const { src, cp } of counterparts) {
-      await state.adapter.updateBankTransaction(src.txn_id, { reconcile_status: "ignored", type: xType, transfer_ref: cp.txn_id });
+      await state.adapter.updateBankTransaction(src.txn_id, { reconcile_status: "ignored", type: xType, transfer_ref: cp.txn_id, holding_entity_id: holdEntId, units: holdUnits });
     }
     if (fromSelection) state.selectedTxns.clear();
     closeDrawer();
@@ -3853,15 +4083,18 @@ function renderAccountMetaFields(acc = {}) {
     <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
     <div class="muted" style="font-size:12px;font-weight:600;">Multi-Dimensional Classification</div>
     <div class="grid-2">
-      <div class="form-row"><label>Platform / Institution</label>
-        <input type="text" id="acMetaPlatform" list="acPlatformList" value="${esc(acc.platform || "")}" placeholder="e.g., Zerodha, Stable Money, ICICI" />
+      <div class="form-row"><label>Platform (App / Facilitator)</label>
+        <input type="text" id="acMetaPlatform" list="acPlatformList" value="${esc(acc.platform || "")}" placeholder="e.g., Zerodha, Stable Money" />
         <datalist id="acPlatformList">${platforms.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
       </div>
+      <div class="form-row"><label>Provider (Custodian / Bank / Depository)</label>
+        <input type="text" id="acMetaProvider" value="${esc(acc.provider || "")}" placeholder="e.g., SBI, ICICI, CDSL, NSDL" />
+      </div>
+    </div>
+    <div class="grid-3">
       <div class="form-row"><label>Asset Class</label>
         <select id="acMetaAsset">${ACCOUNT_ASSET_CLASSES.map((c) => `<option value="${esc(c)}" ${c === assetCls ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
       </div>
-    </div>
-    <div class="grid-2">
       <div class="form-row"><label>Purpose</label>
         <select id="acMetaPurpose">${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${esc(k)}" ${k === purpose ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
       </div>
@@ -3871,11 +4104,18 @@ function renderAccountMetaFields(acc = {}) {
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
     <div class="muted" style="font-size:12px;font-weight:600;">Horizon &amp; Cash-Flow Metadata (Optional)</div>
-    <div class="grid-2">
+    <div class="grid-3">
+      <div class="form-row"><label>Duration (months)</label><input type="number" id="acMetaDur" value="${esc(acc.duration_months || "")}" placeholder="e.g., 60" /></div>
       <div class="form-row"><label>Maturity / Lock-in End Date</label><input type="date" id="acMetaMat" value="${esc(acc.maturity_date || "")}" /></div>
       <div class="form-row"><label>Interest Rate (% p.a.)</label><input type="number" step="0.01" id="acMetaRate" value="${esc(acc.interest_rate || "")}" placeholder="e.g., 8.5" /></div>
     </div>
-    <div class="grid-2">
+    <div class="grid-3">
+      <div class="form-row"><label>Interest Type</label>
+        <select id="acMetaIntType">
+          <option value="compound" ${(acc.interest_type || "compound") === "compound" ? "selected" : ""}>Compound</option>
+          <option value="simple" ${acc.interest_type === "simple" ? "selected" : ""}>Simple (SI)</option>
+        </select>
+      </div>
       <div class="form-row"><label>Payout / Compounding</label>
         <select id="acMetaFreq">${PAYOUT_FREQS.map(([k, l]) => `<option value="${esc(k)}" ${k === (acc.payout_freq || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
       </div>
@@ -3891,13 +4131,19 @@ function renderAccountMetaFields(acc = {}) {
 }
 
 function readAccountMetaFields() {
+  const dur = $("acMetaDur")?.value.trim() || "";
+  let mat = $("acMetaMat").value;
+  if (!mat && dur && Number(dur) > 0) mat = addMonthsISO(todayISO(), Number(dur));
   return {
     platform: $("acMetaPlatform").value.trim(),
+    provider: $("acMetaProvider")?.value.trim() || "",
     asset_class: $("acMetaAsset").value,
     purpose: $("acMetaPurpose").value,
     liquidity: $("acMetaLiq").value,
-    maturity_date: $("acMetaMat").value,
+    duration_months: dur,
+    maturity_date: mat,
     interest_rate: $("acMetaRate").value.trim(),
+    interest_type: $("acMetaIntType")?.value || "compound",
     payout_freq: $("acMetaFreq").value,
     payout_account_id: $("acMetaPayoutAcc").value,
     account_ref: $("acMetaRef").value.trim(),
@@ -4223,10 +4469,13 @@ function renderEntityPropsEditor(props = {}, kind = "person") {
       Financial Holding / Instrument (Bond, FD, RD, MF, Stock, Policy)
     </label>
     <div id="entHoldPane" class="stack ${isHold || kind === "entity" ? "" : "hidden"}" style="gap:8px;padding:10px;border:1px solid var(--rule);border-radius:8px;">
-      <div class="grid-2">
-        <div class="form-row"><label>Platform</label>
+      <div class="grid-3">
+        <div class="form-row"><label>Platform (App)</label>
           <input type="text" id="epPropPlat" list="entPlatList" value="${esc(props.platform || "")}" placeholder="e.g., Stable Money, Zerodha" />
           <datalist id="entPlatList">${platforms.map((pl) => `<option value="${esc(pl)}">`).join("")}</datalist>
+        </div>
+        <div class="form-row"><label>Provider (Bank / Depository)</label>
+          <input type="text" id="epPropProv" value="${esc(props.provider || "")}" placeholder="e.g., SBI, CDSL, NSDL" />
         </div>
         <div class="form-row"><label>Linked Account</label>
           <select id="epPropLinkAcc"><option value="">None</option>${activeAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === props.linked_account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
@@ -4248,17 +4497,25 @@ function renderEntityPropsEditor(props = {}, kind = "person") {
         <div class="form-row"><label>Purchase Value (INR)</label><input type="number" step="0.01" id="epPropPurVal" value="${esc(props.purchase_value || "")}" placeholder="0.00" /></div>
         <div class="form-row"><label>Current Value (optional)</label><input type="number" step="0.01" id="epPropCurVal" value="${esc(props.current_value || "")}" placeholder="Same as purchase" /></div>
       </div>
-      <div class="grid-2">
+      <div class="grid-3">
+        <div class="form-row"><label>Duration (months)</label><input type="number" id="epPropDur" value="${esc(props.duration_months || "")}" placeholder="e.g., 60" /></div>
         <div class="form-row"><label>Maturity / Lock-in End</label><input type="date" id="epPropMat" value="${esc(props.maturity_date || "")}" /></div>
-        <div class="form-row"><label>Interest Rate (% p.a.)</label><input type="number" step="0.01" id="epPropRate" value="${esc(props.interest_rate || "")}" placeholder="e.g., 9.5" /></div>
+        <div class="form-row"><label>Current NAV / Unit Price</label><input type="number" step="0.01" id="epPropNav" value="${esc(props.current_nav || "")}" placeholder="Optional" /></div>
       </div>
-      <div class="grid-2">
+      <div class="grid-3">
+        <div class="form-row"><label>Interest Rate (% p.a.)</label><input type="number" step="0.01" id="epPropRate" value="${esc(props.interest_rate || "")}" placeholder="e.g., 9.5" /></div>
+        <div class="form-row"><label>Interest Type</label>
+          <select id="epPropIntType">
+            <option value="compound" ${(props.interest_type || "compound") === "compound" ? "selected" : ""}>Compound</option>
+            <option value="simple" ${props.interest_type === "simple" ? "selected" : ""}>Simple (SI)</option>
+          </select>
+        </div>
         <div class="form-row"><label>Payout Frequency</label>
           <select id="epPropFreq">${PAYOUT_FREQS.map(([k, l]) => `<option value="${esc(k)}" ${k === (props.payout_freq || "") ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
         </div>
-        <div class="form-row"><label>Payout To Account</label>
-          <select id="epPropPayAcc"><option value="">None</option>${activeAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === props.payout_account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
-        </div>
+      </div>
+      <div class="form-row"><label>Payout To Account</label>
+        <select id="epPropPayAcc"><option value="">None</option>${activeAccs.map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === props.payout_account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}</select>
       </div>
     </div>
     <div class="stack" style="gap:6px;">
@@ -4309,6 +4566,7 @@ function readEntityPropsEditor() {
   if (isHold) {
     out.is_holding = "true";
     out.platform = $("epPropPlat").value.trim();
+    out.provider = $("epPropProv")?.value.trim() || "";
     out.linked_account_id = $("epPropLinkAcc").value;
     out.asset_class = $("epPropAsset").value;
     out.purpose = $("epPropPur").value;
@@ -4316,8 +4574,11 @@ function readEntityPropsEditor() {
     out.purchase_date = $("epPropPurDate").value;
     out.purchase_value = $("epPropPurVal").value.trim();
     out.current_value = $("epPropCurVal").value.trim();
-    out.maturity_date = $("epPropMat").value;
+    out.current_nav = $("epPropNav")?.value.trim() || "";
+    out.duration_months = $("epPropDur")?.value.trim() || "";
+    out.maturity_date = $("epPropMat").value || (out.duration_months && Number(out.duration_months) > 0 ? addMonthsISO(out.purchase_date || todayISO(), Number(out.duration_months)) : "");
     out.interest_rate = $("epPropRate").value.trim();
+    out.interest_type = $("epPropIntType")?.value || "compound";
     out.payout_freq = $("epPropFreq").value;
     out.payout_account_id = $("epPropPayAcc").value;
   }

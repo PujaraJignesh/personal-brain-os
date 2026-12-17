@@ -253,6 +253,7 @@ export class GoogleSheetsAdapter {
       maturity_date: acc.maturity_date || "", interest_rate: acc.interest_rate || "",
       payout_freq: acc.payout_freq || "", payout_account_id: acc.payout_account_id || "",
       account_ref: acc.account_ref || "", details: acc.details || "",
+      provider: acc.provider || "", interest_type: acc.interest_type || "", duration_months: acc.duration_months || "",
     });
   }
   async updateAccount(accountId, patch) {
@@ -336,6 +337,7 @@ export class GoogleSheetsAdapter {
       amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
       source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
       type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now, transfer_ref: t.transfer_ref || "",
+      holding_entity_id: t.holding_entity_id || "", units: t.units || "",
     }));
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:Z:append?valueInputOption=RAW`, {
       method: "POST",
@@ -361,6 +363,7 @@ export class GoogleSheetsAdapter {
       owner: s.owner || "self", person: (s.person || "").trim(), note: (s.note || "").trim(),
       need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),
       group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
+      holding_entity_id: s.holding_entity_id || "", units: s.units || "",
     }));
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);

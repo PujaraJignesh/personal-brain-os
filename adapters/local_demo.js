@@ -174,6 +174,7 @@ export class LocalDemoAdapter {
       maturity_date: acc.maturity_date || "", interest_rate: acc.interest_rate || "",
       payout_freq: acc.payout_freq || "", payout_account_id: acc.payout_account_id || "",
       account_ref: acc.account_ref || "", details: acc.details || "",
+      provider: acc.provider || "", interest_type: acc.interest_type || "", duration_months: acc.duration_months || "",
     };
     rows.push(row);
     writeTab("Accounts", rows);
@@ -266,6 +267,7 @@ export class LocalDemoAdapter {
       amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
       source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
       type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", transfer_ref: t.transfer_ref || "",
+      holding_entity_id: t.holding_entity_id || "", units: t.units || "",
     }));
     writeTab("BankTransactions", [...created, ...rows]);
     return created;
@@ -289,6 +291,7 @@ export class LocalDemoAdapter {
       owner: s.owner || "self", person: (s.person || "").trim(), note: (s.note || "").trim(),
       need_tier: s.need_tier || "Essential", tags: (s.tags || "").trim(),
       group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
+      holding_entity_id: s.holding_entity_id || "", units: s.units || "",
     }));
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);

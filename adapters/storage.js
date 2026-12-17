@@ -28,9 +28,10 @@ export const HEADERS = {
     "credit_limit", "billing_day", "due_day", "checkin_cadence", "owner_person", "exclude_net_worth",
     "platform", "asset_class", "purpose", "liquidity", "maturity_date",
     "interest_rate", "payout_freq", "payout_account_id", "account_ref", "details",
+    "provider", "interest_type", "duration_months",
   ],
-  BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time", "transfer_ref"],
-  ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status"],
+  BankTransactions: ["txn_id", "date", "account_id", "amount", "direction", "raw_description", "source", "reconcile_status", "type", "merchant", "group_id", "updated_at", "time", "transfer_ref", "holding_entity_id", "units"],
+  ExpenseSplits: ["split_id", "txn_id", "date", "category", "subcategory", "title", "amount", "owner", "person", "note", "need_tier", "tags", "group_id", "settled_status", "holding_entity_id", "units"],
   People: ["person_id", "name", "note", "status", "kind", "relationship", "phone", "email", "upi_id", "tax_id", "important_date", "address", "website", "links", "properties"],
   Groups: ["group_id", "name", "type", "status"],
   Categories: ["category_id", "name", "parent_id", "kind", "status"],
@@ -47,6 +48,7 @@ export const DEFAULT_TAG_GROUPS = [
   { tag_group_id: "tg_asset", name: "Asset", values: "Activa,SP 125,Wagon R,Rented,Friend's Vehicle,Home", suggested_categories: "Transport,Housing & Utilities", status: "active" },
   { tag_group_id: "tg_context", name: "Context", values: "daily,family-visit,tour,work-business,party", suggested_categories: "", status: "active" },
   { tag_group_id: "tg_billing", name: "Billing", values: "subscription,one-time,emi", suggested_categories: "", status: "active" },
+  { tag_group_id: "tg_platform", name: "Platform", values: "Swiggy,Zomato,Blinkit,Zepto,BigBasket,Amazon,Flipkart,Direct", suggested_categories: "Food & Groceries,Shopping & Lifestyle", status: "active" },
 ];
 
 export const DEFAULT_CATEGORIES = [
