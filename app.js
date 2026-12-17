@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=57";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=57";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=57";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=58";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=58";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=58";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -1194,11 +1194,17 @@ function renderFinanceReports() {
     </div>`;
 }
 
-function fmtStatusLabel(s) {
+function fmtStatusLabel(s, type = "") {
   if (s === "unsplit") return "Pending";
   if (s === "partial") return "Partial";
   if (s === "split") return "Categorized";
-  if (s === "ignored") return "Transfer / Ignored";
+  if (s === "ignored") {
+    if (type === "investment_purchase") return "Investment";
+    if (type === "cc_payment") return "CC Payment";
+    if (type === "transfer") return "Transfer";
+    if (type === "settlement") return "Settlement";
+    return "Ignored";
+  }
   return s || "Pending";
 }
 
@@ -1897,7 +1903,7 @@ function renderFinance(root) {
         <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
         <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
         <td class="num muted">${rBal !== undefined ? fmtINR(rBal) : "—"}</td>
-        <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(fmtStatusLabel(t.reconcile_status))}</span></td>
+        <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(fmtStatusLabel(t.reconcile_status, t.type))}</span></td>
         <td><button class="btn btn-outline btn-sm">${t.reconcile_status === "split" || t.reconcile_status === "ignored" ? "View" : "Categorize"}</button></td>
       </tr>
       ${isExp ? kids.map((s) => `
@@ -1922,7 +1928,7 @@ function renderFinance(root) {
       if (state.ledgerGroupBy === "date") return t.date || "Unknown Date";
       if (state.ledgerGroupBy === "month") return (t.date || "").slice(0, 7) || "Unknown Month";
       if (state.ledgerGroupBy === "account") return t.type === "iou_paid_by_other" ? "Paid by Other" : (accMap[t.account_id] || t.account_id || "Unknown");
-      if (state.ledgerGroupBy === "status") return fmtStatusLabel(t.reconcile_status || "unsplit");
+      if (state.ledgerGroupBy === "status") return fmtStatusLabel(t.reconcile_status || "unsplit", t.type);
       if (state.ledgerGroupBy === "direction") return t.direction === "credit" ? "Credit (In)" : "Debit (Out)";
       if (state.ledgerGroupBy === "desc") return normTxnDesc(t);
       if (state.ledgerGroupBy === "desc_amt") return `${normTxnDesc(t)} · ${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}`;
@@ -3493,7 +3499,10 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
     `;
 
     $("btnEditTxn").onclick = () => openEditTxnDrawer(txnId);
-    if ($("btnConvertXfer")) $("btnConvertXfer").onclick = () => openConvertTransferDrawer(txnId);
+    if ($("btnConvertXfer")) $("btnConvertXfer").onclick = () => {
+      const bulkTargets = applySimilarChecked ? getSimilarTargets() : [];
+      openConvertTransferDrawer(txnId, bulkTargets, fromSelection);
+    };
 
     $("drawerBody").querySelectorAll(".split-row").forEach((el) => {
       const idx = Number(el.dataset.idx);
@@ -3697,9 +3706,11 @@ function openReviewTransferDrawer(debId, credId) {
   };
 }
 
-function openConvertTransferDrawer(txnId) {
+function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = false) {
   const txn = state.txns.find((t) => t.txn_id === txnId);
   if (!txn) return;
+  const bulkList = (bulkTargets || []).filter((t) => t && t.txn_id !== txnId && t.reconcile_status !== "ignored" && t.type !== "iou_paid_by_other");
+  let applyBulkXfer = bulkList.length > 0;
   const targets = state.accounts.filter((a) => a.status !== "closed" && a.account_id !== txn.account_id);
   const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
   const srcName = accMap[txn.account_id] || txn.account_id;
@@ -3714,7 +3725,7 @@ function openConvertTransferDrawer(txnId) {
       return Math.abs(new Date(a.date) - new Date(txn.date)) - Math.abs(new Date(b.date) - new Date(txn.date));
     });
   const hasExactMatch = candidates.some((c) => Math.abs(Number(c.amount) - Number(txn.amount)) < 0.01);
-  let linkMode = hasExactMatch ? "existing" : "new";
+  let linkMode = (!applyBulkXfer && hasExactMatch) ? "existing" : "new";
 
   openDrawer("Convert to Transfer / Investment", `
     <p class="muted">Link this transaction to its counterpart on another account — either map to an already-imported transaction or create a new counterpart entry.</p>
@@ -3723,6 +3734,13 @@ function openConvertTransferDrawer(txnId) {
       <strong>${esc(txn.raw_description)}</strong>
       <div style="font-family:'IBM Plex Mono',monospace;font-size:16px;margin-top:4px;">${fmtINR(txn.amount)}</div>
     </div>
+    ${bulkList.length ? `
+      <div class="card" style="padding:10px 12px;background:var(--bg);box-shadow:none;">
+        <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-size:12.5px;">
+          <input type="checkbox" id="cxBulkChk" ${applyBulkXfer ? "checked" : ""} />
+          <span>Also convert <strong>${bulkList.length}</strong> other selected transaction${bulkList.length === 1 ? "" : "s"} to Transfer</span>
+        </label>
+      </div>` : ""}
     <div class="form-row"><label>Transfer Type</label>
       <select id="cxType">
         <option value="transfer">Self Transfer</option>
@@ -3760,9 +3778,10 @@ function openConvertTransferDrawer(txnId) {
     $("cxExistPane").classList.toggle("hidden", m !== "existing");
     $("cxNewPane").classList.toggle("hidden", m !== "new");
   };
+  if ($("cxBulkChk")) $("cxBulkChk").onchange = (e) => { applyBulkXfer = e.target.checked; };
   $("cxTabExist").onclick = () => setLinkMode("existing");
   $("cxTabNew").onclick = () => setLinkMode("new");
-  $("cxBack").onclick = () => openSplitDrawer(txnId);
+  $("cxBack").onclick = () => openSplitDrawer(txnId, bulkList.map((b) => b.txn_id), fromSelection);
   $("cxSave").onclick = async () => {
     const xType = $("cxType").value;
     const label = xType === "cc_payment" ? "CC Bill Payment" : xType === "investment_purchase" ? "Investment Purchase" : "Transfer";
@@ -3780,22 +3799,39 @@ function openConvertTransferDrawer(txnId) {
     }
     const targetId = $("cxTarget").value;
     if (!targetId) return toast("Select a target account");
-    await state.adapter.saveTransactionSplits(txnId, []);
-    const created = await state.adapter.addBankTransaction({
-      date: txn.date,
-      time: txn.time || "",
-      account_id: targetId,
-      amount: Number(txn.amount),
-      direction: oppDir,
-      raw_description: `${label} ${txn.direction === "debit" ? "in" : "out"}: ${txn.raw_description}`,
-      source: txn.source || "manual",
-      reconcile_status: "ignored",
-      type: xType,
-      transfer_ref: txnId,
+    const batch = applyBulkXfer ? [txn, ...bulkList] : [txn];
+    const counterparts = batch.map((src) => {
+      const srcOpp = src.direction === "debit" ? "credit" : "debit";
+      const cpId = `txn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      return {
+        src,
+        cp: {
+          txn_id: cpId,
+          date: src.date,
+          time: src.time || "",
+          account_id: targetId,
+          amount: Number(src.amount),
+          direction: srcOpp,
+          raw_description: `${label} ${src.direction === "debit" ? "in" : "out"}: ${src.raw_description}`,
+          source: src.source || "manual",
+          reconcile_status: "ignored",
+          type: xType,
+          transfer_ref: src.txn_id,
+        },
+      };
     });
-    await state.adapter.updateBankTransaction(txnId, { reconcile_status: "ignored", type: xType, transfer_ref: created.txn_id });
+    for (const { src } of counterparts) {
+      if (src.reconcile_status === "split" || src.reconcile_status === "partial") {
+        await state.adapter.saveTransactionSplits(src.txn_id, []);
+      }
+    }
+    await state.adapter.addBankTransactionsBatch(counterparts.map((x) => x.cp));
+    for (const { src, cp } of counterparts) {
+      await state.adapter.updateBankTransaction(src.txn_id, { reconcile_status: "ignored", type: xType, transfer_ref: cp.txn_id });
+    }
+    if (fromSelection) state.selectedTxns.clear();
     closeDrawer();
-    toast("Created counterpart & linked Transfer");
+    toast(counterparts.length > 1 ? `Converted ${counterparts.length} transactions to ${label}` : "Created counterpart & linked Transfer");
     await loadAll();
   };
 }
