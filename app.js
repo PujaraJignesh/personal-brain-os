@@ -1,6 +1,6 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=55";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=55";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=55";
+import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, TXN_TYPES, CHECKIN_CADENCES, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=56";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=56";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=56";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -3331,6 +3331,7 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
       ? (state.ledgerGroupBy === "desc_amt" && simDescAmt.length ? "desc_amt" : "desc")
       : (simDescAmt.length ? "desc_amt" : "desc");
   let applySimilarChecked = Boolean((fromSelection && preSelectedTxns.length) || (preSet && simDesc.length));
+  let addingPersonIdx = null;
   const getSimilarTargets = () => {
     if (applySimilarMode === "selected") return preSelectedTxns;
     return applySimilarMode === "desc_amt" ? simDescAmt : simDesc;
@@ -3428,6 +3429,15 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
               </select></div>
               <div class="form-row"><label>Group</label><select data-f="group_id"><option value="">None</option>${activeGroups.map((g) => `<option value="${esc(g.group_id)}" ${g.group_id === r.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
             </div>
+            ${addingPersonIdx === idx ? `
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px;background:var(--surface);border:1px solid var(--rule);border-radius:6px;">
+                <input type="text" id="newPerInlineName" placeholder="Person / company / entity name..." style="flex:2;min-width:140px;" />
+                <select id="newPerInlineKind" style="flex:1;min-width:110px;">
+                  ${ENTITY_KINDS.map((k) => `<option value="${k}" ${k === "person" ? "selected" : ""}>${k}</option>`).join("")}
+                </select>
+                <button type="button" class="btn btn-primary btn-sm" id="newPerInlineSave">Add</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="newPerInlineCancel">Cancel</button>
+              </div>` : ""}
             ${relevantGroups.map((g) => `
               <div class="pill-row">
                 <span class="muted" style="font-size:11px;">${esc(g.name)}:</span>
@@ -3486,12 +3496,9 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
       el.querySelectorAll("[data-f]").forEach((inp) => {
         const handler = async () => {
           if (inp.dataset.f === "person" && inp.value === "__new_person__") {
-            const name = prompt(`New ${isIncome ? "company / entity" : "person / entity"} name:`);
-            if (!name || !name.trim()) { rows[idx].person = ""; renderSplitBody(); return; }
-            await state.adapter.addPerson(name.trim(), "", isIncome ? "company" : "person");
-            state.people = await state.adapter.listPeople();
-            rows[idx].person = name.trim();
+            addingPersonIdx = idx;
             renderSplitBody();
+            setTimeout(() => $("newPerInlineName")?.focus(), 0);
             return;
           }
           if (inp.dataset.f === "subcategory" && inp.value === "__new__") {
@@ -3525,6 +3532,21 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
         else inp.oninput = handler;
       });
     });
+
+    if ($("newPerInlineSave")) $("newPerInlineSave").onclick = async () => {
+      const name = $("newPerInlineName").value.trim();
+      if (!name) return toast("Enter a name");
+      const kind = $("newPerInlineKind").value || "person";
+      await state.adapter.addPerson(name, "", kind);
+      state.people = await state.adapter.listPeople();
+      if (addingPersonIdx !== null && rows[addingPersonIdx]) rows[addingPersonIdx].person = name;
+      addingPersonIdx = null;
+      renderSplitBody();
+    };
+    if ($("newPerInlineCancel")) $("newPerInlineCancel").onclick = () => {
+      addingPersonIdx = null;
+      renderSplitBody();
+    };
 
     $("drawerBody").querySelectorAll("[data-tag-val]").forEach((b) => {
       b.onclick = () => { toggleTag(Number(b.dataset.tagIdx), b.dataset.tagVal); renderSplitBody(); };
