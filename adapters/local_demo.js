@@ -1,4 +1,8 @@
-import { HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, uid, todayISO, nowISO } from "./storage.js";
+import {
+  HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, DEFAULT_BLUEPRINTS,
+  getMissingBlueprints, getMissingInstitutions, normalizeAccountRecord, findDuplicateAccount, applyAccountMerge,
+  uid, todayISO, nowISO,
+} from "./storage.js";
 
 const PREFIX = "pbos_v1_";
 
@@ -22,21 +26,44 @@ function seedIfEmpty() {
   if (!localStorage.getItem(PREFIX + "Categories")) {
     writeTab("Categories", DEFAULT_CATEGORIES);
   }
+  if (!localStorage.getItem(PREFIX + "EntityBlueprints")) {
+    writeTab("EntityBlueprints", DEFAULT_BLUEPRINTS);
+  }
   if (localStorage.getItem(PREFIX + "seeded")) return;
 
   const today = todayISO();
   const now = nowISO();
 
+  writeTab("EntityBlueprints", DEFAULT_BLUEPRINTS);
+
   writeTab("Accounts", [
-    { account_id: "acc_icici", name: "ICICI Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
-    { account_id: "acc_axis", name: "Axis Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
-    { account_id: "acc_yes", name: "Yes Bank", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
-    { account_id: "acc_sbi", name: "SBI (Emergency)", type: "bank", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
-    { account_id: "acc_cash", name: "Cash", type: "cash", opening_balance: 0, currency: "INR", status: "active", credit_limit: 0, billing_day: "", due_day: "" },
+    normalizeAccountRecord({
+      account_id: "acc_icici", name: "ICICI Bank · Savings (••7487)", type: "bank",
+      blueprint_id: "bp_savings", institution_id: "ent_bank_icici", relationship_id: "ent_rel_icici",
+      provider: "ICICI Bank", account_ref: "7487", owner_person: "Self",
+      properties: { account_no: "7487", ifsc: "ICIC0000104" },
+    }),
+    normalizeAccountRecord({
+      account_id: "acc_axis", name: "Axis Bank · Savings", type: "bank",
+      blueprint_id: "bp_savings", institution_id: "ent_bank_axis",
+      provider: "Axis Bank", owner_person: "Self",
+    }),
+    normalizeAccountRecord({
+      account_id: "acc_cash", name: "Cash", type: "cash",
+      blueprint_id: "bp_cash", owner_person: "Self",
+    }),
   ]);
 
+  const seededInsts = getMissingInstitutions([]);
   writeTab("People", [
-    { person_id: "per_rahul", name: "Rahul", note: "", status: "active" },
+    ...seededInsts,
+    { person_id: "per_rahul", name: "Rahul", note: "", status: "active", kind: "person", blueprint_id: "bp_person", relationship: "Friend" },
+    {
+      person_id: "ent_rel_icici", name: "ICICI Bank — CIF 58291043 (Self)", note: "Primary Bank Relationship",
+      status: "active", kind: "entity", blueprint_id: "bp_bank_rel", relationship: "Bank Relationship",
+      links: JSON.stringify([{ type: "customer_of", targetId: "ent_bank_icici" }]),
+      properties: JSON.stringify({ bank_entity_id: "ent_bank_icici", customer_id: "58291043", owner_person: "Self" }),
+    },
   ]);
 
   writeTab("Groups", [
@@ -97,17 +124,43 @@ export class LocalDemoAdapter {
       seenT.add(k);
       return true;
     });
-    const accs = readTab("Accounts");
-    const seenA = new Set();
-    const cleanA = accs.filter((a) => {
-      const k = (a.name || "").trim().toLowerCase();
-      if (!k || seenA.has(k)) return false;
-      seenA.add(k);
-      return true;
-    });
+    let stateBundle = {
+      accounts: readTab("Accounts"),
+      txns: readTab("BankTransactions"),
+      splits: readTab("ExpenseSplits"),
+      checkpoints: readTab("BalanceCheckpoints"),
+      goals: readTab("Goals"),
+      people: readTab("People"),
+    };
+    const seenByName = new Map();
+    const seenByRef = new Map();
+    const dupPairs = [];
+    for (const a of stateBundle.accounts) {
+      const nk = (a.name || "").trim().toLowerCase();
+      const refK = String(a.account_ref || "").replace(/[\s•\-]+/g, "").toLowerCase();
+      const scope = a.relationship_id || a.institution_id || String(a.provider || "").trim().toLowerCase();
+      const rk = refK.length >= 3 ? `${a.blueprint_id || a.type}|${scope}|${refK}` : "";
+      const keepId = (nk && seenByName.get(nk)) || (rk && seenByRef.get(rk));
+      if (keepId && keepId !== a.account_id) {
+        dupPairs.push([a.account_id, keepId]);
+      } else {
+        if (nk) seenByName.set(nk, a.account_id);
+        if (rk) seenByRef.set(rk, a.account_id);
+      }
+    }
+    for (const [srcId, dstId] of dupPairs) {
+      stateBundle = applyAccountMerge(stateBundle, srcId, dstId);
+    }
     writeTab("Tasks", cleanT);
-    writeTab("Accounts", cleanA);
-    return (tasks.length - cleanT.length) + (accs.length - cleanA.length);
+    if (dupPairs.length > 0) {
+      writeTab("Accounts", stateBundle.accounts);
+      writeTab("BankTransactions", stateBundle.txns);
+      writeTab("ExpenseSplits", stateBundle.splits);
+      writeTab("BalanceCheckpoints", stateBundle.checkpoints);
+      writeTab("Goals", stateBundle.goals);
+      writeTab("People", stateBundle.people);
+    }
+    return (tasks.length - cleanT.length) + dupPairs.length;
   }
 
   async listInbox() {
@@ -163,19 +216,11 @@ export class LocalDemoAdapter {
 
   async addAccount(acc) {
     const rows = readTab("Accounts");
-    const row = {
-      account_id: uid("acc"), name: acc.name.trim(), type: acc.type || "bank",
-      opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
-      credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
-      checkin_cadence: acc.checkin_cadence || "off",
-      owner_person: acc.owner_person || "Self", exclude_net_worth: acc.exclude_net_worth ? "true" : "",
-      platform: acc.platform || "", asset_class: acc.asset_class || "",
-      purpose: acc.purpose || "", liquidity: acc.liquidity || "liquid",
-      maturity_date: acc.maturity_date || "", interest_rate: acc.interest_rate || "",
-      payout_freq: acc.payout_freq || "", payout_account_id: acc.payout_account_id || "",
-      account_ref: acc.account_ref || "", details: acc.details || "",
-      provider: acc.provider || "", interest_type: acc.interest_type || "", duration_months: acc.duration_months || "",
-    };
+    const row = normalizeAccountRecord(acc);
+    if (!acc._allowDuplicate) {
+      const dup = findDuplicateAccount(rows, row);
+      if (dup) throw new Error(`Account already exists: ${dup.name}`);
+    }
     rows.push(row);
     writeTab("Accounts", rows);
     return row;
@@ -185,9 +230,40 @@ export class LocalDemoAdapter {
     const rows = readTab("Accounts");
     const idx = rows.findIndex((a) => a.account_id === accountId);
     if (idx < 0) return null;
-    rows[idx] = { ...rows[idx], ...patch };
+    const nextPatch = { ...patch };
+    if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
+      nextPatch.properties = JSON.stringify(nextPatch.properties);
+    }
+    rows[idx] = { ...rows[idx], ...nextPatch };
     writeTab("Accounts", rows);
     return rows[idx];
+  }
+
+  async mergeAccount(sourceAccountId, targetAccountId) {
+    const res = applyAccountMerge({
+      accounts: readTab("Accounts"),
+      txns: readTab("BankTransactions"),
+      splits: readTab("ExpenseSplits"),
+      checkpoints: readTab("BalanceCheckpoints"),
+      goals: readTab("Goals"),
+      people: readTab("People"),
+    }, sourceAccountId, targetAccountId);
+    writeTab("Accounts", res.accounts);
+    if (res.txnsChanged) writeTab("BankTransactions", res.txns);
+    if (res.splitsChanged) writeTab("ExpenseSplits", res.splits);
+    if (res.checkpointsChanged) writeTab("BalanceCheckpoints", res.checkpoints);
+    if (res.goalsChanged) writeTab("Goals", res.goals);
+    if (res.peopleChanged) writeTab("People", res.people);
+    return res.accounts;
+  }
+
+  async deleteAccount(accountId) {
+    const txns = readTab("BankTransactions");
+    if (txns.some((t) => t.account_id === accountId)) {
+      throw new Error("Account has transactions — use Merge into Another Account instead.");
+    }
+    writeTab("Accounts", readTab("Accounts").filter((a) => a.account_id !== accountId));
+    writeTab("BalanceCheckpoints", readTab("BalanceCheckpoints").filter((c) => c.account_id !== accountId));
   }
 
   async addTransfer({ date, time, from_account_id, to_account_id, amount, note, type = "transfer" }) {
@@ -309,32 +385,98 @@ export class LocalDemoAdapter {
     const rows = readTab("People");
     const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
     if (existing) return existing;
+    const propsStr = typeof extra.properties === "object" && extra.properties !== null
+      ? JSON.stringify(extra.properties) : (extra.properties || "");
     const row = {
-      person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person",
+      person_id: extra.person_id || uid("per"), name: name.trim(), note, status: "active", kind: kind || "person",
       relationship: extra.relationship || "", phone: extra.phone || "", email: extra.email || "",
       upi_id: extra.upi_id || "", tax_id: extra.tax_id || "", important_date: extra.important_date || "",
       address: extra.address || "", website: extra.website || "", links: extra.links || "",
-      properties: extra.properties || "",
+      properties: propsStr, blueprint_id: extra.blueprint_id || "",
     };
     rows.push(row);
     writeTab("People", rows);
     return row;
   }
-  async updatePerson(personId, patch) {
+  async addPeopleBatch(items = []) {
+    if (!items.length) return [];
     const rows = readTab("People");
-    const p = rows.find((x) => x.person_id === personId);
-    if (!p) throw new Error("Person/Entity not found");
-    Object.assign(p, patch);
-    writeTab("People", rows);
-    return p;
+    const seen = new Set(rows.map((p) => String(p.name || "").trim().toLowerCase()));
+    const created = [];
+    items.forEach((it) => {
+      const k = String(it.name || "").trim().toLowerCase();
+      if (!k || seen.has(k)) return;
+      seen.add(k);
+      const propsStr = typeof it.properties === "object" && it.properties !== null
+        ? JSON.stringify(it.properties) : (it.properties || "");
+      const row = {
+        person_id: it.person_id || uid("per"), name: it.name.trim(), note: it.note || "",
+        status: it.status || "active", kind: it.kind || "entity", relationship: it.relationship || "",
+        phone: it.phone || "", email: it.email || "", upi_id: it.upi_id || "", tax_id: it.tax_id || "",
+        important_date: it.important_date || "", address: it.address || "", website: it.website || "",
+        links: it.links || "", properties: propsStr, blueprint_id: it.blueprint_id || "",
+      };
+      rows.push(row);
+      created.push(row);
+    });
+    if (created.length) writeTab("People", rows);
+    return created;
   }
   async updatePerson(personId, patch) {
     const rows = readTab("People");
     const idx = rows.findIndex((p) => p.person_id === personId);
     if (idx < 0) return null;
-    rows[idx] = { ...rows[idx], ...patch };
+    const nextPatch = { ...patch };
+    if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
+      nextPatch.properties = JSON.stringify(nextPatch.properties);
+    }
+    rows[idx] = { ...rows[idx], ...nextPatch };
     writeTab("People", rows);
     return rows[idx];
+  }
+  async deletePerson(personId) {
+    writeTab("People", readTab("People").filter((p) => p.person_id !== personId));
+  }
+
+  async listBlueprints() { return readTab("EntityBlueprints"); }
+  async addBlueprint(bp) {
+    const rows = readTab("EntityBlueprints");
+    const row = {
+      blueprint_id: bp.blueprint_id || uid("bp"),
+      name: String(bp.name || "").trim(),
+      category: bp.category || "Other",
+      icon: bp.icon || "🧩",
+      services: typeof bp.services === "object" ? JSON.stringify(bp.services) : (bp.services || "[]"),
+      fields: typeof bp.fields === "object" ? JSON.stringify(bp.fields) : (bp.fields || "[]"),
+      capabilities: bp.capabilities || "",
+      status: bp.status || "active",
+    };
+    rows.push(row);
+    writeTab("EntityBlueprints", rows);
+    return row;
+  }
+  async updateBlueprint(blueprintId, patch) {
+    const rows = readTab("EntityBlueprints");
+    const idx = rows.findIndex((b) => b.blueprint_id === blueprintId);
+    if (idx < 0) return null;
+    const next = { ...patch };
+    if (typeof next.services === "object" && next.services !== null) next.services = JSON.stringify(next.services);
+    if (typeof next.fields === "object" && next.fields !== null) next.fields = JSON.stringify(next.fields);
+    rows[idx] = { ...rows[idx], ...next };
+    writeTab("EntityBlueprints", rows);
+    return rows[idx];
+  }
+  async deleteBlueprint(blueprintId) {
+    writeTab("EntityBlueprints", readTab("EntityBlueprints").filter((b) => b.blueprint_id !== blueprintId));
+  }
+  async seedBlueprintsAndCatalog() {
+    const bps = readTab("EntityBlueprints");
+    const missingBps = getMissingBlueprints(bps);
+    if (missingBps.length) writeTab("EntityBlueprints", [...bps, ...missingBps]);
+    const ppl = readTab("People");
+    const missingInsts = getMissingInstitutions(ppl);
+    if (missingInsts.length) writeTab("People", [...ppl, ...missingInsts]);
+    return { blueprintsAdded: missingBps.length, institutionsAdded: missingInsts.length };
   }
 
   async listGroups() { return readTab("Groups"); }

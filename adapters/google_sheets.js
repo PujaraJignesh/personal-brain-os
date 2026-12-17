@@ -1,4 +1,8 @@
-import { HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, uid, todayISO, nowISO } from "./storage.js";
+import {
+  HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, DEFAULT_BLUEPRINTS,
+  getMissingBlueprints, getMissingInstitutions, normalizeAccountRecord, findDuplicateAccount, applyAccountMerge,
+  uid, todayISO, nowISO,
+} from "./storage.js";
 
 const SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const DRIVE_BASE = "https://www.googleapis.com/drive/v3/files";
@@ -124,10 +128,7 @@ export class GoogleSheetsAdapter {
       method: "POST",
       body: JSON.stringify({
         values: [
-          ["acc_icici", "ICICI Bank", "bank", "0", "INR", "active", "0", "", ""],
-          ["acc_axis", "Axis Bank", "bank", "0", "INR", "active", "0", "", ""],
-          ["acc_yes", "Yes Bank", "bank", "0", "INR", "active", "0", "", ""],
-          ["acc_cash", "Cash", "cash", "0", "INR", "active", "0", "", ""],
+          objToRow(HEADERS.Accounts, normalizeAccountRecord({ account_id: "acc_cash", name: "Cash", type: "cash", blueprint_id: "bp_cash", owner_person: "Self" }, "acc_cash")),
         ],
       }),
     });
@@ -139,6 +140,17 @@ export class GoogleSheetsAdapter {
       method: "POST",
       body: JSON.stringify({ values: DEFAULT_CATEGORIES.map((c) => objToRow(HEADERS.Categories, c)) }),
     });
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/EntityBlueprints!A2:append?valueInputOption=RAW`, {
+      method: "POST",
+      body: JSON.stringify({ values: DEFAULT_BLUEPRINTS.map((b) => objToRow(HEADERS.EntityBlueprints, b)) }),
+    });
+    const insts = getMissingInstitutions([]);
+    if (insts.length) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/People!A2:append?valueInputOption=RAW`, {
+        method: "POST",
+        body: JSON.stringify({ values: insts.map((p) => objToRow(HEADERS.People, p)) }),
+      });
+    }
 
     return this.spreadsheetId;
   }
@@ -167,6 +179,12 @@ export class GoogleSheetsAdapter {
       await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/Categories!A2:append?valueInputOption=RAW`, {
         method: "POST",
         body: JSON.stringify({ values: DEFAULT_CATEGORIES.map((c) => objToRow(HEADERS.Categories, c)) }),
+      });
+    }
+    if (missing.includes("EntityBlueprints")) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/EntityBlueprints!A2:append?valueInputOption=RAW`, {
+        method: "POST",
+        body: JSON.stringify({ values: DEFAULT_BLUEPRINTS.map((b) => objToRow(HEADERS.EntityBlueprints, b)) }),
       });
     }
   }
@@ -256,27 +274,54 @@ export class GoogleSheetsAdapter {
 
   async listAccounts() { return this._readTab("Accounts"); }
   async addAccount(acc) {
-    return this._appendRow("Accounts", {
-      account_id: uid("acc"), name: acc.name.trim(), type: acc.type || "bank",
-      opening_balance: Number(acc.opening_balance || 0), currency: acc.currency || "INR", status: "active",
-      credit_limit: Number(acc.credit_limit || 0), billing_day: acc.billing_day || "", due_day: acc.due_day || "",
-      checkin_cadence: acc.checkin_cadence || "off",
-      owner_person: acc.owner_person || "Self", exclude_net_worth: acc.exclude_net_worth ? "true" : "",
-      platform: acc.platform || "", asset_class: acc.asset_class || "",
-      purpose: acc.purpose || "", liquidity: acc.liquidity || "liquid",
-      maturity_date: acc.maturity_date || "", interest_rate: acc.interest_rate || "",
-      payout_freq: acc.payout_freq || "", payout_account_id: acc.payout_account_id || "",
-      account_ref: acc.account_ref || "", details: acc.details || "",
-      provider: acc.provider || "", interest_type: acc.interest_type || "", duration_months: acc.duration_months || "",
-    });
+    const rows = await this._readTab("Accounts");
+    const row = normalizeAccountRecord(acc);
+    if (!acc._allowDuplicate) {
+      const dup = findDuplicateAccount(rows, row);
+      if (dup) throw new Error(`Account already exists: ${dup.name}`);
+    }
+    return this._appendRow("Accounts", row);
   }
   async updateAccount(accountId, patch) {
     const rows = await this._readTab("Accounts");
     const idx = rows.findIndex((a) => a.account_id === accountId);
     if (idx < 0) return null;
-    rows[idx] = { ...rows[idx], ...patch };
+    const nextPatch = { ...patch };
+    if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
+      nextPatch.properties = JSON.stringify(nextPatch.properties);
+    }
+    rows[idx] = { ...rows[idx], ...nextPatch };
     await this._overwriteTab("Accounts", rows);
     return rows[idx];
+  }
+  async mergeAccount(sourceAccountId, targetAccountId) {
+    const [accounts, txns, splits, checkpoints, goals, people] = await Promise.all([
+      this._readTab("Accounts"),
+      this._readTab("BankTransactions"),
+      this._readTab("ExpenseSplits"),
+      this._readTab("BalanceCheckpoints"),
+      this._readTab("Goals").catch(() => []),
+      this._readTab("People"),
+    ]);
+    const res = applyAccountMerge({ accounts, txns, splits, checkpoints, goals, people }, sourceAccountId, targetAccountId);
+    await this._overwriteTab("Accounts", res.accounts);
+    if (res.txnsChanged) await this._overwriteTab("BankTransactions", res.txns);
+    if (res.splitsChanged) await this._overwriteTab("ExpenseSplits", res.splits);
+    if (res.checkpointsChanged) await this._overwriteTab("BalanceCheckpoints", res.checkpoints);
+    if (res.goalsChanged) await this._overwriteTab("Goals", res.goals);
+    if (res.peopleChanged) await this._overwriteTab("People", res.people);
+    return res.accounts;
+  }
+  async deleteAccount(accountId) {
+    const txns = await this._readTab("BankTransactions");
+    if (txns.some((t) => t.account_id === accountId)) {
+      throw new Error("Account has transactions — use Merge into Another Account instead.");
+    }
+    const accs = await this._readTab("Accounts");
+    await this._overwriteTab("Accounts", accs.filter((a) => a.account_id !== accountId));
+    const cps = await this._readTab("BalanceCheckpoints");
+    const cleanCps = cps.filter((c) => c.account_id !== accountId);
+    if (cleanCps.length !== cps.length) await this._overwriteTab("BalanceCheckpoints", cleanCps);
   }
 
   async addTransfer({ date, time, from_account_id, to_account_id, amount, note, type = "transfer" }) {
@@ -395,29 +440,101 @@ export class GoogleSheetsAdapter {
     const rows = await this._readTab("People");
     const existing = rows.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
     if (existing) return existing;
+    const propsStr = typeof extra.properties === "object" && extra.properties !== null
+      ? JSON.stringify(extra.properties) : (extra.properties || "");
     return this._appendRow("People", {
-      person_id: uid("per"), name: name.trim(), note, status: "active", kind: kind || "person",
+      person_id: extra.person_id || uid("per"), name: name.trim(), note, status: "active", kind: kind || "person",
       relationship: extra.relationship || "", phone: extra.phone || "", email: extra.email || "",
       upi_id: extra.upi_id || "", tax_id: extra.tax_id || "", important_date: extra.important_date || "",
       address: extra.address || "", website: extra.website || "", links: extra.links || "",
-      properties: extra.properties || "",
+      properties: propsStr, blueprint_id: extra.blueprint_id || "",
     });
   }
-  async updatePerson(personId, patch) {
+  async addPeopleBatch(items = []) {
+    if (!items.length) return [];
     const rows = await this._readTab("People");
-    const p = rows.find((x) => x.person_id === personId);
-    if (!p) throw new Error("Person/Entity not found");
-    Object.assign(p, patch);
-    await this._overwriteTab("People", rows);
-    return p;
+    const seen = new Set(rows.map((p) => String(p.name || "").trim().toLowerCase()));
+    const created = items
+      .filter((it) => {
+        const k = String(it.name || "").trim().toLowerCase();
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .map((it) => ({
+        person_id: it.person_id || uid("per"), name: it.name.trim(), note: it.note || "",
+        status: it.status || "active", kind: it.kind || "entity", relationship: it.relationship || "",
+        phone: it.phone || "", email: it.email || "", upi_id: it.upi_id || "", tax_id: it.tax_id || "",
+        important_date: it.important_date || "", address: it.address || "", website: it.website || "",
+        links: it.links || "",
+        properties: typeof it.properties === "object" && it.properties !== null ? JSON.stringify(it.properties) : (it.properties || ""),
+        blueprint_id: it.blueprint_id || "",
+      }));
+    if (!created.length) return [];
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/People!A:AZ:append?valueInputOption=RAW`, {
+      method: "POST",
+      body: JSON.stringify({ values: created.map((p) => objToRow(HEADERS.People, p)) }),
+    });
+    return created;
   }
   async updatePerson(personId, patch) {
     const rows = await this._readTab("People");
     const idx = rows.findIndex((p) => p.person_id === personId);
     if (idx < 0) return null;
-    rows[idx] = { ...rows[idx], ...patch };
+    const nextPatch = { ...patch };
+    if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
+      nextPatch.properties = JSON.stringify(nextPatch.properties);
+    }
+    rows[idx] = { ...rows[idx], ...nextPatch };
     await this._overwriteTab("People", rows);
     return rows[idx];
+  }
+  async deletePerson(personId) {
+    const rows = await this._readTab("People");
+    await this._overwriteTab("People", rows.filter((p) => p.person_id !== personId));
+  }
+
+  async listBlueprints() { return this._readTab("EntityBlueprints").catch(() => []); }
+  async addBlueprint(bp) {
+    return this._appendRow("EntityBlueprints", {
+      blueprint_id: bp.blueprint_id || uid("bp"),
+      name: String(bp.name || "").trim(),
+      category: bp.category || "Other",
+      icon: bp.icon || "🧩",
+      services: typeof bp.services === "object" ? JSON.stringify(bp.services) : (bp.services || "[]"),
+      fields: typeof bp.fields === "object" ? JSON.stringify(bp.fields) : (bp.fields || "[]"),
+      capabilities: bp.capabilities || "",
+      status: bp.status || "active",
+    });
+  }
+  async updateBlueprint(blueprintId, patch) {
+    const rows = await this._readTab("EntityBlueprints");
+    const idx = rows.findIndex((b) => b.blueprint_id === blueprintId);
+    if (idx < 0) return null;
+    const next = { ...patch };
+    if (typeof next.services === "object" && next.services !== null) next.services = JSON.stringify(next.services);
+    if (typeof next.fields === "object" && next.fields !== null) next.fields = JSON.stringify(next.fields);
+    rows[idx] = { ...rows[idx], ...next };
+    await this._overwriteTab("EntityBlueprints", rows);
+    return rows[idx];
+  }
+  async deleteBlueprint(blueprintId) {
+    const rows = await this._readTab("EntityBlueprints");
+    await this._overwriteTab("EntityBlueprints", rows.filter((b) => b.blueprint_id !== blueprintId));
+  }
+  async seedBlueprintsAndCatalog() {
+    const bps = await this.listBlueprints();
+    const missingBps = getMissingBlueprints(bps);
+    if (missingBps.length) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/EntityBlueprints!A:AZ:append?valueInputOption=RAW`, {
+        method: "POST",
+        body: JSON.stringify({ values: missingBps.map((b) => objToRow(HEADERS.EntityBlueprints, b)) }),
+      });
+    }
+    const ppl = await this._readTab("People");
+    const missingInsts = getMissingInstitutions(ppl);
+    if (missingInsts.length) await this.addPeopleBatch(missingInsts);
+    return { blueprintsAdded: missingBps.length, institutionsAdded: missingInsts.length };
   }
 
   async listGroups() { return this._readTab("Groups"); }
@@ -633,17 +750,51 @@ export class GoogleSheetsAdapter {
       seenT.add(k);
       return true;
     });
-    const accs = await this._readTab("Accounts");
-    const seenA = new Set();
-    const cleanA = accs.filter((a) => {
-      const k = (a.name || "").trim().toLowerCase();
-      if (!k || seenA.has(k)) return false;
-      seenA.add(k);
-      return true;
-    });
+    const [accounts, txns, splits, checkpoints, goals, people] = await Promise.all([
+      this._readTab("Accounts"),
+      this._readTab("BankTransactions"),
+      this._readTab("ExpenseSplits"),
+      this._readTab("BalanceCheckpoints"),
+      this._readTab("Goals").catch(() => []),
+      this._readTab("People"),
+    ]);
+    let stateBundle = { accounts, txns, splits, checkpoints, goals, people };
+    const seenByName = new Map();
+    const seenByRef = new Map();
+    const dupPairs = [];
+    for (const a of accounts) {
+      const nk = (a.name || "").trim().toLowerCase();
+      const refK = String(a.account_ref || "").replace(/[\s•\-]+/g, "").toLowerCase();
+      const scope = a.relationship_id || a.institution_id || String(a.provider || "").trim().toLowerCase();
+      const rk = refK.length >= 3 ? `${a.blueprint_id || a.type}|${scope}|${refK}` : "";
+      const keepId = (nk && seenByName.get(nk)) || (rk && seenByRef.get(rk));
+      if (keepId && keepId !== a.account_id) {
+        dupPairs.push([a.account_id, keepId]);
+      } else {
+        if (nk) seenByName.set(nk, a.account_id);
+        if (rk) seenByRef.set(rk, a.account_id);
+      }
+    }
+    let txnsChg = false, splitsChg = false, cpsChg = false, goalsChg = false, pplChg = false;
+    for (const [srcId, dstId] of dupPairs) {
+      const res = applyAccountMerge(stateBundle, srcId, dstId);
+      txnsChg ||= res.txnsChanged;
+      splitsChg ||= res.splitsChanged;
+      cpsChg ||= res.checkpointsChanged;
+      goalsChg ||= res.goalsChanged;
+      pplChg ||= res.peopleChanged;
+      stateBundle = res;
+    }
     if (cleanT.length !== tasks.length) await this._overwriteTab("Tasks", cleanT);
-    if (cleanA.length !== accs.length) await this._overwriteTab("Accounts", cleanA);
-    return (tasks.length - cleanT.length) + (accs.length - cleanA.length);
+    if (dupPairs.length > 0) {
+      await this._overwriteTab("Accounts", stateBundle.accounts);
+      if (txnsChg) await this._overwriteTab("BankTransactions", stateBundle.txns);
+      if (splitsChg) await this._overwriteTab("ExpenseSplits", stateBundle.splits);
+      if (cpsChg) await this._overwriteTab("BalanceCheckpoints", stateBundle.checkpoints);
+      if (goalsChg) await this._overwriteTab("Goals", stateBundle.goals);
+      if (pplChg) await this._overwriteTab("People", stateBundle.people);
+    }
+    return (tasks.length - cleanT.length) + dupPairs.length;
   }
 
   async listGoals() { return this._readTab("Goals").catch(() => []); }

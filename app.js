@@ -1,6 +1,12 @@
-import { PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount, TXN_TYPES, CHECKIN_CADENCES, DEFAULT_TAG_GROUPS, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES, ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES, todayISO, nowTimeLocal } from "./adapters/storage.js?v=61";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=61";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=61";
+import {
+  PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount,
+  TXN_TYPES, CHECKIN_CADENCES, DEFAULT_TAG_GROUPS, DEFAULT_BLUEPRINTS, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES,
+  ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
+  accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName,
+  todayISO, nowTimeLocal,
+} from "./adapters/storage.js?v=62";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=62";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=62";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -65,11 +71,12 @@ const state = {
   attachments: [],
   meta: [],
   goals: [],
+  blueprints: [],
   peopleView: "cards", // cards | tree
   peopleFilter: "all",
   peopleSearch: "",
   treeFocusId: "",
-  accountsView: "cards", // cards | matrix
+  accountsView: "grouped", // grouped | cards | matrix
   matrixSource: "combined", // accounts | holdings | combined
   matrixRowDim: "platform",
   matrixColDim: "asset_class",
@@ -123,7 +130,7 @@ async function initAdapter() {
 }
 
 async function loadAll() {
-  const [inbox, tasks, accounts, txns, splits, people, groups, categories, tagGroups, checkpoints, attachments, meta, goals] = await Promise.all([
+  const [inbox, tasks, accounts, txns, splits, people, groups, categories, tagGroups, checkpoints, attachments, meta, goals, blueprints] = await Promise.all([
     state.adapter.listInbox(),
     state.adapter.listTasks(),
     state.adapter.listAccounts(),
@@ -137,6 +144,7 @@ async function loadAll() {
     state.adapter.listAttachments(),
     state.adapter.listMeta(),
     state.adapter.listGoals ? state.adapter.listGoals() : Promise.resolve([]),
+    state.adapter.listBlueprints ? state.adapter.listBlueprints() : Promise.resolve([]),
   ]);
   state.inbox = inbox;
   state.tasks = tasks;
@@ -151,6 +159,17 @@ async function loadAll() {
   state.attachments = attachments;
   state.meta = meta;
   state.goals = goals || [];
+  state.blueprints = blueprints || [];
+  if (state.adapter.seedBlueprintsAndCatalog && (state.blueprints.length === 0 || !localStorage.getItem("pbos_seeded_blueprints_v1"))) {
+    try {
+      const sr = await state.adapter.seedBlueprintsAndCatalog();
+      if (sr.blueprintsAdded > 0 && state.adapter.listBlueprints) state.blueprints = await state.adapter.listBlueprints();
+      if (sr.institutionsAdded > 0) state.people = await state.adapter.listPeople();
+      localStorage.setItem("pbos_seeded_blueprints_v1", "1");
+    } catch (e) {
+      console.warn("Blueprint/catalog seed skipped:", e);
+    }
+  }
   if (!localStorage.getItem("pbos_synced_tg_platform")) {
     const hasPlat = state.tagGroups.some((g) => (g.name || "").trim().toLowerCase() === "platform");
     if (!hasPlat) {
@@ -445,8 +464,8 @@ function render() {
     $("pageSub").textContent = "Immutable Bank Transactions split into real Expense Entries & Receivables";
     renderFinance(root);
   } else if (state.route === "people") {
-    $("pageTitle").textContent = "People & Entities";
-    $("pageSub").textContent = "OS-wide directory of friends, family, employers, companies, and entities";
+    $("pageTitle").textContent = "Entities & Relationships";
+    $("pageSub").textContent = "Unified directory of People, Indian Banks, Relationships (Customer IDs), Holdings, Inventory & Places";
     renderPeople(root);
   }
   bindPagers(root);
@@ -469,6 +488,7 @@ function renderFocus(root) {
   const unsplit = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial");
   const urgentHigh = [...computeSystemTasks(), ...state.tasks.filter((t) => t.status !== "done")]
     .filter((t) => t.priority === "Urgent" || t.priority === "High");
+  const notices = computeUpcomingNotices(45);
 
   root.innerHTML = `
     <div class="stack">
@@ -492,9 +512,35 @@ function renderFocus(root) {
 
       <div class="strip">
         <div class="stat-card"><b>${urgentHigh.length}</b><span>Urgent / High Tasks</span></div>
-        <div class="stat-card"><b>${unproc.length}</b><span>Inbox Unprocessed</span></div>
+        <div class="stat-card"><b>${notices.length}</b><span>Notices (45d)</span></div>
         <div class="stat-card"><b>${unsplit.length}</b><span>Need Categorizing</span></div>
         <div class="stat-card"><b>${fmtINR(state.splits.filter((s) => s.owner === "receivable").reduce((a, b) => a + b.amount, 0))}</b><span>Receivables Owed</span></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+          <h3>Upcoming Notices, Warranties &amp; Birthdays (Next 45 Days)</h3>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-outline btn-sm" id="btnAddQuickNotice">+ Add Policy / Notice</button>
+            <button class="btn btn-outline btn-sm" id="btnAddQuickInv">+ Add Warranty / Item</button>
+          </div>
+        </div>
+        ${notices.length === 0
+          ? `<p class="muted">Nothing due or expiring in the next 45 days. Add birthdays, warranties, service dates, or policy renewals on any Entity.</p>`
+          : `<table><tbody>
+              ${notices.slice(0, 12).map((n) => `
+                <tr>
+                  <td><span class="tag ${n.daysAway < 0 ? "tag-Urgent" : n.daysAway <= 7 ? "tag-High" : "tag-Low"}">${n.daysAway < 0 ? `${Math.abs(n.daysAway)}d overdue` : n.daysAway === 0 ? "Today" : `In ${n.daysAway}d`}</span></td>
+                  <td>
+                    <strong class="clickable" ${n.entityId ? `data-notice-ent="${esc(n.entityId)}"` : n.accountId ? `data-notice-acc="${esc(n.accountId)}"` : ""}>${esc(n.icon || "🔔")} ${esc(n.title)}</strong>
+                    <div class="muted" style="font-size:12px;">${esc(n.date)} · ${esc(n.categoryLabel)}${n.detail ? ` · ${esc(n.detail)}` : ""}</div>
+                  </td>
+                  <td style="text-align:right;white-space:nowrap;">
+                    <a class="btn btn-outline btn-sm" href="${esc(buildGoogleCalendarUrl(n))}" target="_blank" rel="noopener">📅 Google Cal</a>
+                    <button class="btn btn-ghost btn-sm" data-dl-ics="${esc(n.id)}">⬇ .ics</button>
+                  </td>
+                </tr>`).join("")}
+            </tbody></table>`}
       </div>
 
       <div class="card">
@@ -522,6 +568,18 @@ function renderFocus(root) {
     await loadAll();
   };
   $("goAddTxn").onclick = () => openNewTxnDrawer();
+  if ($("btnAddQuickNotice")) $("btnAddQuickNotice").onclick = () => openPeopleDrawer({ blueprint_id: "bp_notice" });
+  if ($("btnAddQuickInv")) $("btnAddQuickInv").onclick = () => openPeopleDrawer({ blueprint_id: "bp_inventory" });
+  const noticeMap = Object.fromEntries(notices.map((n) => [n.id, n]));
+  root.querySelectorAll("[data-dl-ics]").forEach((b) => {
+    b.onclick = () => { const n = noticeMap[b.dataset.dlIcs]; if (n) downloadIcsEvent(n); };
+  });
+  root.querySelectorAll("[data-notice-ent]").forEach((el) => {
+    el.onclick = () => { setRoute("people"); openPersonDetailDrawer(el.dataset.noticeEnt); };
+  });
+  root.querySelectorAll("[data-notice-acc]").forEach((el) => {
+    el.onclick = () => openAccountFormDrawer(el.dataset.noticeAcc);
+  });
   if ($("goUnsplit")) $("goUnsplit").onclick = () => { state.financeFilter = "unsplit"; setRoute("finance"); };
   root.querySelectorAll("[data-open-task]").forEach((el) => {
     el.onclick = () => openTaskDrawer(el.dataset.openTask);
@@ -1339,6 +1397,222 @@ function parseEntityProps(p) {
   }
 }
 
+function parseBpList(raw, fallback = []) {
+  if (Array.isArray(raw)) return raw;
+  const s = String(raw || "").trim();
+  if (!s) return fallback;
+  if (s.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(s);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return s.split(",").map((x) => x.trim()).filter(Boolean);
+}
+
+function parseBpCaps(bp) {
+  return new Set(String(bp?.capabilities || "").split(",").map((x) => x.trim()).filter(Boolean));
+}
+
+function getActiveBlueprints() {
+  const src = (state.blueprints && state.blueprints.length) ? state.blueprints : DEFAULT_BLUEPRINTS;
+  return src.filter((b) => (b.status || "active") !== "archived");
+}
+
+function getBlueprintObj(bpId) {
+  const src = getActiveBlueprints().find((b) => b.blueprint_id === bpId)
+    || DEFAULT_BLUEPRINTS.find((b) => b.blueprint_id === bpId);
+  if (!src) return null;
+  return {
+    ...src,
+    servicesArr: parseBpList(src.services, []),
+    fieldsArr: parseBpList(src.fields, []),
+    caps: parseBpCaps(src),
+  };
+}
+
+function inferEntityBlueprintId(p) {
+  if (!p) return "bp_person";
+  if (p.blueprint_id) return p.blueprint_id;
+  if (isHoldingEntity(p)) return "bp_holding";
+  if (p.kind === "entity") return "bp_holding";
+  if (p.kind === "company") {
+    if ((p.relationship || "").toLowerCase().includes("bank relationship")) return "bp_bank_rel";
+    if ((p.name || "").toLowerCase().includes("bank")) return "bp_bank";
+    return "bp_company";
+  }
+  return "bp_person";
+}
+
+function inferAccountBlueprintId(a) {
+  if (!a) return "bp_savings";
+  return a.blueprint_id || accountBlueprintFromType(a.type || "bank");
+}
+
+function isPersonEntity(p) {
+  const bpId = inferEntityBlueprintId(p);
+  return bpId === "bp_person" || (!p.blueprint_id && (p.kind || "person") === "person");
+}
+
+function isFinanceCounterpartyEntity(p) {
+  const bpId = inferEntityBlueprintId(p);
+  return !["bp_bank_rel", "bp_broker_rel", "bp_inventory", "bp_place", "bp_depository"].includes(bpId);
+}
+
+function addDaysISO(iso, days) {
+  const d = new Date(iso + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function nextAnnualDateISO(iso, today) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return "";
+  const curY = Number(today.slice(0, 4));
+  const mmdd = iso.slice(5);
+  const make = (y) => {
+    if (mmdd === "02-29") {
+      const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      return `${y}-02-${leap ? "29" : "28"}`;
+    }
+    return `${y}-${mmdd}`;
+  };
+  let cand = make(curY);
+  if (cand < today) cand = make(curY + 1);
+  return cand;
+}
+
+function nextMonthlyDayISO(dayNum, today) {
+  const d = Number(dayNum);
+  if (!Number.isFinite(d) || d < 1 || d > 31) return "";
+  const [y0, m0] = today.split("-").map(Number);
+  const clamp = (y, m) => {
+    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const dd = Math.min(d, last);
+    return `${y}-${String(m).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+  };
+  let cand = clamp(y0, m0);
+  if (cand < today) {
+    const ny = m0 === 12 ? y0 + 1 : y0;
+    const nm = m0 === 12 ? 1 : m0 + 1;
+    cand = clamp(ny, nm);
+  }
+  return cand;
+}
+
+function diffDaysISO(targetIso, today) {
+  const a = new Date(today + "T00:00:00Z");
+  const b = new Date(targetIso + "T00:00:00Z");
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return 9999;
+  return Math.round((b - a) / 86400000);
+}
+
+function computeUpcomingNotices(windowDays = 45) {
+  const today = todayISO();
+  const out = [];
+  const push = (item) => {
+    if (!item.date || !/^\d{4}-\d{2}-\d{2}$/.test(item.date)) return;
+    const daysAway = diffDaysISO(item.date, today);
+    const maxLookback = item.annual ? 0 : -30;
+    const win = Math.max(windowDays, Number(item.remindDays || 0));
+    if (daysAway >= maxLookback && daysAway <= win) {
+      out.push({ ...item, daysAway });
+    }
+  };
+
+  state.people.filter((p) => (p.status || "active") !== "archived").forEach((p) => {
+    const pr = parseEntityProps(p);
+    const bpId = inferEntityBlueprintId(p);
+    const bp = getBlueprintObj(bpId);
+    const bday = pr.birthday || p.important_date;
+    if (bday && isPersonEntity(p)) {
+      const next = nextAnnualDateISO(bday, today);
+      push({ id: `nt_bday_${p.person_id}`, icon: "🎂", title: `${p.name} — ${p.relationship || "Birthday / Date"}`, categoryLabel: "Birthday / Important Date", date: next, annual: true, remindDays: 7, entityId: p.person_id, detail: `Since ${bday.slice(0, 4)}` });
+    }
+    if (pr.warranty_end) {
+      push({ id: `nt_war_${p.person_id}`, icon: "🛡", title: `${p.name} Warranty Expiry`, categoryLabel: "Warranty", date: pr.warranty_end, remindDays: 30, entityId: p.person_id, detail: [pr.brand, pr.model].filter(Boolean).join(" ") });
+    }
+    if (pr.next_service_due) {
+      push({ id: `nt_srv_${p.person_id}`, icon: "🔧", title: `${p.name} Service Due`, categoryLabel: "Maintenance / Service", date: pr.next_service_due, remindDays: 14, entityId: p.person_id, detail: pr.location || "" });
+    }
+    if (pr.next_due_date) {
+      push({ id: `nt_due_${p.person_id}`, icon: "🔔", title: `${p.name}`, categoryLabel: pr.notice_kind || bp?.name || "Upcoming Expense / Renewal", date: pr.next_due_date, annual: pr.frequency === "Annual", remindDays: 30, entityId: p.person_id, detail: pr.expected_amount ? fmtINR(pr.expected_amount) : "" });
+    }
+    if (pr.maturity_date && !pr.next_due_date) {
+      push({ id: `nt_mat_${p.person_id}`, icon: "💰", title: `${p.name} Maturity`, categoryLabel: "Investment Maturity", date: pr.maturity_date, remindDays: 30, entityId: p.person_id, detail: pr.purchase_value ? fmtINR(pr.purchase_value) : "" });
+    }
+    (bp?.fieldsArr || []).forEach((f) => {
+      if (f.type === "date" && pr[f.key] && !["birthday", "warranty_end", "next_service_due", "next_due_date", "maturity_date"].includes(f.key)) {
+        const dt = f.annual ? nextAnnualDateISO(pr[f.key], today) : pr[f.key];
+        push({ id: `nt_fld_${p.person_id}_${f.key}`, icon: bp?.icon || "📅", title: `${p.name} — ${f.label}`, categoryLabel: bp?.name || "Entity Date", date: dt, annual: Boolean(f.annual), remindDays: Number(f.remind_days || 15), entityId: p.person_id, detail: "" });
+      }
+    });
+  });
+
+  state.accounts.filter((a) => (a.status || "active") !== "closed").forEach((a) => {
+    const ap = parseEntityProps(a);
+    const dueD = a.due_day || ap.due_day;
+    if (dueD && (a.type === "credit_card" || inferAccountBlueprintId(a) === "bp_credit_card")) {
+      const next = nextMonthlyDayISO(dueD, today);
+      push({ id: `nt_cc_${a.account_id}`, icon: "💳", title: `${a.name} Bill Due`, categoryLabel: "Credit Card Due", date: next, remindDays: 7, accountId: a.account_id, detail: `Due day ${dueD}` });
+    }
+    if (ap.emi_day) {
+      const next = nextMonthlyDayISO(ap.emi_day, today);
+      push({ id: `nt_emi_${a.account_id}`, icon: "🏠", title: `${a.name} EMI Due`, categoryLabel: "Loan EMI", date: next, remindDays: 5, accountId: a.account_id, detail: ap.emi_amount ? fmtINR(ap.emi_amount) : "" });
+    }
+    if (ap.renewal_date) {
+      push({ id: `nt_ren_${a.account_id}`, icon: "💳", title: `${a.name} Renewal / Fee`, categoryLabel: "Card Renewal", date: ap.renewal_date, remindDays: 15, accountId: a.account_id, detail: "" });
+    }
+    if (a.maturity_date) {
+      push({ id: `nt_amat_${a.account_id}`, icon: "💰", title: `${a.name} Maturity`, categoryLabel: "Account Maturity", date: a.maturity_date, remindDays: 30, accountId: a.account_id, detail: "" });
+    }
+  });
+
+  return out.sort((a, b) => a.daysAway - b.daysAway || a.date.localeCompare(b.date));
+}
+
+function buildGoogleCalendarUrl(notice) {
+  const start = String(notice.date || todayISO()).replace(/-/g, "");
+  const end = addDaysISO(notice.date || todayISO(), 1).replace(/-/g, "");
+  const params = new URLSearchParams({
+    action: "TEMPLATE",
+    text: notice.title || "Brain OS Reminder",
+    dates: `${start}/${end}`,
+    details: [notice.categoryLabel, notice.detail, "Added from Personal Brain OS"].filter(Boolean).join(" — "),
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function downloadIcsEvent(notice) {
+  const start = String(notice.date || todayISO()).replace(/-/g, "");
+  const end = addDaysISO(notice.date || todayISO(), 1).replace(/-/g, "");
+  const escIcs = (v) => String(v || "").replace(/[\\,;]/g, (m) => "\\" + m).replace(/\r?\n/g, "\\n");
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Personal Brain OS//Notices//EN",
+    "BEGIN:VEVENT",
+    `UID:${notice.id || Date.now()}@personalbrainos`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
+    `DTSTART;VALUE=DATE:${start}`,
+    `DTEND;VALUE=DATE:${end}`,
+    `SUMMARY:${escIcs(notice.title)}`,
+    `DESCRIPTION:${escIcs([notice.categoryLabel, notice.detail].filter(Boolean).join(" — "))}`,
+    ...(notice.annual ? ["RRULE:FREQ=YEARLY"] : []),
+    "BEGIN:VALARM",
+    "ACTION:DISPLAY",
+    `DESCRIPTION:${escIcs(notice.title)}`,
+    `TRIGGER:-P${Math.max(1, Number(notice.remindDays || 7))}D`,
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" }));
+  a.download = `${String(notice.title || "reminder").replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.ics`;
+  a.click();
+}
+
 function isHoldingEntity(p) {
   const pr = parseEntityProps(p);
   return pr.is_holding === "true" || pr.is_holding === true || Boolean(pr.purchase_value || pr.maturity_date || pr.asset_class);
@@ -1878,6 +2152,42 @@ function getAccountDimValue(a, dim) {
   return "Other";
 }
 
+function renderAccountCardHtml(a) {
+  const wins = getAccountCheckpointWindows(a.account_id);
+  const bad = wins.filter((w) => w.mismatch);
+  const bpId = inferAccountBlueprintId(a);
+  const bp = getBlueprintObj(bpId);
+  const rel = a.relationship_id ? state.people.find((p) => p.person_id === a.relationship_id) : null;
+  const relProps = rel ? parseEntityProps(rel) : {};
+  const inst = a.institution_id ? state.people.find((p) => p.person_id === a.institution_id) : null;
+  const ap = parseEntityProps(a);
+  const dueD = a.due_day || ap.due_day;
+  const lim = Number(a.credit_limit || ap.credit_limit || 0);
+  const refVal = a.account_ref || ap.account_no || ap.last4 || ap.bo_id || "";
+  return `
+    <div class="card" style="display:flex;flex-direction:column;gap:8px;opacity:${a.status === "closed" ? "0.6" : "1"};">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+        <strong>${esc(a.name)}</strong>
+        <span class="tag tag-Low">${esc(bp ? `${bp.icon || ""} ${bp.name}`.trim() : inferAssetClass(a))}${a.status === "closed" ? " · closed" : ""}</span>
+      </div>
+      <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;">
+        ${inst ? `<span>${esc(inst.name)}</span>` : (a.provider ? `<span>${esc(a.provider)}</span>` : "")}
+        ${relProps.customer_id ? `<span>· CIF: <code>${esc(relProps.customer_id)}</code></span>` : ""}
+        ${a.platform && (!inst || inst.name !== a.platform) ? `<span>· Platform: <strong>${esc(a.platform)}</strong></span>` : ""}
+      </div>
+      <div class="muted" style="font-size:11.5px;">Owner: <strong>${esc(a.owner_person || "Self")}</strong>${(a.exclude_net_worth === "true" || a.exclude_net_worth === true) ? ` · <span style="color:var(--soon);">Excluded from Net Worth</span>` : ""}</div>
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
+      <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
+      ${refVal ? `<div class="muted" style="font-size:11.5px;">A/C / Ref: <code>${esc(refVal)}</code></div>` : ""}
+      ${bpId === "bp_credit_card" && (lim || dueD) ? `<div class="muted">Limit: ${fmtINR(lim)} · Due day ${esc(dueD || "—")}</div>` : ""}
+      ${wins.length ? `<div class="muted" style="color:${bad.length ? "var(--over)" : "var(--ok)"};">${wins.length} checkpoint(s): ${bad.length ? `${bad.length} need entries` : "All OK"}</div>` : ""}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;">
+        <button class="btn btn-outline btn-sm" data-edit-acc="${esc(a.account_id)}">Edit / Merge</button>
+        <button class="btn btn-outline btn-sm" data-chk-acc="${esc(a.account_id)}">Check-in</button>
+      </div>
+    </div>`;
+}
+
 function renderAccountsSection(balances) {
   const activeAccs = balances.filter((a) => a.status !== "closed");
   const savTotal = activeAccs.filter((a) => inferPurpose(a) === "saving").reduce((s, a) => s + a.balance, 0);
@@ -1891,7 +2201,8 @@ function renderAccountsSection(balances) {
     <div class="stack" style="gap:10px;">
       <div class="toolbar" style="margin-bottom:0;justify-content:space-between;flex-wrap:wrap;gap:8px;">
         <div style="display:flex;gap:6px;">
-          <button class="chip ${state.accountsView === "cards" ? "active" : ""}" data-aview="cards">Cards</button>
+          <button class="chip ${state.accountsView === "grouped" ? "active" : ""}" data-aview="grouped">By Bank / Relationship</button>
+          <button class="chip ${state.accountsView === "cards" ? "active" : ""}" data-aview="cards">All Cards</button>
           <button class="chip ${state.accountsView === "matrix" ? "active" : ""}" data-aview="matrix">Multi-D Matrix</button>
         </div>
         <div class="muted" style="font-size:12px;display:flex;gap:12px;flex-wrap:wrap;">
@@ -2033,38 +2344,69 @@ function renderAccountsSection(balances) {
       </div>`;
   }
 
+  if (state.accountsView === "grouped") {
+    const perMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
+    const groups = new Map();
+    const put = (key, title, subtitle, relId, instId, acc) => {
+      if (!groups.has(key)) groups.set(key, { key, title, subtitle, relId, instId, items: [] });
+      groups.get(key).items.push(acc);
+    };
+    state.people.filter((p) => (p.status || "active") !== "archived" && ["bp_bank_rel", "bp_broker_rel"].includes(inferEntityBlueprintId(p))).forEach((rel) => {
+      const rp = parseEntityProps(rel);
+      const inst = perMap[rp.bank_entity_id || rp.platform_entity_id];
+      const title = inst ? `🏦 ${inst.name}` : `🤝 ${rel.name}`;
+      const subParts = [];
+      if (rp.customer_id) subParts.push(`Customer ID: ${rp.customer_id}`);
+      if (rp.client_id) subParts.push(`Client ID: ${rp.client_id}`);
+      if (rp.tier) subParts.push(rp.tier);
+      groups.set(`rel:${rel.person_id}`, { key: `rel:${rel.person_id}`, title, subtitle: subParts.join(" · ") || rel.name, relId: rel.person_id, instId: inst?.person_id || "", items: [] });
+    });
+    balances.forEach((a) => {
+      if (a.relationship_id && perMap[a.relationship_id]) {
+        const rel = perMap[a.relationship_id];
+        const rp = parseEntityProps(rel);
+        const inst = perMap[a.institution_id || rp.bank_entity_id || rp.platform_entity_id];
+        put(`rel:${rel.person_id}`, inst ? `🏦 ${inst.name}` : `🤝 ${rel.name}`, rp.customer_id ? `Customer ID: ${rp.customer_id}` : rel.name, rel.person_id, inst?.person_id || "", a);
+      } else if (a.institution_id && perMap[a.institution_id]) {
+        const inst = perMap[a.institution_id];
+        put(`inst:${inst.person_id}`, `🏛 ${inst.name}`, "Direct Accounts (no Customer ID linked yet)", "", inst.person_id, a);
+      } else {
+        const prov = (a.provider || a.platform || "").trim();
+        if (prov) put(`prov:${prov.toLowerCase()}`, `🏛 ${prov}`, "Link to a Bank / Platform Relationship in Edit", "", "", a);
+        else put("unlinked", "Standalone / Cash / Other Accounts", "Cash wallets or unlinked legacy accounts", "", "", a);
+      }
+    });
+    const sections = [...groups.values()];
+    return `
+      ${headerHtml}
+        ${sections.length === 0 ? `<div class="card"><p class="muted">No accounts yet. Click <strong>+ Account</strong> or create a Bank Relationship under Entities.</p></div>` :
+          sections.map((g) => {
+            const sum = g.items.reduce((s, a) => s + a.balance, 0);
+            return `
+              <div class="card stack" style="gap:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;border-bottom:1px solid var(--rule);padding-bottom:8px;">
+                  <div>
+                    <strong style="font-size:14.5px;">${esc(g.title)}</strong>
+                    ${g.subtitle ? `<div class="muted" style="font-size:12px;">${esc(g.subtitle)}</div>` : ""}
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <strong style="font-family:'IBM Plex Mono',monospace;font-size:15px;">${fmtINR(sum)}</strong>
+                    ${g.relId ? `<button class="btn btn-ghost btn-sm" data-view-rel="${esc(g.relId)}">View Relationship</button>` : ""}
+                    ${g.relId ? `<button class="btn btn-outline btn-sm" data-add-acc-rel="${esc(g.relId)}">+ Add Account</button>` : g.instId ? `<button class="btn btn-outline btn-sm" data-add-acc-inst="${esc(g.instId)}">+ Add Account</button>` : ""}
+                  </div>
+                </div>
+                ${g.items.length === 0
+                  ? `<div class="muted" style="font-size:12.5px;">No accounts under this relationship yet — click <strong>+ Add Account</strong> to add Savings, Current, Credit Card, or Loan under this Customer ID.</div>`
+                  : `<div class="grid-3">${g.items.map(renderAccountCardHtml).join("")}</div>`}
+              </div>`;
+          }).join("")}
+      </div>`;
+  }
+
   return `
     ${headerHtml}
       <div class="grid-3">
-        ${balances.map((a) => {
-          const wins = getAccountCheckpointWindows(a.account_id);
-          const bad = wins.filter((w) => w.mismatch);
-          const hor = getAccountHorizonInfo(a);
-          const pur = ACCOUNT_PURPOSES.find(([k]) => k === inferPurpose(a))?.[1] || inferPurpose(a);
-          const liq = a.liquidity === "locked" ? "Locked" : "Liquid";
-          return `
-          <div class="card" style="display:flex;flex-direction:column;gap:8px;opacity:${a.status === "closed" ? "0.6" : "1"};">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-              <strong>${esc(a.name)}</strong>
-              <span class="tag tag-Low">${esc(inferAssetClass(a))}${a.status === "closed" ? " · closed" : ""}</span>
-            </div>
-            <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;">
-              ${a.platform ? `<span>Platform: <strong>${esc(a.platform)}</strong></span>` : ""}
-              ${a.platform && a.provider ? " · " : ""}
-              ${a.provider ? `<span>Provider: <strong>${esc(a.provider)}</strong></span>` : ""}
-            </div>
-            <div class="muted" style="font-size:11.5px;">Owner: <strong>${esc(a.owner_person || "Self")}</strong>${(a.exclude_net_worth === "true" || a.exclude_net_worth === true) ? ` · <span style="color:var(--soon);">Excluded from Net Worth</span>` : ""}</div>
-            <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
-            <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
-            ${a.account_ref ? `<div class="muted" style="font-size:11.5px;">Ref/ID: <code>${esc(a.account_ref)}</code></div>` : ""}
-            ${a.type === "credit_card" && a.credit_limit ? `<div class="muted">Limit: ${fmtINR(a.credit_limit)} · Due day ${esc(a.due_day || "—")}</div>` : ""}
-            ${wins.length ? `<div class="muted" style="color:${bad.length ? "var(--over)" : "var(--ok)"};">${wins.length} checkpoint(s): ${bad.length ? `${bad.length} need entries` : "All OK"}</div>` : ""}
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn btn-outline btn-sm" data-edit-acc="${esc(a.account_id)}">Edit</button>
-              <button class="btn btn-outline btn-sm" data-chk-acc="${esc(a.account_id)}">Check-in</button>
-            </div>
-          </div>`;
-        }).join("")}
+        ${balances.map(renderAccountCardHtml).join("")}
       </div>
     </div>`;
 }
@@ -2760,6 +3102,9 @@ function renderFinance(root) {
     a.click();
   };
   root.querySelectorAll("[data-aview]").forEach((b) => { b.onclick = () => { state.accountsView = b.dataset.aview; render(); }; });
+  root.querySelectorAll("[data-view-rel]").forEach((b) => { b.onclick = () => { setRoute("people"); openPersonDetailDrawer(b.dataset.viewRel); }; });
+  root.querySelectorAll("[data-add-acc-rel]").forEach((b) => { b.onclick = () => openAccountFormDrawer(null, { relationship_id: b.dataset.addAccRel }); });
+  root.querySelectorAll("[data-add-acc-inst]").forEach((b) => { b.onclick = () => openAccountFormDrawer(null, { institution_id: b.dataset.addAccInst }); });
   if ($("matSource")) $("matSource").onchange = (e) => { state.matrixSource = e.target.value; render(); };
   if ($("matRowDim")) $("matRowDim").onchange = (e) => { state.matrixRowDim = e.target.value; render(); };
   if ($("matColDim")) $("matColDim").onchange = (e) => { state.matrixColDim = e.target.value; render(); };
@@ -2997,7 +3342,16 @@ function renderTreeNodeCard(p, badge = "", highlight = false) {
 function renderPeopleTree() {
   const active = state.people.filter((p) => (p.status || "active") !== "archived");
   const persons = active.filter((p) => (p.kind || "person") === "person");
-  const companies = active.filter((p) => p.kind === "company" || p.kind === "entity");
+  const linkedTargets = new Set();
+  active.forEach((p) => parsePersonLinks(p.links).forEach((l) => linkedTargets.add(l.targetId)));
+  state.accounts.forEach((a) => {
+    if (a.institution_id) linkedTargets.add(a.institution_id);
+    if (a.relationship_id) linkedTargets.add(a.relationship_id);
+  });
+  const companies = active.filter((p) =>
+    (p.kind === "company" || p.kind === "entity")
+    && (!String(p.person_id || "").startsWith("ent_") || linkedTargets.has(p.person_id) || parsePersonLinks(p.links).length > 0)
+  );
   const focus = active.find((p) => p.person_id === state.treeFocusId)
     || persons.find((p) => (p.relationship || "").toLowerCase() === "self")
     || persons[0]
@@ -3195,60 +3549,240 @@ function renderPeople(root) {
   });
 }
 
+function renderPeople(root) {
+  const active = state.people.filter((p) => (p.status || "active") !== "archived");
+  const bps = getActiveBlueprints();
+  const bpMap = Object.fromEntries(bps.map((b) => [b.blueprint_id, b]));
+  const cats = [...new Set(bps.map((b) => b.category || "Other"))];
+  const filterMatch = (p, f) => {
+    if (f === "all") return true;
+    const bpId = inferEntityBlueprintId(p);
+    const cat = bpMap[bpId]?.category || "Other";
+    return cat === f;
+  };
+  const q = state.peopleSearch.trim().toLowerCase();
+  const list = state.people.filter((p) => {
+    const isArch = (p.status || "active") === "archived";
+    if (state.peopleFilter === "archived") return isArch;
+    if (isArch) return false;
+    if (!filterMatch(p, state.peopleFilter)) return false;
+    if (q) {
+      const bp = bpMap[inferEntityBlueprintId(p)];
+      const hay = `${p.name} ${p.note || ""} ${p.kind || ""} ${bp?.name || ""} ${p.relationship || ""} ${p.phone || ""} ${p.email || ""} ${p.upi_id || ""} ${p.tax_id || ""} ${p.properties || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const perMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
+  const accBalances = computeAccountBalances();
+
+  root.innerHTML = `
+    <div class="stack">
+      <div class="strip">
+        <div class="stat-card"><b>${active.filter((p) => filterMatch(p, "People")).length}</b><span>People</span></div>
+        <div class="stat-card"><b>${active.filter((p) => filterMatch(p, "Institutions")).length}</b><span>Banks &amp; Institutions</span></div>
+        <div class="stat-card"><b>${active.filter((p) => filterMatch(p, "Relationships")).length}</b><span>Relationships (CIF)</span></div>
+        <div class="stat-card"><b>${active.filter((p) => filterMatch(p, "Inventory") || filterMatch(p, "Notices")).length}</b><span>Inventory &amp; Notices</span></div>
+      </div>
+
+      <div class="toolbar" style="flex-wrap:wrap;gap:6px;">
+        <button class="chip ${state.peopleView === "cards" ? "active" : ""}" data-pview="cards">Directory</button>
+        <button class="chip ${state.peopleView === "tree" ? "active" : ""}" data-pview="tree">Relationship Tree</button>
+        ${state.peopleView === "cards" ? `
+          <span class="muted">|</span>
+          <button class="chip ${state.peopleFilter === "all" ? "active" : ""}" data-pfil="all">All</button>
+          ${cats.filter((c) => c !== "Accounts").map((c) =>
+            `<button class="chip ${state.peopleFilter === c ? "active" : ""}" data-pfil="${esc(c)}">${esc(c)}</button>`
+          ).join("")}
+          <button class="chip ${state.peopleFilter === "archived" ? "active" : ""}" data-pfil="archived">Archived</button>
+          <input type="text" id="peopleSearch" value="${esc(state.peopleSearch)}" placeholder="Search name, bank, CIF, warranty..." style="max-width:220px;margin-left:auto;" />` : `<div style="margin-left:auto;"></div>`}
+        <button class="btn btn-outline btn-sm" id="btnBlueprintsOS">⚙ Blueprints</button>
+        <button class="btn btn-primary btn-sm" id="btnAddPersonOS">+ Add Entity</button>
+      </div>
+
+      ${state.peopleView === "tree"
+        ? renderPeopleTree()
+        : (list.length === 0
+          ? `<div class="card"><p class="muted">No matching entities in this view.</p></div>`
+          : `<div class="grid-3">
+              ${list.map((p) => {
+                const bpId = inferEntityBlueprintId(p);
+                const bp = getBlueprintObj(bpId);
+                const pr = parseEntityProps(p);
+                const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
+                const incSum = linked.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
+                const expSum = linked.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+                const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner))
+                  .reduce((a, b) => a + iouSignedAmount(b), 0);
+                const relAccs = accBalances.filter((a) => a.relationship_id === p.person_id || a.institution_id === p.person_id);
+                const archived = (p.status || "active") === "archived";
+                const refBank = pr.bank_entity_id ? perMap[pr.bank_entity_id]?.name : (pr.platform_entity_id ? perMap[pr.platform_entity_id]?.name : "");
+                const highlights = [
+                  refBank && `🏛 ${refBank}`,
+                  pr.customer_id && `CIF: ${pr.customer_id}`,
+                  pr.client_id && `ID: ${pr.client_id}`,
+                  pr.rbi_category,
+                  pr.brand && `${pr.brand}${pr.model ? ` ${pr.model}` : ""}`,
+                  pr.warranty_end && `🛡 War: ${pr.warranty_end}`,
+                  pr.next_due_date && `🔔 Due: ${pr.next_due_date}`,
+                  pr.visit_status && `${pr.visit_status}${pr.city_region ? ` · ${pr.city_region}` : ""}`,
+                  p.phone && `📞 ${p.phone}`,
+                  p.important_date && `📅 ${p.important_date}`,
+                ].filter(Boolean);
+                return `
+                  <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                      <strong class="clickable" data-node-per="${esc(p.person_id)}">${esc(p.name)}</strong>
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                        ${p.relationship && p.relationship !== "Bank Relationship" ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
+                        <span class="tag tag-Low">${esc(bp ? `${bp.icon || ""} ${bp.name}` : (p.kind || "entity"))}</span>
+                      </div>
+                    </div>
+                    ${p.note ? `<div class="muted" style="font-size:12.5px;">${esc(p.note)}</div>` : ""}
+                    ${highlights.length
+                      ? `<div class="muted" style="font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px;">${highlights.map((h) => `<span>${esc(h)}</span>`).join(" · ")}</div>`
+                      : ""}
+                    ${relAccs.length ? `<div style="font-size:12px;">💳 <strong>${relAccs.length}</strong> account${relAccs.length === 1 ? "" : "s"} · Balance: <strong>${fmtINR(relAccs.reduce((s, a) => s + a.balance, 0))}</strong></div>` : ""}
+                    ${linked.length || incSum || expSum || iouNet ? `
+                      <div class="muted" style="font-size:12px;">
+                        ${incSum > 0 ? `Income: ${fmtINR(incSum)} · ` : ""}
+                        ${expSum > 0 ? `Spend: ${fmtINR(expSum)} · ` : ""}
+                        ${iouNet !== 0 ? `IOU: <strong style="color:${iouNet > 0 ? "var(--ok)" : "var(--over)"};">${iouNet > 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}</strong> · ` : ""}
+                        ${linked.length} linked split${linked.length === 1 ? "" : "s"}
+                      </div>` : ""}
+                    <div style="display:flex;gap:6px;margin-top:auto;">
+                      <button class="btn btn-outline btn-sm" data-node-per="${esc(p.person_id)}">Details</button>
+                      <button class="btn btn-outline btn-sm" data-os-ed-per="${esc(p.person_id)}">Edit</button>
+                      <button class="btn btn-ghost btn-sm" data-os-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
+                    </div>
+                  </div>`;
+              }).join("")}
+            </div>`)}
+    </div>`;
+
+  root.querySelectorAll("[data-pview]").forEach((b) => { b.onclick = () => { state.peopleView = b.dataset.pview; render(); }; });
+  root.querySelectorAll("[data-pfil]").forEach((b) => { b.onclick = () => { state.peopleFilter = b.dataset.pfil; render(); }; });
+  if ($("peopleSearch")) $("peopleSearch").oninput = (e) => { state.peopleSearch = e.target.value; render(); };
+  if ($("treeFocusSel")) $("treeFocusSel").onchange = (e) => { state.treeFocusId = e.target.value; render(); };
+  $("btnAddPersonOS").onclick = () => openPeopleDrawer();
+  if ($("btnBlueprintsOS")) $("btnBlueprintsOS").onclick = () => openBlueprintsDrawer();
+  root.querySelectorAll("[data-node-per]").forEach((el) => { el.onclick = () => openPersonDetailDrawer(el.dataset.nodePer); });
+  root.querySelectorAll("[data-os-ed-per]").forEach((b) => {
+    b.onclick = () => openEditPersonDrawer(b.dataset.osEdPer);
+  });
+  root.querySelectorAll("[data-os-arch-per]").forEach((b) => {
+    b.onclick = async () => {
+      const p = state.people.find((x) => x.person_id === b.dataset.osArchPer);
+      await state.adapter.updatePerson(p.person_id, { status: (p.status || "active") === "archived" ? "active" : "archived" });
+      await loadAll();
+    };
+  });
+}
+
 function openPersonDetailDrawer(personId) {
   const p = state.people.find((x) => x.person_id === personId);
   if (!p) return;
+  const bpId = inferEntityBlueprintId(p);
+  const bp = getBlueprintObj(bpId);
+  const pr = parseEntityProps(p);
+  const perMap = Object.fromEntries(state.people.map((x) => [x.person_id, x]));
   const allLinks = getAllLinksFor(personId);
   const linkLabel = (t) => LINK_TYPES.find((x) => x.id === t)?.label || t;
   const others = state.people.filter((x) => x.person_id !== personId && (x.status || "active") !== "archived");
   const balances = computeAccountBalances();
   const isSelfRel = (p.relationship || "").toLowerCase() === "self";
-  const ownedAccs = balances.filter((a) => (a.owner_person || "Self").toLowerCase() === p.name.trim().toLowerCase() || (isSelfRel && (a.owner_person || "Self") === "Self"));
+  const ownedAccs = balances.filter((a) =>
+    a.relationship_id === personId
+    || a.institution_id === personId
+    || (isPersonEntity(p) && ((a.owner_person || "Self").toLowerCase() === p.name.trim().toLowerCase() || (isSelfRel && (a.owner_person || "Self") === "Self")))
+  );
+  const childRels = bp?.caps.has("institution")
+    ? state.people.filter((x) => (x.status || "active") !== "archived" && (parseEntityProps(x).bank_entity_id === personId || parseEntityProps(x).platform_entity_id === personId))
+    : [];
+  const svcBpIds = bp?.servicesArr?.length
+    ? bp.servicesArr
+    : (bp?.caps.has("relationship_parent") && (pr.bank_entity_id || pr.platform_entity_id)
+      ? (getBlueprintObj(inferEntityBlueprintId(perMap[pr.bank_entity_id || pr.platform_entity_id]))?.servicesArr || [])
+      : []);
+  const ledgerSvcs = svcBpIds.filter((sid) => parseBpCaps(getBlueprintObj(sid)).has("ledger"));
+
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
   const linkedSplits = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
   const incSum = linkedSplits.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
   const expSum = linkedSplits.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
   const iouNet = linkedSplits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner))
     .reduce((a, b) => a + iouSignedAmount(b), 0);
+  const custom = Array.isArray(pr.custom) ? pr.custom : [];
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const hold = isHoldingEntity(p);
+  const hor = hold ? getAccountHorizonInfo({ maturity_date: pr.maturity_date, asset_class: pr.asset_class }) : null;
+  const bpPropRows = (bp?.fieldsArr || []).map((f) => {
+    const raw = pr[f.key];
+    if (raw === undefined || raw === "") return null;
+    if (f.type === "entity_ref") {
+      const target = perMap[raw];
+      return `<div>🔗 <strong>${esc(f.label)}:</strong> ${target ? `<span class="clickable" data-jump-per="${esc(target.person_id)}" style="text-decoration:underline;">${esc(target.name)}</span>` : esc(raw)}</div>`;
+    }
+    if (f.type === "date") {
+      const calNotice = { id: `ent_${personId}_${f.key}`, title: `${p.name} — ${f.label}`, categoryLabel: bp.name, date: f.annual ? nextAnnualDateISO(raw, todayISO()) : raw, annual: Boolean(f.annual), remindDays: f.remind_days || 15 };
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;"><span>📅 <strong>${esc(f.label)}:</strong> ${esc(raw)}</span><a class="btn btn-ghost btn-sm" href="${esc(buildGoogleCalendarUrl(calNotice))}" target="_blank" rel="noopener" style="padding:1px 6px;font-size:11px;">📅 Add to Cal</a></div>`;
+    }
+    return `<div>▪ <strong>${esc(f.label)}:</strong> ${esc(raw)}</div>`;
+  }).filter(Boolean);
 
   openDrawer(p.name, `
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
       ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
-      <span class="tag tag-Low">${esc(p.kind || "person")}</span>
-      <button class="btn btn-outline btn-sm" id="pdFocusTree" style="margin-left:auto;">Focus Tree Here</button>
+      <span class="tag tag-Low">${esc(bp ? `${bp.icon || ""} ${bp.name}` : (p.kind || "entity"))}</span>
+      <button class="btn btn-outline btn-sm" id="pdFocusTree" style="margin-left:auto;">Focus Tree</button>
       <button class="btn btn-primary btn-sm" id="pdEdit">Edit Profile</button>
     </div>
 
     ${p.note ? `<p class="muted">${esc(p.note)}</p>` : ""}
-    ${(() => {
-      const pr = parseEntityProps(p);
-      const custom = Array.isArray(pr.custom) ? pr.custom : [];
-      const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
-      const hold = isHoldingEntity(p);
-      if (!hold && !custom.length) return "";
-      const hor = hold ? getAccountHorizonInfo({ maturity_date: pr.maturity_date, asset_class: pr.asset_class }) : null;
-      return `
-        <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12.5px;gap:6px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>Entity Properties</strong>
-            ${hor && hor.label !== "Open / No Maturity" ? `<span class="tag tag-${hor.label === "Short-Term" ? "Medium" : "Low"}">${esc(hor.label)}</span>` : ""}
+
+    ${(bp?.caps.has("institution") || bp?.caps.has("relationship_parent")) ? `
+      <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12.5px;gap:8px;">
+        <strong>${bp?.caps.has("institution") ? "Services Offered & Quick Actions" : "Accounts / Services Under This Relationship"}</strong>
+        ${bp?.caps.has("institution") ? `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="pdNewRelHere">+ Add ${bpId === "bp_platform" ? "Platform" : "Bank"} Relationship (Customer ID)</button>
+            ${ledgerSvcs.map((sid) => {
+              const sbp = getBlueprintObj(sid);
+              return `<button type="button" class="btn btn-outline btn-sm" data-add-svc-inst="${esc(sid)}">+ Add ${esc(sbp?.name || sid)}</button>`;
+            }).join("")}
           </div>
-          ${hold ? `
-            ${pr.platform ? `<div>🏛 <strong>Platform:</strong> ${esc(pr.platform)}</div>` : ""}
-            ${pr.provider ? `<div>🏦 <strong>Provider (Custodian/Issuer):</strong> ${esc(pr.provider)}</div>` : ""}
-            ${pr.asset_class ? `<div>📦 <strong>Asset Class:</strong> ${esc(pr.asset_class)}</div>` : ""}
-            ${pr.linked_account_id ? `<div>🔗 <strong>Linked Account:</strong> ${esc(accMap[pr.linked_account_id] || pr.linked_account_id)}</div>` : ""}
-            ${pr.purpose || pr.liquidity ? `<div>🧭 <strong>Classification:</strong> ${esc(pr.purpose || "investment")} · ${esc(pr.liquidity || "locked")}</div>` : ""}
-            ${pr.purchase_date || pr.purchase_value ? `<div>💰 <strong>Purchase:</strong> ${pr.purchase_value ? fmtINR(pr.purchase_value) : "—"}${pr.purchase_date ? ` on ${esc(pr.purchase_date)}` : ""}</div>` : ""}
-            ${pr.current_value ? `<div>📈 <strong>Current Value:</strong> ${fmtINR(pr.current_value)}</div>` : ""}
-            ${pr.interest_rate || pr.payout_freq ? `<div>📊 <strong>Yield:</strong> ${pr.interest_rate ? `${esc(pr.interest_rate)}% p.a.` : "—"}${pr.interest_type ? ` (${esc(pr.interest_type)})` : ""}${pr.payout_freq ? ` · ${esc(pr.payout_freq)}` : ""}</div>` : ""}
-            ${pr.duration_months ? `<div>⏱ <strong>Duration:</strong> ${esc(pr.duration_months)} months</div>` : ""}
-            ${pr.maturity_date ? `<div>📅 <strong>Maturity:</strong> ${esc(hor.detail)}</div>` : ""}
-            ${pr.payout_account_id ? `<div>🏦 <strong>Payout To:</strong> ${esc(accMap[pr.payout_account_id] || pr.payout_account_id)}</div>` : ""}
-          ` : ""}
-          ${custom.map((c) => `<div>🏷 <strong>${esc(c.key)}:</strong> ${esc(c.value)}</div>`).join("")}
-        </div>`;
-    })()}
+          ${childRels.length ? `<div style="border-top:1px solid var(--rule);padding-top:6px;"><strong>Customer Relationships (${childRels.length}):</strong> ${childRels.map((r) => `<button type="button" class="btn btn-ghost btn-sm" data-jump-per="${esc(r.person_id)}" style="padding:2px 6px;">${esc(r.name)}</button>`).join("")}</div>` : ""}` : `
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${(ledgerSvcs.length ? ledgerSvcs : ["bp_savings", "bp_current", "bp_credit_card", "bp_loan"]).map((sid) => {
+              const sbp = getBlueprintObj(sid);
+              return `<button type="button" class="btn btn-outline btn-sm" data-add-svc-rel="${esc(sid)}">+ Add ${esc(sbp?.name || sid)}</button>`;
+            }).join("")}
+          </div>`}
+      </div>` : ""}
+
+    ${(hold || bpPropRows.length || custom.length) ? `
+      <div class="card stack" style="background:var(--bg);box-shadow:none;font-size:12.5px;gap:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>Entity Properties</strong>
+          ${hor && hor.label !== "Open / No Maturity" ? `<span class="tag tag-${hor.label === "Short-Term" ? "Medium" : "Low"}">${esc(hor.label)}</span>` : ""}
+        </div>
+        ${bpPropRows.join("")}
+        ${hold ? `
+          ${pr.platform ? `<div>🏛 <strong>Platform:</strong> ${esc(pr.platform)}</div>` : ""}
+          ${pr.provider ? `<div>🏦 <strong>Provider (Custodian/Issuer):</strong> ${esc(pr.provider)}</div>` : ""}
+          ${pr.asset_class ? `<div>📦 <strong>Asset Class:</strong> ${esc(pr.asset_class)}</div>` : ""}
+          ${pr.linked_account_id ? `<div>🔗 <strong>Linked Account:</strong> ${esc(accMap[pr.linked_account_id] || pr.linked_account_id)}</div>` : ""}
+          ${pr.purpose || pr.liquidity ? `<div>🧭 <strong>Classification:</strong> ${esc(pr.purpose || "investment")} · ${esc(pr.liquidity || "locked")}</div>` : ""}
+          ${pr.purchase_date || pr.purchase_value ? `<div>💰 <strong>Purchase:</strong> ${pr.purchase_value ? fmtINR(pr.purchase_value) : "—"}${pr.purchase_date ? ` on ${esc(pr.purchase_date)}` : ""}</div>` : ""}
+          ${pr.current_value ? `<div>📈 <strong>Current Value:</strong> ${fmtINR(pr.current_value)}</div>` : ""}
+          ${pr.interest_rate || pr.payout_freq ? `<div>📊 <strong>Yield:</strong> ${pr.interest_rate ? `${esc(pr.interest_rate)}% p.a.` : "—"}${pr.interest_type ? ` (${esc(pr.interest_type)})` : ""}${pr.payout_freq ? ` · ${esc(pr.payout_freq)}` : ""}</div>` : ""}
+          ${pr.duration_months ? `<div>⏱ <strong>Duration:</strong> ${esc(pr.duration_months)} months</div>` : ""}
+          ${pr.maturity_date ? `<div>📅 <strong>Maturity:</strong> ${esc(hor.detail)}</div>` : ""}
+          ${pr.payout_account_id ? `<div>🏦 <strong>Payout To:</strong> ${esc(accMap[pr.payout_account_id] || pr.payout_account_id)}</div>` : ""}
+        ` : ""}
+        ${custom.map((c) => `<div>🏷 <strong>${esc(c.key)}:</strong> ${esc(c.value)}</div>`).join("")}
+      </div>` : ""}
     ${(() => {
       const stats = computeHoldingStats(personId);
       if (!stats.lots.length && !stats.currentNav && !stats.realizedReturn && !stats.fees) return "";
@@ -3264,15 +3798,16 @@ function openPersonDetailDrawer(personId) {
             </div>`).join("")}
         </div>`;
     })()}
-    <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
-      ${[p.phone && `<div>📞 <strong>Phone:</strong> ${esc(p.phone)}</div>`,
-         p.email && `<div>✉ <strong>Email:</strong> ${esc(p.email)}</div>`,
-         p.upi_id && `<div>💳 <strong>UPI:</strong> ${esc(p.upi_id)}</div>`,
-         p.tax_id && `<div>🪪 <strong>PAN/Tax ID:</strong> ${esc(p.tax_id)}</div>`,
-         p.important_date && `<div>📅 <strong>Important Date:</strong> ${esc(p.important_date)}</div>`,
-         p.address && `<div>📍 <strong>Address:</strong> ${esc(p.address)}</div>`,
-         p.website && `<div>🔗 <strong>Portal:</strong> <a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.website)}</a></div>`].filter(Boolean).join("") || `<span class="muted">No contact or profile details added yet.</span>`}
-    </div>
+    ${[p.phone, p.email, p.upi_id, p.tax_id, p.important_date, p.address, p.website].some(Boolean) ? `
+      <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
+        ${[p.phone && `<div>📞 <strong>Phone:</strong> ${esc(p.phone)}</div>`,
+           p.email && `<div>✉ <strong>Email:</strong> ${esc(p.email)}</div>`,
+           p.upi_id && `<div>💳 <strong>UPI:</strong> ${esc(p.upi_id)}</div>`,
+           p.tax_id && `<div>🪪 <strong>PAN/Tax ID:</strong> ${esc(p.tax_id)}</div>`,
+           p.important_date && `<div>📅 <strong>Important Date:</strong> ${esc(p.important_date)}</div>`,
+           p.address && `<div>📍 <strong>Address:</strong> ${esc(p.address)}</div>`,
+           p.website && `<div>🔗 <strong>Portal:</strong> <a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.website)}</a></div>`].filter(Boolean).join("")}
+      </div>` : ""}
 
     <div class="stack" style="gap:6px;">
       <strong style="font-size:13px;">Relationships &amp; Links (${allLinks.length})</strong>
@@ -3291,11 +3826,37 @@ function openPersonDetailDrawer(personId) {
         <div class="card stack" style="gap:8px;background:var(--bg);box-shadow:none;padding:10px;margin-top:4px;">
           <div class="grid-2">
             <div class="form-row"><label>Relationship</label><select id="pdLinkType">${LINK_TYPES.map((lt) => `<option value="${lt.id}">${esc(lt.label)}</option>`).join("")}</select></div>
-            <div class="form-row"><label>Person / Company</label><select id="pdLinkTarget">${others.map((o) => `<option value="${esc(o.person_id)}">${esc(o.name)}</option>`).join("")}</select></div>
+            <div class="form-row"><label>Entity / Person / Place</label><select id="pdLinkTarget">${others.map((o) => `<option value="${esc(o.person_id)}">${esc(o.name)}</option>`).join("")}</select></div>
           </div>
           <div id="pdLinkMetaFields"></div>
           <button class="btn btn-outline btn-sm" id="pdAddLink" style="align-self:flex-start;">+ Save Link</button>
         </div>` : ""}
+    </div>
+
+    ${ownedAccs.length ? `
+      <div class="stack" style="gap:4px;">
+        <strong style="font-size:13px;">Linked Ledger Accounts (${ownedAccs.length})</strong>
+        ${ownedAccs.map((a) => `<div class="clickable" data-pd-acc="${esc(a.account_id)}" style="display:flex;justify-content:space-between;font-size:12.5px;padding:4px 6px;border:1px solid var(--rule);border-radius:6px;"><span>${esc(a.name)}</span><span class="num">${fmtINR(a.balance)}</span></div>`).join("")}
+      </div>` : ""}
+
+    ${(linkedSplits.length || incSum || expSum || iouNet) ? `
+      <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
+        <strong>Finance Summary:</strong> Income ${fmtINR(incSum)} · Spend ${fmtINR(expSum)} · Open IOU ${iouNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}
+      </div>` : ""}
+    ${(() => {
+      const entAtts = state.attachments.filter((a) => a.parent_id === personId);
+      return `
+        <div class="stack" style="gap:6px;">
+          <strong style="font-size:13px;">Documents &amp; Warranty Invoices (${entAtts.length})</strong>
+          ${entAtts.map((a) => `<a href="${esc(a.drive_url)}" target="_blank" rel="noopener" style="font-size:12.5px;color:var(--accent);">${esc(a.file_name)}</a>`).join("")}
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input type="file" id="pdAttFile" accept="image/*,.pdf" />
+            <button type="button" class="btn btn-outline btn-sm" id="pdAttUpload">Upload</button>
+          </div>
+        </div>`;
+    })()}
+    <div style="display:flex;justify-content:flex-end;">
+      <button type="button" class="btn btn-ghost btn-sm" id="pdDeleteEnt" style="color:var(--over);">Delete Entity</button>
     </div>
 
     ${ownedAccs.length ? `
@@ -3326,6 +3887,40 @@ function openPersonDetailDrawer(personId) {
     })()}
   `);
 
+  if ($("pdNewRelHere")) $("pdNewRelHere").onclick = () => openPeopleDrawer({
+    blueprint_id: bpId === "bp_platform" ? "bp_broker_rel" : "bp_bank_rel",
+    ...(bpId === "bp_platform" ? { platform_entity_id: personId } : { bank_entity_id: personId }),
+  });
+  $("drawerBody").querySelectorAll("[data-add-svc-inst]").forEach((b) => {
+    b.onclick = () => openAccountFormDrawer(null, { blueprint_id: b.dataset.addSvcInst, institution_id: personId });
+  });
+  $("drawerBody").querySelectorAll("[data-add-svc-rel]").forEach((b) => {
+    b.onclick = () => openAccountFormDrawer(null, { blueprint_id: b.dataset.addSvcRel, relationship_id: personId });
+  });
+  $("drawerBody").querySelectorAll("[data-pd-acc]").forEach((el) => {
+    el.onclick = () => openAccountFormDrawer(el.dataset.pdAcc);
+  });
+  if ($("pdAttUpload")) $("pdAttUpload").onclick = async () => {
+    const f = $("pdAttFile")?.files?.[0];
+    if (!f) return toast("Select a file first");
+    $("pdAttUpload").disabled = true; $("pdAttUpload").textContent = "Uploading...";
+    try {
+      await state.adapter.uploadAttachment("entity", personId, f);
+      toast("Document uploaded");
+      await loadAll();
+      openPersonDetailDrawer(personId);
+    } finally {
+      if ($("pdAttUpload")) { $("pdAttUpload").disabled = false; $("pdAttUpload").textContent = "Upload"; }
+    }
+  };
+  if ($("pdDeleteEnt")) $("pdDeleteEnt").onclick = async () => {
+    if (linkedSplits.length || ownedAccs.length) return toast("Cannot delete: linked to accounts or splits (use Archive instead)");
+    if (!confirm(`Delete "${p.name}"?`)) return;
+    await state.adapter.deletePerson(personId);
+    closeDrawer();
+    toast("Deleted");
+    await loadAll();
+  };
   $("drawerBody").querySelectorAll("[data-open-txn-ent]").forEach((el) => {
     el.onclick = () => openSplitDrawer(el.dataset.openTxnEnt);
   });
@@ -3760,7 +4355,7 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
     const totalSplit = rows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const rem = Number(txn.amount) - totalSplit;
     const atts = state.attachments.filter((a) => a.parent_id === txnId);
-    const activePeople = state.people.filter((p) => (p.status || "active") !== "archived").sort((a, b) => a.name.localeCompare(b.name));
+    const activePeople = state.people.filter((p) => (p.status || "active") !== "archived" && isFinanceCounterpartyEntity(p)).sort((a, b) => a.name.localeCompare(b.name));
 
     $("drawerBody").innerHTML = `
       <div class="card" style="background:var(--bg);box-shadow:none;">
@@ -4364,92 +4959,413 @@ function openConvertTransferDrawer(txnId, bulkTargets = [], fromSelection = fals
 
 function renderOwnerOptions(selected = "Self") {
   const names = new Set(["Self"]);
-  state.people.filter((p) => (p.status || "active") !== "archived").forEach((p) => names.add(p.name));
+  state.people.filter((p) => (p.status || "active") !== "archived" && isPersonEntity(p)).forEach((p) => names.add(p.name));
   if (selected) names.add(selected);
   return [...names].map((n) => `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n)}</option>`).join("");
 }
 
-function renderAccountTypeOptions(selected = "bank") {
-  const opts = [
-    ["bank", "Savings Bank"],
-    ["current", "Current Account"],
-    ["demat", "Demat"],
-    ["fd", "FD"],
-    ["rd", "RD"],
-    ["platform", "Platform / Wallet"],
-    ["credit_card", "Credit Card"],
-    ["cash", "Cash"],
-    ["tax_asset", "Tax Asset (PPF/EPF)"],
-    ["loan", "Loan"],
-    ["investment", "Investment (Other)"],
-  ];
-  return opts.map(([v, l]) => `<option value="${v}" ${v === selected ? "selected" : ""}>${l}</option>`).join("");
-}
-
-function renderAccountMetaFields(acc = {}) {
-  const platforms = [...new Set(state.accounts.map((a) => (a.platform || "").trim()).filter(Boolean))].sort();
-  return `
-    <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
-    <div class="muted" style="font-size:12px;font-weight:600;">Custody &amp; Platform</div>
+function renderBlueprintFieldsEditor(bp, props = {}, idPrefix = "bpf_", showCustom = true) {
+  const fields = bp?.fieldsArr || [];
+  const custom = Array.isArray(props.custom) ? props.custom : [];
+  const fieldHtml = fields.length ? `
     <div class="grid-2">
-      <div class="form-row"><label>Platform (App / Interface)</label>
-        <input type="text" id="acMetaPlatform" list="acPlatformList" value="${esc(acc.platform || "")}" placeholder="e.g., Zerodha, Stable Money, iMobile" />
-        <datalist id="acPlatformList">${platforms.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>
+      ${fields.map((f) => {
+        const val = props[f.key] ?? "";
+        const domId = `${idPrefix}${f.key}`;
+        if (f.type === "select") {
+          const opts = Array.isArray(f.options) ? f.options : String(f.options || "").split(",").map((x) => x.trim()).filter(Boolean);
+          return `<div class="form-row"><label>${esc(f.label)}</label><select data-bp-key="${esc(f.key)}" id="${esc(domId)}"><option value="">Select...</option>${opts.map((o) => `<option value="${esc(o)}" ${val === o ? "selected" : ""}>${esc(o)}</option>`).join("")}${val && !opts.includes(val) ? `<option value="${esc(val)}" selected>${esc(val)}</option>` : ""}</select></div>`;
+        }
+        if (f.type === "entity_ref") {
+          const refs = new Set(Array.isArray(f.ref_blueprints) ? f.ref_blueprints : []);
+          const choices = state.people.filter((p) => (p.status || "active") !== "archived" && (!refs.size || refs.has(inferEntityBlueprintId(p)))).sort((a, b) => a.name.localeCompare(b.name));
+          return `<div class="form-row"><label>${esc(f.label)}</label><select data-bp-key="${esc(f.key)}" id="${esc(domId)}"><option value="">Select...</option>${choices.map((c) => `<option value="${esc(c.person_id)}" ${val === c.person_id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>`;
+        }
+        if (f.type === "textarea") {
+          return `<div class="form-row" style="grid-column:1 / -1;"><label>${esc(f.label)}</label><textarea data-bp-key="${esc(f.key)}" id="${esc(domId)}" rows="2" placeholder="${esc(f.placeholder || "")}">${esc(val)}</textarea></div>`;
+        }
+        const inpType = ["number", "date", "email", "url", "tel"].includes(f.type) ? f.type : "text";
+        return `<div class="form-row"><label>${esc(f.label)}${f.remind_days ? ` <span class="muted" style="font-size:10.5px;">(🔔 ${f.annual ? "annual" : `${f.remind_days}d notice`})</span>` : ""}</label><input type="${inpType}" ${inpType === "number" ? 'step="any"' : ""} data-bp-key="${esc(f.key)}" id="${esc(domId)}" value="${esc(val)}" placeholder="${esc(f.placeholder || "")}" /></div>`;
+      }).join("")}
+    </div>` : "";
+  const customHtml = showCustom ? `
+    <div class="stack" style="gap:6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:12.5px;">Custom Properties (Key → Value)</strong>
+        <button type="button" class="btn btn-outline btn-sm" id="${esc(idPrefix)}addCustom">+ Add Property</button>
       </div>
-      <div class="form-row"><label>Provider (Bank / Custodian / Depository)</label>
-        <input type="text" id="acMetaProvider" value="${esc(acc.provider || "")}" placeholder="e.g., SBI, ICICI, CDSL, NSDL" />
+      <div id="${esc(idPrefix)}customList" class="stack" style="gap:6px;">
+        ${custom.map((c) => `
+          <div class="custom-prop-row" style="display:flex;gap:6px;align-items:center;">
+            <input type="text" class="cp-key" value="${esc(c.key)}" placeholder="Property name" style="flex:1;" />
+            <input type="text" class="cp-val" value="${esc(c.value)}" placeholder="Value" style="flex:1;" />
+            <button type="button" class="btn btn-ghost btn-sm cp-del">&times;</button>
+          </div>`).join("")}
       </div>
-    </div>
-    <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
-    <div class="muted" style="font-size:12px;font-weight:600;">Saved Account Details (Optional)</div>
-    <div class="form-row"><label>Account / Client / Demat ID</label><input type="text" id="acMetaRef" value="${esc(acc.account_ref || "")}" placeholder="e.g., A/C No., Zerodha Client ID, BO/DP ID" /></div>
-    <div class="form-row"><label>IFSC / UPI / Nominee / Notes</label><textarea id="acMetaDetails" rows="2" placeholder="IFSC, UPI ID, nominee, login notes...">${esc(acc.details || "")}</textarea></div>
-  `;
+    </div>` : "";
+  return fieldHtml + customHtml;
 }
 
-function readAccountMetaFields() {
-  return {
-    platform: $("acMetaPlatform").value.trim(),
-    provider: $("acMetaProvider")?.value.trim() || "",
-    account_ref: $("acMetaRef").value.trim(),
-    details: $("acMetaDetails").value.trim(),
+function bindBlueprintCustomProps(idPrefix = "bpf_", onAnyInput = null) {
+  const host = $(`${idPrefix}customList`);
+  const bindRow = (row) => {
+    row.querySelector(".cp-del").onclick = () => { row.remove(); if (onAnyInput) onAnyInput(); };
+    if (onAnyInput) row.querySelectorAll("input").forEach((el) => { el.oninput = onAnyInput; });
   };
+  host?.querySelectorAll(".custom-prop-row").forEach(bindRow);
+  const btn = $(`${idPrefix}addCustom`);
+  if (btn && host) {
+    btn.onclick = () => {
+      const div = document.createElement("div");
+      div.className = "custom-prop-row";
+      div.style.cssText = "display:flex;gap:6px;align-items:center;";
+      div.innerHTML = `<input type="text" class="cp-key" placeholder="Property name" style="flex:1;" /><input type="text" class="cp-val" placeholder="Value" style="flex:1;" /><button type="button" class="btn btn-ghost btn-sm cp-del">&times;</button>`;
+      bindRow(div);
+      host.appendChild(div);
+    };
+  }
 }
 
-function openNewAccountDrawer() {
-  openDrawer("Add Account", `
-    <div class="grid-2">
-      <div class="form-row"><label>Account Name</label><input type="text" id="acName" placeholder="e.g., CDSL Demat (Zerodha)" /></div>
-      <div class="form-row"><label>Account Owner</label><select id="acOwner">${renderOwnerOptions("Self")}</select></div>
-    </div>
-    <div class="grid-3">
-      <div class="form-row"><label>Type</label><select id="acType">${renderAccountTypeOptions("bank")}</select></div>
-      <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="acOpen" value="0" /></div>
-      <div class="form-row"><label>Check-in Cadence</label><select id="acCad">${CHECKIN_CADENCES.map((c) => `<option ${c === "weekly" ? "selected" : ""}>${c}</option>`).join("")}</select></div>
-    </div>
-    <div class="grid-3">
-      <div class="form-row"><label>Credit Limit (CC)</label><input type="number" id="acLim" value="0" /></div>
-      <div class="form-row"><label>Billing Day</label><input type="number" id="acBill" placeholder="e.g. 15" /></div>
-      <div class="form-row"><label>Due Day</label><input type="number" id="acDue" placeholder="e.g. 5" /></div>
-    </div>
-    <label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="acExcl" /> Exclude from Net Worth</label>
-    ${renderAccountMetaFields({ type: "bank" })}
-    <button class="btn btn-primary" id="acSave">Add Account</button>
-  `);
-  $("acSave").onclick = async () => {
-    const name = $("acName").value.trim();
-    if (!name) return;
-    await state.adapter.addAccount({
-      name, type: $("acType").value, opening_balance: Number($("acOpen").value || 0),
-      credit_limit: Number($("acLim").value || 0), billing_day: $("acBill").value, due_day: $("acDue").value,
-      checkin_cadence: $("acCad").value, owner_person: $("acOwner").value, exclude_net_worth: $("acExcl").checked,
-      ...readAccountMetaFields(),
+function readBlueprintFieldsFrom(container, idPrefix = "bpf_") {
+  const out = {};
+  container.querySelectorAll("[data-bp-key]").forEach((el) => {
+    const k = el.dataset.bpKey;
+    const v = el.value.trim();
+    if (v !== "") out[k] = v;
+  });
+  const custom = [...(container.querySelectorAll(`#${idPrefix}customList .custom-prop-row`) || [])]
+    .map((r) => ({ key: r.querySelector(".cp-key").value.trim(), value: r.querySelector(".cp-val").value.trim() }))
+    .filter((c) => c.key && c.value);
+  if (custom.length) out.custom = custom;
+  return out;
+}
+
+function openAccountFormDrawer(accountId = null, prefill = {}) {
+  const acc = accountId ? state.accounts.find((a) => a.account_id === accountId) : null;
+  const ledgerBps = getActiveBlueprints().filter((b) => parseBpCaps(b).has("ledger"));
+  const existingProps = acc ? {
+    ...parseEntityProps(acc),
+    ...(acc.account_ref ? { account_no: acc.account_ref, last4: acc.account_ref, loan_no: acc.account_ref, scheme_id: acc.account_ref, wallet_id: acc.account_ref, bo_id: acc.account_ref } : {}),
+    ...(acc.credit_limit ? { credit_limit: acc.credit_limit } : {}),
+    ...(acc.billing_day ? { billing_day: acc.billing_day } : {}),
+    ...(acc.due_day ? { due_day: acc.due_day } : {}),
+  } : {};
+
+  let preRel = prefill.relationship_id || acc?.relationship_id || "";
+  const preRelObj = preRel ? state.people.find((p) => p.person_id === preRel) : null;
+  const preRelProps = preRelObj ? parseEntityProps(preRelObj) : {};
+  let preInst = prefill.institution_id || acc?.institution_id || preRelProps.bank_entity_id || preRelProps.platform_entity_id || "";
+  const initBpId = acc ? inferAccountBlueprintId(acc) : (prefill.blueprint_id || "bp_savings");
+
+  const draft = {
+    blueprint_id: initBpId,
+    relationship_id: preRel,
+    institution_id: preInst,
+    inlineRelMode: false,
+    newRelInstId: preInst || "ent_bank_icici",
+    newRelCid: "",
+    owner_person: acc?.owner_person || preRelProps.owner_person || "Self",
+    opening_balance: acc?.opening_balance ?? 0,
+    checkin_cadence: acc?.checkin_cadence || "weekly",
+    status: acc?.status || "active",
+    exclude_net_worth: acc?.exclude_net_worth === "true" || acc?.exclude_net_worth === true,
+    platform: acc?.platform || "",
+    provider: acc?.provider || "",
+    purpose: acc?.purpose || "",
+    liquidity: acc?.liquidity || "",
+    maturity_date: acc?.maturity_date || "",
+    details: acc?.details || "",
+    customLabel: acc?.name || "",
+    props: { ...existingProps },
+  };
+
+  function getInstName() {
+    if (draft.inlineRelMode) return state.people.find((p) => p.person_id === draft.newRelInstId)?.name || "";
+    if (draft.relationship_id) {
+      const r = state.people.find((p) => p.person_id === draft.relationship_id);
+      const rp = parseEntityProps(r);
+      return state.people.find((p) => p.person_id === (rp.bank_entity_id || rp.platform_entity_id))?.name || draft.provider || "";
+    }
+    if (draft.institution_id) return state.people.find((p) => p.person_id === draft.institution_id)?.name || "";
+    return draft.provider || draft.props.broker_dp || draft.props.depository || "";
+  }
+
+  function computePreviewTitle() {
+    const bp = getBlueprintObj(draft.blueprint_id);
+    const refVal = draft.props.last4 || draft.props.account_no || draft.props.loan_no || draft.props.bo_id || draft.props.scheme_id || draft.props.wallet_id || "";
+    return formatAccountDisplayName({
+      label: draft.customLabel,
+      institutionName: getInstName(),
+      blueprintName: bp?.name || "Account",
+      accountRef: refVal,
+      ownerPerson: draft.owner_person,
     });
-    closeDrawer();
-    toast("Account added");
-    await loadAll();
-  };
+  }
+
+  function renderBody() {
+    const bp = getBlueprintObj(draft.blueprint_id) || getBlueprintObj("bp_savings");
+    const isBankSvc = bp.caps.has("bank_service");
+    const isDemat = bp.caps.has("demat");
+    const isPlat = bp.caps.has("platform_service");
+    const rels = state.people.filter((p) => (p.status || "active") !== "archived" && ["bp_bank_rel", "bp_broker_rel"].includes(inferEntityBlueprintId(p))).sort((a, b) => a.name.localeCompare(b.name));
+    const banks = state.people.filter((p) => (p.status || "active") !== "archived" && ["bp_bank", "bp_platform"].includes(inferEntityBlueprintId(p))).sort((a, b) => a.name.localeCompare(b.name));
+    const platforms = state.people.filter((p) => (p.status || "active") !== "archived" && inferEntityBlueprintId(p) === "bp_platform").sort((a, b) => a.name.localeCompare(b.name));
+    const mergeTargets = acc ? state.accounts.filter((x) => x.account_id !== acc.account_id && x.status !== "closed") : [];
+    const perMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
+
+    const relSection = (isBankSvc || isDemat || isPlat) ? `
+      <div class="card stack" style="background:var(--bg);box-shadow:none;gap:8px;padding:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:12.5px;">${isBankSvc ? "Bank & Customer ID Relationship" : "Platform / Broker & Relationship"}</strong>
+          <span class="muted" style="font-size:11.5px;">Shared across all accounts at this bank</span>
+        </div>
+        <div class="grid-2">
+          <div class="form-row"><label>Relationship (Customer ID / Client ID)</label>
+            <select id="acRelSel">
+              <option value="">None / Pick Institution directly</option>
+              ${rels.map((r) => {
+                const rp = parseEntityProps(r);
+                const inst = perMap[rp.bank_entity_id || rp.platform_entity_id];
+                const cid = rp.customer_id || rp.client_id || "";
+                return `<option value="${esc(r.person_id)}" ${!draft.inlineRelMode && draft.relationship_id === r.person_id ? "selected" : ""}>${esc(inst ? `${inst.name}` : r.name)}${cid ? ` — ID: ${esc(cid)}` : ""}</option>`;
+              }).join("")}
+              <option value="__new_rel__" ${draft.inlineRelMode ? "selected" : ""}>+ New Bank / Customer ID Relationship...</option>
+            </select>
+          </div>
+          ${(!draft.relationship_id && !draft.inlineRelMode) ? `
+            <div class="form-row"><label>${isDemat || isPlat ? "Broker / Platform" : "Select Bank (India)"}</label>
+              <select id="acInstSel">
+                <option value="">Select...</option>
+                ${(isBankSvc ? banks : platforms.length ? platforms : banks).map((b) => `<option value="${esc(b.person_id)}" ${draft.institution_id === b.person_id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+              </select>
+            </div>` : `<div></div>`}
+        </div>
+        ${draft.inlineRelMode ? `
+          <div class="grid-2" style="padding:8px;border:1px solid var(--rule);border-radius:6px;background:var(--surface);">
+            <div class="form-row"><label>Institution (Bank / Platform)</label>
+              <select id="acNewRelInst">${banks.map((b) => `<option value="${esc(b.person_id)}" ${draft.newRelInstId === b.person_id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>
+            </div>
+            <div class="form-row"><label>Customer ID / Client ID (Saved to Relationship)</label>
+              <input type="text" id="acNewRelCid" value="${esc(draft.newRelCid)}" placeholder="e.g., 582910432" />
+            </div>
+          </div>` : ""}
+      </div>` : "";
+
+    openDrawer(acc ? `Edit Account — ${acc.name}` : "Add Account / Service", `
+      <div class="grid-2">
+        <div class="form-row"><label>Account / Service Type</label>
+          <select id="acBpSel">${ledgerBps.map((b) => `<option value="${esc(b.blueprint_id)}" ${b.blueprint_id === draft.blueprint_id ? "selected" : ""}>${esc(`${b.icon || ""} ${b.name}`.trim())}</option>`).join("")}</select>
+        </div>
+        <div class="form-row"><label>Account Owner</label><select id="acOwner">${renderOwnerOptions(draft.owner_person)}</select></div>
+      </div>
+
+      ${relSection}
+
+      <div id="acDynHost" class="stack" style="gap:8px;">
+        ${renderBlueprintFieldsEditor(bp, draft.props, "acf_", true)}
+      </div>
+
+      <div class="grid-2">
+        <div class="form-row"><label>Account Label <span class="muted">(Optional — leave blank to auto-name)</span></label>
+          <input type="text" id="acLabel" value="${esc(draft.customLabel)}" placeholder="Optional nickname, e.g., Salary A/C, Main Card" />
+        </div>
+        <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="acOpen" value="${esc(draft.opening_balance)}" /></div>
+      </div>
+      <div class="muted" style="font-size:12px;">Display Title Preview: <strong id="acNamePreview">${esc(computePreviewTitle())}</strong></div>
+
+      <div class="grid-3">
+        <div class="form-row"><label>Check-in Cadence</label><select id="acCad">${CHECKIN_CADENCES.map((c) => `<option ${c === draft.checkin_cadence ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        ${acc ? `<div class="form-row"><label>Status</label><select id="acStatus"><option value="active" ${draft.status === "active" ? "selected" : ""}>active</option><option value="closed" ${draft.status === "closed" ? "selected" : ""}>closed</option></select></div>` : `<div></div>`}
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;align-self:end;padding-bottom:6px;"><input type="checkbox" id="acExcl" ${draft.exclude_net_worth ? "checked" : ""} /> Exclude from Net Worth</label>
+      </div>
+
+      <details style="border:1px solid var(--rule);border-radius:8px;padding:8px 10px;">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Classification, Horizon &amp; Notes (Optional)</summary>
+        <div class="stack" style="gap:8px;margin-top:8px;">
+          <div class="grid-3">
+            <div class="form-row"><label>Purpose</label><select id="acPur"><option value="">Auto</option>${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${k}" ${k === draft.purpose ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
+            <div class="form-row"><label>Liquidity</label><select id="acLiq"><option value="">Auto</option>${ACCOUNT_LIQUIDITIES.map(([k, l]) => `<option value="${k}" ${k === draft.liquidity ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
+            <div class="form-row"><label>Maturity Date</label><input type="date" id="acMat" value="${esc(draft.maturity_date)}" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="form-row"><label>App / Platform Name (if different)</label><input type="text" id="acPlat" value="${esc(draft.platform)}" placeholder="e.g., iMobile, Kite, Stable Money" /></div>
+            <div class="form-row"><label>Notes</label><input type="text" id="acDet" value="${esc(draft.details)}" placeholder="Branch, login hints, remarks..." /></div>
+          </div>
+        </div>
+      </details>
+
+      <button class="btn btn-primary" id="acSave">${acc ? "Save Account" : "Add Account"}</button>
+
+      ${acc ? `
+        <hr style="border:0;border-top:1px solid var(--rule);margin:4px 0;" />
+        <div class="stack" style="gap:8px;padding:10px;border:1px solid var(--rule);border-radius:8px;background:var(--bg);">
+          <strong style="font-size:12.5px;">Clean Up / Merge Duplicate Account</strong>
+          <div class="muted" style="font-size:11.5px;">Moves all transactions, checkpoints, transfers, goals &amp; holdings onto the chosen account, then removes this duplicate.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select id="eaMergeTarget" style="flex:1;min-width:180px;">
+              <option value="">Select account to keep...</option>
+              ${mergeTargets.map((m) => `<option value="${esc(m.account_id)}">${esc(m.name)}</option>`).join("")}
+            </select>
+            <button type="button" class="btn btn-outline btn-sm" id="eaMergeBtn">Merge &amp; Remove This</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="eaDelBtn" style="color:var(--over);">Delete Empty</button>
+          </div>
+        </div>` : ""}
+    `);
+
+    const syncFromDom = () => {
+      draft.owner_person = $("acOwner")?.value || "Self";
+      draft.opening_balance = Number($("acOpen")?.value || 0);
+      draft.checkin_cadence = $("acCad")?.value || "weekly";
+      if ($("acStatus")) draft.status = $("acStatus").value;
+      draft.exclude_net_worth = Boolean($("acExcl")?.checked);
+      if ($("acPur")) draft.purpose = $("acPur").value;
+      if ($("acLiq")) draft.liquidity = $("acLiq").value;
+      if ($("acMat")) draft.maturity_date = $("acMat").value;
+      if ($("acPlat")) draft.platform = $("acPlat").value.trim();
+      if ($("acDet")) draft.details = $("acDet").value.trim();
+      draft.customLabel = $("acLabel")?.value || "";
+      if ($("acNewRelCid")) draft.newRelCid = $("acNewRelCid").value;
+      const dynHost = $("acDynHost");
+      if (dynHost) draft.props = { ...draft.props, ...readBlueprintFieldsFrom(dynHost, "acf_") };
+      if ($("acNamePreview")) $("acNamePreview").textContent = computePreviewTitle();
+    };
+
+    $("drawerBody").querySelectorAll("input, select, textarea").forEach((el) => {
+      if (["acBpSel", "acRelSel", "acInstSel", "acNewRelInst"].includes(el.id)) return;
+      el.addEventListener("input", syncFromDom);
+      el.addEventListener("change", syncFromDom);
+    });
+    bindBlueprintCustomProps("acf_", syncFromDom);
+
+    $("acBpSel").onchange = () => {
+      syncFromDom();
+      draft.blueprint_id = $("acBpSel").value;
+      renderBody();
+    };
+    if ($("acRelSel")) $("acRelSel").onchange = () => {
+      syncFromDom();
+      if ($("acRelSel").value === "__new_rel__") {
+        draft.inlineRelMode = true;
+        draft.relationship_id = "";
+      } else {
+        draft.inlineRelMode = false;
+        draft.relationship_id = $("acRelSel").value;
+        const r = state.people.find((p) => p.person_id === draft.relationship_id);
+        const rp = r ? parseEntityProps(r) : {};
+        if (rp.bank_entity_id || rp.platform_entity_id) draft.institution_id = rp.bank_entity_id || rp.platform_entity_id;
+        if (rp.owner_person) draft.owner_person = rp.owner_person;
+      }
+      renderBody();
+    };
+    if ($("acInstSel")) $("acInstSel").onchange = () => { syncFromDom(); draft.institution_id = $("acInstSel").value; renderBody(); };
+    if ($("acNewRelInst")) $("acNewRelInst").onchange = () => { syncFromDom(); draft.newRelInstId = $("acNewRelInst").value; if ($("acNamePreview")) $("acNamePreview").textContent = computePreviewTitle(); };
+
+    $("acSave").onclick = async () => {
+      syncFromDom();
+      const btn = $("acSave");
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+      try {
+        let finalRelId = draft.relationship_id;
+        let finalInstId = draft.institution_id;
+        if (draft.inlineRelMode && draft.newRelInstId) {
+          finalInstId = draft.newRelInstId;
+          const instObj = state.people.find((p) => p.person_id === finalInstId);
+          const cid = draft.newRelCid.trim();
+          const isPlat = inferEntityBlueprintId(instObj) === "bp_platform";
+          const relBp = isPlat ? "bp_broker_rel" : "bp_bank_rel";
+          const relTitle = `${instObj?.name || "Bank"}${cid ? ` — ${isPlat ? "ID" : "CIF"} ${cid}` : ""} (${draft.owner_person})`;
+          const createdRel = await state.adapter.addPerson(relTitle, `${instObj?.name || ""} relationship`, "entity", {
+            blueprint_id: relBp,
+            relationship: isPlat ? "Broker / Bank" : "Bank Relationship",
+            links: JSON.stringify([{ type: "customer_of", targetId: finalInstId }]),
+            properties: JSON.stringify({
+              ...(isPlat ? { platform_entity_id: finalInstId, client_id: cid } : { bank_entity_id: finalInstId, customer_id: cid }),
+              owner_person: draft.owner_person,
+            }),
+          });
+          finalRelId = createdRel.person_id;
+        } else if (finalRelId && !finalInstId) {
+          const rObj = state.people.find((p) => p.person_id === finalRelId);
+          const rp = rObj ? parseEntityProps(rObj) : {};
+          finalInstId = rp.bank_entity_id || rp.platform_entity_id || "";
+        }
+        const instObj = finalInstId ? state.people.find((p) => p.person_id === finalInstId) : null;
+        const p = draft.props;
+        const refVal = p.last4 || p.account_no || p.loan_no || p.bo_id || p.scheme_id || p.wallet_id || "";
+        const computedName = computePreviewTitle();
+        const payload = {
+          name: computedName,
+          type: accountTypeFromBlueprint(draft.blueprint_id),
+          blueprint_id: draft.blueprint_id,
+          relationship_id: finalRelId,
+          institution_id: finalInstId,
+          owner_person: draft.owner_person,
+          opening_balance: Number(draft.opening_balance || 0),
+          checkin_cadence: draft.checkin_cadence,
+          status: draft.status,
+          exclude_net_worth: draft.exclude_net_worth ? "true" : "",
+          credit_limit: Number(p.credit_limit || 0),
+          billing_day: p.billing_day || "",
+          due_day: p.due_day || "",
+          platform: draft.platform || (inferEntityBlueprintId(instObj) === "bp_platform" ? instObj.name : ""),
+          provider: instObj?.name || draft.provider || p.depository || p.broker_dp || "",
+          account_ref: refVal,
+          purpose: draft.purpose,
+          liquidity: draft.liquidity,
+          maturity_date: draft.maturity_date || p.maturity_date || p.end_date || "",
+          interest_rate: p.interest_rate || "",
+          details: draft.details,
+          properties: JSON.stringify(p),
+        };
+        if (acc) await state.adapter.updateAccount(acc.account_id, payload);
+        else await state.adapter.addAccount(payload);
+        closeDrawer();
+        toast(acc ? "Account updated" : "Account added");
+        await loadAll();
+      } catch (e) {
+        toast(e?.message || "Could not save account");
+      } finally {
+        if ($("acSave")) { $("acSave").disabled = false; $("acSave").textContent = acc ? "Save Account" : "Add Account"; }
+      }
+    };
+
+    if (acc && $("eaMergeBtn")) $("eaMergeBtn").onclick = async () => {
+      const targetId = $("eaMergeTarget").value;
+      if (!targetId) return toast("Select target account to keep");
+      const targetAcc = state.accounts.find((x) => x.account_id === targetId);
+      if (!confirm(`Merge "${acc.name}" INTO "${targetAcc?.name}"? All transactions, transfers & check-ins will move and "${acc.name}" will be removed.`)) return;
+      const btn = $("eaMergeBtn");
+      btn.disabled = true; btn.textContent = "Merging...";
+      try {
+        await state.adapter.mergeAccount(acc.account_id, targetId);
+        closeDrawer();
+        toast("Duplicate merged safely");
+        await loadAll();
+      } catch (e) {
+        toast(e?.message || "Merge failed");
+      } finally {
+        if ($("eaMergeBtn")) { $("eaMergeBtn").disabled = false; $("eaMergeBtn").textContent = "Merge & Remove This"; }
+      }
+    };
+
+    if (acc && $("eaDelBtn")) $("eaDelBtn").onclick = async () => {
+      if (!confirm(`Delete account "${acc.name}"? Only works if it has 0 transactions.`)) return;
+      try {
+        await state.adapter.deleteAccount(acc.account_id);
+        closeDrawer();
+        toast("Account deleted");
+        await loadAll();
+      } catch (e) {
+        toast(e?.message || "Cannot delete account with transactions — use Merge instead");
+      }
+    };
+  }
+  renderBody();
 }
+
+function openNewAccountDrawer(prefill = {}) { return openAccountFormDrawer(null, prefill); }
+function openEditAccountDrawer(accountId) { return openAccountFormDrawer(accountId); }
 
 function openCheckpointDrawer(accountId) {
   const acc = state.accounts.find((a) => a.account_id === accountId);
@@ -4867,147 +5783,312 @@ function readEntityPropsEditor() {
   return Object.keys(out).length ? JSON.stringify(out) : "";
 }
 
-function openEditPersonDrawer(personId) {
-  const p = state.people.find((x) => x.person_id === personId);
-  if (!p) return;
-  const props = parseEntityProps(p);
-  openDrawer(`Edit — ${p.name}`, `
-    <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
-    <div class="grid-3">
-      <div class="form-row"><label>Name</label><input type="text" id="epName" value="${esc(p.name)}" /></div>
-      <div class="form-row"><label>Kind</label><select id="epKind">${ENTITY_KINDS.map((k) => `<option value="${k}" ${(p.kind || "person") === k ? "selected" : ""}>${k}</option>`).join("")}</select></div>
-      <div class="form-row"><label>Relationship</label><input type="text" list="relPresets" id="epRel" value="${esc(p.relationship || "")}" placeholder="e.g., Spouse, Employer" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="form-row"><label>Phone</label><input type="text" id="epPhone" value="${esc(p.phone || "")}" placeholder="+91 ..." /></div>
-      <div class="form-row"><label>Email</label><input type="email" id="epEmail" value="${esc(p.email || "")}" placeholder="name@example.com" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="form-row"><label>UPI ID</label><input type="text" id="epUpi" value="${esc(p.upi_id || "")}" placeholder="e.g., name@okicici" /></div>
-      <div class="form-row"><label>PAN / Tax ID / GSTIN</label><input type="text" id="epTax" value="${esc(p.tax_id || "")}" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="form-row"><label>Important Date</label><input type="date" id="epDate" value="${esc(p.important_date || "")}" /></div>
-      <div class="form-row"><label>Website / Portal URL</label><input type="url" id="epWeb" value="${esc(p.website || "")}" placeholder="https://..." /></div>
-    </div>
-    <div class="form-row"><label>Address / City</label><input type="text" id="epAddr" value="${esc(p.address || "")}" /></div>
-    <div class="form-row"><label>Note</label><input type="text" id="epNote" value="${esc(p.note || "")}" /></div>
-    ${renderEntityPropsEditor(props, p.kind || "person")}
-    <button class="btn btn-primary" id="epSave">Save Changes</button>
-  `);
-  bindEntityPropsEditor();
-  $("epSave").onclick = async () => {
-    const name = $("epName").value.trim();
-    if (!name) return toast("Name required");
-    await state.adapter.updatePerson(personId, {
-      name,
-      kind: $("epKind").value,
-      relationship: $("epRel").value.trim(),
-      phone: $("epPhone").value.trim(),
-      email: $("epEmail").value.trim(),
-      upi_id: $("epUpi").value.trim(),
-      tax_id: $("epTax").value.trim(),
-      important_date: $("epDate").value,
-      website: $("epWeb").value.trim(),
-      address: $("epAddr").value.trim(),
-      note: $("epNote").value.trim(),
-      properties: readEntityPropsEditor(),
-    });
-    closeDrawer();
-    toast("Updated");
-    await loadAll();
-  };
-}
+function openEntityFormDrawer(personId = null, prefill = {}) {
+  const p = personId ? state.people.find((x) => x.person_id === personId) : null;
+  const allBps = getActiveBlueprints().filter((b) => !parseBpCaps(b).has("ledger"));
+  const initBp = p ? inferEntityBlueprintId(p) : (prefill.blueprint_id || "bp_person");
+  const initProps = p ? parseEntityProps(p) : { ...prefill };
 
-function openPeopleDrawer() {
-  openDrawer("Add Person / Entity", `
-    <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
-    <div class="grid-3">
-      <div class="form-row"><label>Name</label><input type="text" id="perName" placeholder="e.g., Navi Corporate Bond or Neha" /></div>
-      <div class="form-row"><label>Kind</label><select id="perKind">${ENTITY_KINDS.map((k) => `<option value="${k}">${k}</option>`).join("")}</select></div>
-      <div class="form-row"><label>Relationship</label><input type="text" list="relPresets" id="perRel" placeholder="e.g., Spouse, Employer" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="form-row"><label>Phone</label><input type="text" id="perPhone" placeholder="+91 ..." /></div>
-      <div class="form-row"><label>Email</label><input type="email" id="perEmail" placeholder="name@example.com" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="form-row"><label>UPI ID</label><input type="text" id="perUpi" placeholder="e.g., name@okicici" /></div>
-      <div class="form-row"><label>PAN / Tax ID / GSTIN</label><input type="text" id="perTax" /></div>
-    </div>
-    <div class="grid-2">
-      <div class="form-row"><label>Important Date</label><input type="date" id="perDate" /></div>
-      <div class="form-row"><label>Website / Portal URL</label><input type="url" id="perWeb" placeholder="https://..." /></div>
-    </div>
-    <div class="form-row"><label>Address / City</label><input type="text" id="perAddr" /></div>
-    <div class="form-row"><label>Note (optional)</label><input type="text" id="perNote" placeholder="e.g., Employer, Bond Holding" /></div>
-    ${renderEntityPropsEditor({}, "person")}
-    <button class="btn btn-primary" id="perSave">Add Person / Entity</button>
-  `);
-  bindEntityPropsEditor();
-  if ($("perKind")) $("perKind").onchange = (e) => {
-    if (e.target.value === "entity" && $("entHoldChk") && !$("entHoldChk").checked) {
-      $("entHoldChk").checked = true;
-      $("entHoldPane")?.classList.remove("hidden");
+  const draft = {
+    blueprint_id: allBps.some((b) => b.blueprint_id === initBp) ? initBp : (allBps[0]?.blueprint_id || "bp_person"),
+    name: p?.name || "",
+    kind: p?.kind || (initBp === "bp_person" ? "person" : (["bp_bank", "bp_platform", "bp_depository", "bp_company"].includes(initBp) ? "company" : "entity")),
+    relationship: p?.relationship || (initBp === "bp_bank_rel" ? "Bank Relationship" : ""),
+    phone: p?.phone || "",
+    email: p?.email || "",
+    upi_id: p?.upi_id || "",
+    tax_id: p?.tax_id || "",
+    important_date: p?.important_date || "",
+    website: p?.website || "",
+    address: p?.address || "",
+    note: p?.note || "",
+    props: initProps,
+  };
+
+  function suggestRelName() {
+    if (draft.name.trim()) return draft.name;
+    if (draft.blueprint_id === "bp_bank_rel" && draft.props.bank_entity_id) {
+      const bank = state.people.find((x) => x.person_id === draft.props.bank_entity_id);
+      return `${bank?.name || "Bank"}${draft.props.customer_id ? ` — CIF ${draft.props.customer_id}` : ""} (Self)`;
     }
-  };
-  $("perSave").onclick = async () => {
-    const name = $("perName").value.trim();
-    if (!name) return toast("Name required");
-    await state.adapter.addPerson(name, $("perNote").value.trim(), $("perKind").value, {
-      relationship: $("perRel").value.trim(),
-      phone: $("perPhone").value.trim(),
-      email: $("perEmail").value.trim(),
-      upi_id: $("perUpi").value.trim(),
-      tax_id: $("perTax").value.trim(),
-      important_date: $("perDate").value,
-      website: $("perWeb").value.trim(),
-      address: $("perAddr").value.trim(),
-      properties: readEntityPropsEditor(),
-    });
-    closeDrawer();
-    toast("Added");
-    await loadAll();
-  };
+    if (draft.blueprint_id === "bp_broker_rel" && draft.props.platform_entity_id) {
+      const plat = state.people.find((x) => x.person_id === draft.props.platform_entity_id);
+      return `${plat?.name || "Platform"}${draft.props.client_id ? ` — ID ${draft.props.client_id}` : ""} (Self)`;
+    }
+    return "";
+  }
+
+  function renderBody() {
+    const bp = getBlueprintObj(draft.blueprint_id) || getBlueprintObj("bp_person");
+    const isRelBp = ["bp_bank_rel", "bp_broker_rel"].includes(draft.blueprint_id);
+    const isHoldBp = draft.blueprint_id === "bp_holding" || draft.props.is_holding === "true";
+    const showContactMain = draft.blueprint_id === "bp_person" || bp?.caps.has("institution");
+    const namePlaceholder = draft.blueprint_id === "bp_bank_rel" ? "Auto-generated from Bank + Customer ID (or custom)"
+      : draft.blueprint_id === "bp_inventory" ? "e.g., MacBook Pro M3, LG 1.5T AC, Honda Activa"
+      : draft.blueprint_id === "bp_notice" ? "e.g., HDFC Ergo Health Insurance, Passport"
+      : draft.blueprint_id === "bp_place" ? "e.g., Udaipur, Kyoto"
+      : "e.g., Neha, HDFC Bank, Navi Corporate Bond";
+
+    openDrawer(p ? `Edit Entity — ${p.name}` : "Add Entity", `
+      <datalist id="relPresets">${RELATIONSHIP_PRESETS.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>
+      <div class="grid-2">
+        <div class="form-row"><label>Entity Type (Blueprint)</label>
+          <select id="entBpSel">${allBps.map((b) => `<option value="${esc(b.blueprint_id)}" ${b.blueprint_id === draft.blueprint_id ? "selected" : ""}>${esc(`${b.icon || ""} ${b.name}`)}</option>`).join("")}</select>
+        </div>
+        <div class="form-row"><label>Name${isRelBp ? ` <span class="muted">(Optional — auto-builds from Bank &amp; ID)</span>` : ""}</label>
+          <input type="text" id="entName" value="${esc(draft.name)}" placeholder="${esc(namePlaceholder)}" />
+        </div>
+      </div>
+
+      ${!isRelBp && !bp?.caps.has("inventory") && !bp?.caps.has("place") && !bp?.caps.has("notice") ? `
+        <div class="grid-2">
+          <div class="form-row"><label>Role / Relationship Label</label><input type="text" list="relPresets" id="entRel" value="${esc(draft.relationship)}" placeholder="e.g., Spouse, Employer, Friend" /></div>
+          <div class="form-row"><label>Note (optional)</label><input type="text" id="entNote" value="${esc(draft.note)}" placeholder="Short context..." /></div>
+        </div>` : `<div class="form-row"><label>Note (optional)</label><input type="text" id="entNote" value="${esc(draft.note)}" placeholder="Notes, context..." /></div>`}
+
+      <div id="entDynHost" class="stack" style="gap:8px;">
+        ${renderBlueprintFieldsEditor(bp, draft.props, "entf_", !isHoldBp)}
+      </div>
+
+      ${isHoldBp ? renderEntityPropsEditor(draft.props, "entity") : ""}
+
+      <details ${showContactMain ? "open" : ""} style="border:1px solid var(--rule);border-radius:8px;padding:8px 10px;">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:600;">Contact, Tax &amp; Portal Details</summary>
+        <div class="stack" style="gap:8px;margin-top:8px;">
+          <div class="grid-2">
+            <div class="form-row"><label>Phone</label><input type="text" id="entPhone" value="${esc(draft.phone)}" placeholder="+91 ..." /></div>
+            <div class="form-row"><label>Email</label><input type="email" id="entEmail" value="${esc(draft.email)}" placeholder="name@example.com" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="form-row"><label>UPI ID</label><input type="text" id="entUpi" value="${esc(draft.upi_id)}" placeholder="e.g., name@okicici" /></div>
+            <div class="form-row"><label>PAN / Tax ID / GSTIN</label><input type="text" id="entTax" value="${esc(draft.tax_id)}" /></div>
+          </div>
+          <div class="grid-2">
+            <div class="form-row"><label>Important Date</label><input type="date" id="entDate" value="${esc(draft.important_date)}" /></div>
+            <div class="form-row"><label>Website / Portal URL</label><input type="url" id="entWeb" value="${esc(draft.website)}" placeholder="https://..." /></div>
+          </div>
+          <div class="form-row"><label>Address / City</label><input type="text" id="entAddr" value="${esc(draft.address)}" /></div>
+        </div>
+      </details>
+
+      <button class="btn btn-primary" id="entSave">${p ? "Save Changes" : "Save Entity"}</button>
+    `);
+
+    const syncDraft = () => {
+      draft.name = $("entName")?.value || "";
+      if ($("entRel")) draft.relationship = $("entRel").value;
+      if ($("entNote")) draft.note = $("entNote").value;
+      if ($("entPhone")) draft.phone = $("entPhone").value;
+      if ($("entEmail")) draft.email = $("entEmail").value;
+      if ($("entUpi")) draft.upi_id = $("entUpi").value;
+      if ($("entTax")) draft.tax_id = $("entTax").value;
+      if ($("entDate")) draft.important_date = $("entDate").value;
+      if ($("entWeb")) draft.website = $("entWeb").value;
+      if ($("entAddr")) draft.address = $("entAddr").value;
+      const dynHost = $("entDynHost");
+      if (dynHost) draft.props = { ...draft.props, ...readBlueprintFieldsFrom(dynHost, "entf_") };
+      if ($("entHoldChk")) {
+        const holdJson = readEntityPropsEditor();
+        if (holdJson) Object.assign(draft.props, JSON.parse(holdJson));
+      }
+    };
+
+    if ($("entHoldChk")) bindEntityPropsEditor();
+    bindBlueprintCustomProps("entf_", syncDraft);
+
+    $("entBpSel").onchange = () => {
+      syncDraft();
+      draft.blueprint_id = $("entBpSel").value;
+      draft.kind = draft.blueprint_id === "bp_person" ? "person" : (["bp_bank", "bp_platform", "bp_depository", "bp_company"].includes(draft.blueprint_id) ? "company" : "entity");
+      if (draft.blueprint_id === "bp_bank_rel" && !draft.relationship) draft.relationship = "Bank Relationship";
+      renderBody();
+    };
+
+    $("entSave").onclick = async () => {
+      syncDraft();
+      const finalName = suggestRelName().trim();
+      if (!finalName) return toast("Name required");
+      const btn = $("entSave");
+      btn.disabled = true; btn.textContent = "Saving...";
+      try {
+        const payload = {
+          name: finalName,
+          kind: draft.blueprint_id === "bp_person" ? "person" : (["bp_bank", "bp_platform", "bp_depository", "bp_company"].includes(draft.blueprint_id) ? "company" : "entity"),
+          blueprint_id: draft.blueprint_id,
+          relationship: draft.relationship.trim(),
+          phone: draft.phone.trim(),
+          email: draft.email.trim(),
+          upi_id: draft.upi_id.trim(),
+          tax_id: draft.tax_id.trim(),
+          important_date: draft.important_date,
+          website: draft.website.trim(),
+          address: draft.address.trim(),
+          note: draft.note.trim(),
+          properties: JSON.stringify(draft.props),
+        };
+        if (!p) {
+          const targetInst = draft.props.bank_entity_id || draft.props.platform_entity_id;
+          if (targetInst) payload.links = JSON.stringify([{ type: "customer_of", targetId: targetInst }]);
+        }
+        if (p) await state.adapter.updatePerson(personId, payload);
+        else await state.adapter.addPerson(finalName, payload.note, payload.kind, payload);
+        closeDrawer();
+        toast(p ? "Entity updated" : "Entity added");
+        await loadAll();
+      } finally {
+        if ($("entSave")) { $("entSave").disabled = false; $("entSave").textContent = p ? "Save Changes" : "Save Entity"; }
+      }
+    };
+  }
+  renderBody();
 }
 
-function openEditAccountDrawer(accountId) {
-  const acc = state.accounts.find((a) => a.account_id === accountId);
-  if (!acc) return;
-  const isExcl = acc.exclude_net_worth === "true" || acc.exclude_net_worth === true;
-  openDrawer("Edit Account", `
-    <div class="grid-2">
-      <div class="form-row"><label>Account Name</label><input type="text" id="eaName" value="${esc(acc.name)}" /></div>
-      <div class="form-row"><label>Account Owner</label><select id="eaOwner">${renderOwnerOptions(acc.owner_person || "Self")}</select></div>
+function openEditPersonDrawer(personId) { return openEntityFormDrawer(personId); }
+function openPeopleDrawer(prefill = {}) { return openEntityFormDrawer(null, prefill); }
+
+function openBlueprintsDrawer(editBpId = null) {
+  const bps = getActiveBlueprints();
+  const ledgerOpts = bps.filter((b) => parseBpCaps(b).has("ledger"));
+
+  if (editBpId) {
+    const isNew = editBpId === "__new__";
+    const existing = !isNew ? getBlueprintObj(editBpId) : null;
+    const draft = {
+      name: existing?.name || "",
+      category: existing?.category || "Other",
+      icon: existing?.icon || "🧩",
+      capabilities: existing?.capabilities || "",
+      services: existing?.servicesArr ? [...existing.servicesArr] : [],
+      fields: existing?.fieldsArr ? existing.fieldsArr.map((f) => ({ ...f })) : [],
+    };
+
+    const renderBpEditor = () => {
+      const caps = new Set(draft.capabilities.split(",").map((x) => x.trim()).filter(Boolean));
+      openDrawer(isNew ? "Create Entity Blueprint" : `Edit Blueprint — ${draft.name}`, `
+        <div class="grid-3">
+          <div class="form-row"><label>Blueprint Name</label><input type="text" id="bpEdName" value="${esc(draft.name)}" placeholder="e.g., Doctor / Vehicle / Policy" /></div>
+          <div class="form-row"><label>Category Group</label><input type="text" id="bpEdCat" value="${esc(draft.category)}" placeholder="e.g., Health, Inventory, Places" /></div>
+          <div class="form-row"><label>Icon</label><input type="text" id="bpEdIcon" value="${esc(draft.icon)}" /></div>
+        </div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;">
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="bpCapLed" ${caps.has("ledger") ? "checked" : ""} /> Holds Money / Ledger Account</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="bpCapInst" ${caps.has("institution") ? "checked" : ""} /> Institution Offering Services</label>
+          <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="bpCapRel" ${caps.has("relationship_parent") ? "checked" : ""} /> Relationship Parent (Holds Accounts)</label>
+        </div>
+        ${caps.has("institution") ? `
+          <div class="card stack" style="background:var(--bg);box-shadow:none;gap:6px;padding:10px;">
+            <strong style="font-size:12.5px;">Services Offered by This Institution Type</strong>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;">
+              ${ledgerOpts.map((lb) => `<label style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" class="bp-svc-chk" value="${esc(lb.blueprint_id)}" ${draft.services.includes(lb.blueprint_id) ? "checked" : ""} /> ${esc(lb.name)}</label>`).join("")}
+            </div>
+          </div>` : ""}
+        <div class="stack" style="gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:13px;">Property Fields (${draft.fields.length})</strong>
+            <button type="button" class="btn btn-outline btn-sm" id="bpAddField">+ Add Property Field</button>
+          </div>
+          <div id="bpFieldList" class="stack" style="gap:8px;">
+            ${draft.fields.map((f, idx) => `
+              <div class="card bp-field-row stack" data-fidx="${idx}" style="background:var(--bg);box-shadow:none;padding:8px;gap:6px;">
+                <div class="grid-3">
+                  <div class="form-row"><label>Label</label><input type="text" class="bpf-lbl" value="${esc(f.label)}" placeholder="e.g., Warranty Expiry" /></div>
+                  <div class="form-row"><label>Field Type</label><select class="bpf-type">${["text", "number", "date", "select", "entity_ref", "url", "textarea"].map((t) => `<option value="${t}" ${f.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+                  <div class="form-row"><label>Notice Days (if date)</label><input type="number" class="bpf-rem" value="${esc(f.remind_days || "")}" placeholder="e.g., 30" /></div>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;">
+                  <input type="text" class="bpf-opts" value="${esc(Array.isArray(f.options) ? f.options.join(", ") : (Array.isArray(f.ref_blueprints) ? f.ref_blueprints.join(", ") : ""))}" placeholder="Dropdown options (comma-separated) or ref blueprint IDs" style="flex:1;" />
+                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;"><input type="checkbox" class="bpf-ann" ${f.annual ? "checked" : ""} /> Annual</label>
+                  <button type="button" class="btn btn-ghost btn-sm bpf-del" style="color:var(--over);">&times;</button>
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;justify-content:space-between;">
+          <button type="button" class="btn btn-outline" id="bpBackBtn">← All Blueprints</button>
+          <button type="button" class="btn btn-primary" id="bpSaveBtn">Save Blueprint</button>
+        </div>
+      `);
+
+      const readFields = () => {
+        draft.name = $("bpEdName").value.trim();
+        draft.category = $("bpEdCat").value.trim() || "Other";
+        draft.icon = $("bpEdIcon").value.trim() || "🧩";
+        const newCaps = [...caps].filter((c) => !["ledger", "institution", "relationship_parent"].includes(c));
+        if ($("bpCapLed").checked) newCaps.push("ledger");
+        if ($("bpCapInst").checked) newCaps.push("institution");
+        if ($("bpCapRel").checked) newCaps.push("relationship_parent");
+        draft.capabilities = newCaps.join(",");
+        if ($("drawerBody").querySelectorAll(".bp-svc-chk").length) {
+          draft.services = [...$("drawerBody").querySelectorAll(".bp-svc-chk:checked")].map((c) => c.value);
+        }
+        draft.fields = [...$("drawerBody").querySelectorAll(".bp-field-row")].map((r, i) => {
+          const lbl = r.querySelector(".bpf-lbl").value.trim();
+          const type = r.querySelector(".bpf-type").value;
+          const optsRaw = r.querySelector(".bpf-opts").value.trim();
+          const rem = r.querySelector(".bpf-rem").value.trim();
+          const ann = r.querySelector(".bpf-ann").checked;
+          const prevKey = draft.fields[i]?.key;
+          const key = prevKey || lbl.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || `field_${i + 1}`;
+          const fObj = { key, label: lbl || key, type };
+          if (type === "select" && optsRaw) fObj.options = optsRaw.split(",").map((x) => x.trim()).filter(Boolean);
+          if (type === "entity_ref" && optsRaw) fObj.ref_blueprints = optsRaw.split(",").map((x) => x.trim()).filter(Boolean);
+          if (rem) fObj.remind_days = Number(rem);
+          if (ann) fObj.annual = true;
+          return fObj;
+        }).filter((f) => f.label);
+      };
+
+      $("bpCapInst").onchange = () => { readFields(); renderBpEditor(); };
+      $("bpAddField").onclick = () => { readFields(); draft.fields.push({ key: "", label: "", type: "text" }); renderBpEditor(); };
+      $("drawerBody").querySelectorAll(".bpf-del").forEach((b) => {
+        b.onclick = () => { readFields(); const idx = Number(b.closest(".bp-field-row").dataset.fidx); draft.fields.splice(idx, 1); renderBpEditor(); };
+      });
+      $("bpBackBtn").onclick = () => openBlueprintsDrawer();
+      $("bpSaveBtn").onclick = async () => {
+        readFields();
+        if (!draft.name) return toast("Blueprint name required");
+        const btn = $("bpSaveBtn"); btn.disabled = true; btn.textContent = "Saving...";
+        try {
+          if (isNew) await state.adapter.addBlueprint(draft);
+          else await state.adapter.updateBlueprint(editBpId, draft);
+          toast("Blueprint saved");
+          await loadAll();
+          openBlueprintsDrawer();
+        } finally {
+          if ($("bpSaveBtn")) { $("bpSaveBtn").disabled = false; $("bpSaveBtn").textContent = "Save Blueprint"; }
+        }
+      };
+    };
+    renderBpEditor();
+    return;
+  }
+
+  openDrawer("Configurable Entity Blueprints", `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <p class="muted" style="margin:0;">Every Entity Type, its properties, bank services &amp; reminder rules are data-driven here.</p>
+      <button type="button" class="btn btn-primary btn-sm" id="bpNewBtn">+ New Blueprint</button>
     </div>
-    <div class="grid-2">
-      <div class="form-row"><label>Type</label><select id="eaType">${renderAccountTypeOptions(acc.type || "bank")}</select></div>
-      <div class="form-row"><label>Opening Balance (INR)</label><input type="number" step="0.01" id="eaOpen" value="${esc(acc.opening_balance || 0)}" /></div>
+    <div class="stack" style="gap:8px;">
+      ${bps.map((b) => {
+        const fields = parseBpList(b.fields, []);
+        return `
+          <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;box-shadow:none;">
+            <div>
+              <strong>${esc(b.icon || "🧩")} ${esc(b.name)}</strong> <span class="tag tag-Low">${esc(b.category || "Other")}</span>
+              <div class="muted" style="font-size:11.5px;">${fields.length} field${fields.length === 1 ? "" : "s"}${b.capabilities ? ` · ${esc(b.capabilities)}` : ""}</div>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" data-ed-bp="${esc(b.blueprint_id)}">Configure</button>
+          </div>`;
+      }).join("")}
     </div>
-    <div class="grid-2">
-      <div class="form-row"><label>Check-in Cadence</label><select id="eaCad">${CHECKIN_CADENCES.map((c) => `<option ${c === (acc.checkin_cadence || "off") ? "selected" : ""}>${c}</option>`).join("")}</select></div>
-      <div class="form-row"><label>Status</label><select id="eaStatus"><option value="active" ${acc.status === "active" ? "selected" : ""}>active</option><option value="closed" ${acc.status === "closed" ? "selected" : ""}>closed</option></select></div>
-    </div>
-    <label style="display:flex;align-items:center;gap:8px;font-size:13px;"><input type="checkbox" id="eaExcl" ${isExcl ? "checked" : ""} /> Exclude from Net Worth</label>
-    ${renderAccountMetaFields(acc)}
-    <button class="btn btn-primary" id="eaSave">Save Account</button>
   `);
-  $("eaSave").onclick = async () => {
-    await state.adapter.updateAccount(accountId, {
-      name: $("eaName").value.trim(),
-      type: $("eaType").value,
-      owner_person: $("eaOwner").value,
-      opening_balance: Number($("eaOpen").value || 0),
-      checkin_cadence: $("eaCad").value,
-      status: $("eaStatus").value,
-      exclude_net_worth: $("eaExcl").checked ? "true" : "",
-      ...readAccountMetaFields(),
-    });
-    closeDrawer();
-    toast("Account updated");
-    await loadAll();
-  };
+  $("bpNewBtn").onclick = () => openBlueprintsDrawer("__new__");
+  $("drawerBody").querySelectorAll("[data-ed-bp]").forEach((b) => {
+    b.onclick = () => openBlueprintsDrawer(b.dataset.edBp);
+  });
 }
+
+function openEditAccountDrawer(accountId) { return openAccountFormDrawer(accountId); }
 
 function openTransferDrawer() {
   const active = state.accounts.filter((a) => a.status !== "closed");
@@ -5562,7 +6643,7 @@ function openCsvImportDrawer() {
 function buildFullBackupPayload() {
   return {
     exported_at: new Date().toISOString(),
-    version: 2,
+    version: 3,
     inbox: state.inbox,
     tasks: state.tasks,
     accounts: state.accounts,
@@ -5576,6 +6657,7 @@ function buildFullBackupPayload() {
     attachments: state.attachments,
     meta: state.meta,
     goals: state.goals,
+    entityBlueprints: state.blueprints,
   };
 }
 
@@ -5621,12 +6703,13 @@ function openSettingsDrawer() {
       <button class="btn btn-outline" id="stResetDemo">Reset Demo Data</button>
     </div>
     <hr style="border:0;border-top:1px solid var(--rule);margin:8px 0;" />
-    <h3 style="font-size:15px;">Full Backup &amp; Restore (All 13 Tabs)</h3>
-    <p class="muted">Last backup: <strong>${esc(lastBkp)}</strong>. Includes Tasks, Finance, Splits, Goals, People/Tree, Checkpoints, Categories, Tag Groups &amp; Meta.</p>
+    <h3 style="font-size:15px;">Full Backup &amp; Restore (All 14 Tabs)</h3>
+    <p class="muted">Last backup: <strong>${esc(lastBkp)}</strong>. Includes Tasks, Finance, Splits, Goals, Entities/Tree, Blueprints, Checkpoints, Categories, Tag Groups &amp; Meta.</p>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-primary btn-sm" id="stExportBtn">Download Full JSON</button>
       <button class="btn btn-outline btn-sm" id="stDriveBkpBtn">Backup to Google Drive</button>
-      <button class="btn btn-outline btn-sm" id="stDedupBtn">Remove Duplicates</button>
+      <button class="btn btn-outline btn-sm" id="stDedupBtn">Remove &amp; Merge Duplicates</button>
+      <button class="btn btn-outline btn-sm" id="stSyncCatBtn">Sync Blueprints &amp; India Banks</button>
     </div>
     <div class="form-row" style="margin-top:6px;"><label>Restore / Import JSON Backup</label><input type="file" id="stImportFile" accept=".json,application/json" /></div>
     <button class="btn btn-outline btn-sm" id="stImportBtn" style="align-self:flex-start;">Import Backup File</button>
@@ -5638,6 +6721,7 @@ function openSettingsDrawer() {
   $("stSignOut").onclick = async () => {
     if (state.adapter?.signOut) state.adapter.signOut();
     localStorage.setItem("pbos_mode", "demo");
+    localStorage.removeItem("pbos_seeded_blueprints_v1");
     closeDrawer();
     toast("Signed out & local token cleared");
     await initAdapter();
@@ -5665,6 +6749,7 @@ function openSettingsDrawer() {
   $("stQuickGoogle").onclick = async () => {
     localStorage.setItem("pbos_mode", "google");
     localStorage.setItem("pbos_google_client_id", getCleanClientId($("stCid").value));
+    localStorage.removeItem("pbos_seeded_blueprints_v1");
     closeDrawer();
     await initAdapter();
     await loadAll();
@@ -5673,6 +6758,7 @@ function openSettingsDrawer() {
   $("stSave").onclick = async () => {
     localStorage.setItem("pbos_mode", $("stMode").value);
     localStorage.setItem("pbos_google_client_id", $("stCid").value.trim());
+    localStorage.removeItem("pbos_seeded_blueprints_v1");
     const stm = Number($("stShortTerm")?.value || 12);
     if (stm > 0) localStorage.setItem("pbos_short_term_months", String(stm));
     closeDrawer();
@@ -5683,6 +6769,7 @@ function openSettingsDrawer() {
   $("stResetDemo").onclick = async () => {
     if (state.adapter.resetDemo) {
       await state.adapter.resetDemo();
+      localStorage.setItem("pbos_seeded_blueprints_v1", "1");
       closeDrawer();
       toast("Demo data reset");
       await loadAll();
@@ -5697,7 +6784,7 @@ function openSettingsDrawer() {
     a.click();
     localStorage.setItem("pbos_last_backup_ms", String(Date.now()));
     localStorage.setItem("pbos_last_backup_at", `${todayISO()} (JSON)`);
-    toast("Full 13-tab backup downloaded");
+    toast("Full 14-tab backup downloaded");
   };
   $("stImportBtn").onclick = async () => {
     const btn = $("stImportBtn");
@@ -5718,17 +6805,24 @@ function openSettingsDrawer() {
       for (const a of data.accounts || []) {
         const k = (a.name || "").trim().toLowerCase();
         if (k && !existingAccs.has(k)) {
-          await state.adapter.addAccount(a);
-          existingAccs.add(k);
-          added++;
+          try { await state.adapter.addAccount(a); existingAccs.add(k); added++; } catch {}
         }
       }
-      for (const p of data.people || []) {
+      const newPeople = (data.people || []).filter((p) => {
         const k = (p.name || "").trim().toLowerCase();
-        if (k && !existingPeople.has(k)) {
-          await state.adapter.addPerson(p.name, p.note || "", p.kind || "person", p);
-          existingPeople.add(k);
-          added++;
+        if (!k || existingPeople.has(k)) return false;
+        existingPeople.add(k);
+        return true;
+      });
+      if (newPeople.length) {
+        if (state.adapter.addPeopleBatch) {
+          const resP = await state.adapter.addPeopleBatch(newPeople);
+          added += resP.length;
+        } else {
+          for (const p of newPeople) {
+            await state.adapter.addPerson(p.name, p.note || "", p.kind || "person", p);
+            added++;
+          }
         }
       }
       for (const c of (data.categories || []).filter((x) => !x.parent_id)) {
@@ -5797,6 +6891,13 @@ function openSettingsDrawer() {
           added++;
         }
       }
+      for (const bp of data.entityBlueprints || []) {
+        const k = (bp.name || "").trim().toLowerCase();
+        if (k && state.adapter.addBlueprint && !state.blueprints.some((x) => (x.blueprint_id === bp.blueprint_id) || (x.name || "").trim().toLowerCase() === k)) {
+          await state.adapter.addBlueprint(bp);
+          added++;
+        }
+      }
       for (const gl of data.goals || []) {
         const k = (gl.name || "").trim().toLowerCase();
         if (k && !existingGoals.has(k) && state.adapter.addGoal) {
@@ -5840,11 +6941,22 @@ function openSettingsDrawer() {
     try {
       const removed = await state.adapter.deduplicate();
       closeDrawer();
-      toast(`Removed ${removed} duplicate(s)`);
+      toast(`Merged / removed ${removed} duplicate(s)`);
       await loadAll();
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Remove Duplicates";
+      if ($("stDedupBtn")) { $("stDedupBtn").disabled = false; $("stDedupBtn").textContent = "Remove & Merge Duplicates"; }
+    }
+  };
+  if ($("stSyncCatBtn")) $("stSyncCatBtn").onclick = async () => {
+    if (!state.adapter.seedBlueprintsAndCatalog) return;
+    const btn = $("stSyncCatBtn"); btn.disabled = true; btn.textContent = "Syncing...";
+    try {
+      const res = await state.adapter.seedBlueprintsAndCatalog();
+      localStorage.setItem("pbos_seeded_blueprints_v1", "1");
+      toast(`Synced +${res.blueprintsAdded} blueprints & +${res.institutionsAdded} Indian banks/platforms`);
+      await loadAll();
+    } finally {
+      if ($("stSyncCatBtn")) { $("stSyncCatBtn").disabled = false; $("stSyncCatBtn").textContent = "Sync Blueprints & India Banks"; }
     }
   };
 }
@@ -5875,7 +6987,7 @@ function renderCmd(q) {
     { label: "Go to Inbox", hint: "View", run: () => setRoute("inbox") },
     { label: "Go to Tasks OS", hint: "View", run: () => setRoute("tasks") },
     { label: "Go to Finance Ledger & Splits", hint: "View", run: () => setRoute("finance") },
-    { label: "Go to People & Entities", hint: "View", run: () => setRoute("people") },
+    { label: "Go to Entities & Relationships", hint: "View", run: () => setRoute("people") },
     ...state.people.filter((p) => (p.status || "active") !== "archived").slice(0, 30).map((p) => ({ label: p.name, hint: `Entity · ${p.kind || "person"}`, run: () => setRoute("people") })),
     ...state.tasks.slice(0, 40).map((t) => ({ label: t.title, hint: `Task · ${t.priority}`, run: () => openTaskDrawer(t.id) })),
     ...state.txns.slice(0, 20).map((t) => ({ label: `${t.raw_description} (${fmtINR(t.amount)})`, hint: "Txn", run: () => openSplitDrawer(t.txn_id) })),
