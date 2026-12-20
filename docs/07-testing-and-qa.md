@@ -1,7 +1,7 @@
 # 07 — Testing & QA Strategy
 
 ## 1. Current State (Honest Baseline)
-- **Automated tests inside repository:** **None** (no `tests/`, no `package.json`, no test runner, no GitHub Actions CI).
+- **Automated tests inside repository:** **`tests/pbos.test.mjs`** (`node --test`, zero npm dependencies, `6/6` suites passing) run automatically on push/PR via **`.github/workflows/ci.yml`** alongside `node --check` and markdown link checks.
 - **Ad-hoc external verification run during development:**
   - `node --check` syntax validation on `adapters/storage.js`, `adapters/local_demo.js`, `adapters/google_sheets.js`, `app.js`.
   - Temporary scratch smoke script (`verify_pbos.mjs`, outside repo) testing `formatAccountDisplayName`, `DEFAULT_BLUEPRINTS`, `DEFAULT_INSTITUTIONS`, `LocalDemoAdapter` duplicate blocking, multi-account under one Customer ID, `mergeAccount`, and idempotent seed deltas.
@@ -34,6 +34,6 @@
 | QA-10 | Balance checkpoint gap detection on ICICI/Axis-like data | Flags exact ₹ delta between checkpoint dates | Manually verified on live sheet |
 | QA-11 | Delete `People` row referenced by `Accounts` or `ExpenseSplits` | Blocked or prompted to reassign (no silent orphans) | Fixed (`?v=64`, passing) |
 | QA-12 | Delete `EntityBlueprints` row used by active records | Blocked or reassigned | Fixed (`?v=64`, passing) |
-| QA-13 | `esc()` with single-quoted HTML attributes or `<script>` in narration | Escaped safely (incl. `'`) | Partial (missing `'`) |
+| QA-13 | `esc()` with single-quoted HTML attributes or `<script>` in narration | Escaped safely (incl. `'`) | Fixed (`?v=65`, tested in `tests/pbos.test.mjs`) |
 | QA-14 | Double-click Save on slow Sheets network | Only 1 row created | Fixed via button lock (`aa31272`) |
 | QA-15 | 401 Unauthorized loop during token expiry | Refreshes token once, then surfaces error cleanly | Fixed (`?v=64`, mocked test passing) |

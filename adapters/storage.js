@@ -359,7 +359,7 @@ export function formatAccountDisplayName({ label = "", institutionName = "", blu
   if (ownerPerson && ownerPerson !== "Self" && !inst) return `${base} (${ownerPerson})`;
   return base;
 }
-export const TXN_TYPES = ["expense", "income", "transfer", "investment_purchase", "cc_payment", "iou_paid_by_other", "settlement"];
+export const TXN_TYPES = ["expense", "income", "transfer", "investment_purchase", "cc_payment", "iou_paid_by_other", "settlement", "tds_credit"];
 export const CHECKIN_CADENCES = ["off", "daily", "weekly", "monthly"];
 export const ACCOUNT_ASSET_CLASSES = [
   "Savings / Bank", "Cash / Wallet", "Credit Card",

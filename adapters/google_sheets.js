@@ -14,13 +14,20 @@ const ATTACH_FOLDER_NAME = "PersonalBrainOS_Attachments";
 const BACKUP_FOLDER_NAME = "PersonalBrainOS_Backups";
 const SCOPE = "https://www.googleapis.com/auth/drive.file";
 
-const NUM_COLS = new Set(["amount", "opening_balance", "credit_limit", "recorded_balance"]);
+const NUM_COLS = new Set(["amount", "opening_balance", "credit_limit", "recorded_balance", "target_amount", "target_pct"]);
+const OPTIONAL_NUM_COLS = new Set(["tds_amount", "units", "interest_rate", "duration_months", "billing_day", "due_day"]);
 
 function rowToObj(headers, row) {
   const obj = {};
   headers.forEach((h, i) => {
     const val = row[i] ?? "";
-    obj[h] = NUM_COLS.has(h) ? (val === "" ? 0 : Number(val)) : val;
+    if (NUM_COLS.has(h)) {
+      obj[h] = val === "" ? 0 : Number(val);
+    } else if (OPTIONAL_NUM_COLS.has(h)) {
+      obj[h] = val === "" ? "" : (Number.isFinite(Number(val)) ? Number(val) : val);
+    } else {
+      obj[h] = val;
+    }
   });
   return obj;
 }
@@ -44,15 +51,17 @@ export class GoogleSheetsAdapter {
   constructor(clientId) {
     this.mode = "google";
     this.clientId = clientId;
-    const exp = Number(localStorage.getItem("pbos_google_token_exp") || 0);
-    this.token = exp > Date.now() ? localStorage.getItem("pbos_google_token") : null;
+    // Keep OAuth bearer token in memory only (avoid persisting tokens in localStorage)
+    localStorage.removeItem("pbos_google_token");
+    localStorage.removeItem("pbos_google_token_exp");
+    this.token = null;
+    this.tokenExp = 0;
     this.spreadsheetId = localStorage.getItem("pbos_sheet_id") || null;
     this.attachFolderId = localStorage.getItem("pbos_attach_folder_id") || null;
   }
 
   async _auth() {
-    const exp = Number(localStorage.getItem("pbos_google_token_exp") || 0);
-    if (this.token && exp > Date.now()) return this.token;
+    if (this.token && this.tokenExp > Date.now()) return this.token;
     if (!window.google?.accounts?.oauth2) throw new Error("Google Identity Services script not loaded.");
     return new Promise((resolve, reject) => {
       const client = window.google.accounts.oauth2.initTokenClient({
@@ -63,8 +72,7 @@ export class GoogleSheetsAdapter {
           else {
             this.token = resp.access_token;
             const ttlMs = (Number(resp.expires_in || 3600) - 60) * 1000;
-            localStorage.setItem("pbos_google_token", this.token);
-            localStorage.setItem("pbos_google_token_exp", String(Date.now() + ttlMs));
+            this.tokenExp = Date.now() + ttlMs;
             resolve(this.token);
           }
         },
@@ -86,6 +94,7 @@ export class GoogleSheetsAdapter {
     });
     if (res.status === 401 && !retried) {
       this.token = null;
+      this.tokenExp = 0;
       localStorage.removeItem("pbos_google_token");
       localStorage.removeItem("pbos_google_token_exp");
       return this._fetch(url, options, true);
@@ -497,13 +506,17 @@ export class GoogleSheetsAdapter {
     if (!items.length) return [];
     const cols = HEADERS.BankTransactions;
     const now = nowISO();
-    const created = items.map((t) => ({
-      txn_id: t.txn_id || uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
-      amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
-      source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
-      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now, transfer_ref: t.transfer_ref || "",
-      holding_entity_id: t.holding_entity_id || "", units: t.units || "",
-    }));
+    const created = items.map((t) => {
+      const accId = String(t.account_id || "").trim();
+      if (!accId) throw new Error("Transaction missing account_id.");
+      return {
+        txn_id: t.txn_id || uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: accId,
+        amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
+        source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
+        type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now, transfer_ref: t.transfer_ref || "",
+        holding_entity_id: t.holding_entity_id || "", units: t.units || "",
+      };
+    });
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/BankTransactions!A:AZ:append?valueInputOption=RAW`, {
       method: "POST",
       body: JSON.stringify({ values: created.map((o) => objToRow(cols, o)) }),
@@ -900,6 +913,7 @@ export class GoogleSheetsAdapter {
       try { window.google.accounts.oauth2.revoke(this.token); } catch {}
     }
     this.token = null;
+    this.tokenExp = 0;
     ["pbos_google_token", "pbos_google_token_exp", "pbos_sheet_id", "pbos_attach_folder_id"].forEach((k) => localStorage.removeItem(k));
   }
   async setMeta(key, value) {

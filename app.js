@@ -4,10 +4,11 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=64";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=64";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=64";
+} from "./adapters/storage.js?v=65";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=65";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=65";
 
+// Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
 function getCleanClientId(raw) {
@@ -91,7 +92,20 @@ const state = {
 const $ = (id) => document.getElementById(id);
 
 function esc(s) {
-  return String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function safeUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^data:(?:image\/(?:png|jpe?g|gif|webp)|application\/pdf);base64,/i.test(s)) return s;
+  try {
+    const base = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "https://localhost";
+    const u = new URL(s, base);
+    return (u.protocol === "https:" || u.protocol === "http:") ? u.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function fmtINR(n) {
@@ -3711,7 +3725,7 @@ function openPersonDetailDrawer(personId) {
            p.tax_id && `<div>🪪 <strong>PAN/Tax ID:</strong> ${esc(p.tax_id)}</div>`,
            p.important_date && `<div>📅 <strong>Important Date:</strong> ${esc(p.important_date)}</div>`,
            p.address && `<div>📍 <strong>Address:</strong> ${esc(p.address)}</div>`,
-           p.website && `<div>🔗 <strong>Portal:</strong> <a href="${esc(p.website)}" target="_blank" rel="noopener">${esc(p.website)}</a></div>`].filter(Boolean).join("")}
+           p.website && safeUrl(p.website) && `<div>🔗 <strong>Portal:</strong> <a href="${esc(safeUrl(p.website))}" target="_blank" rel="noopener">${esc(p.website)}</a></div>`].filter(Boolean).join("")}
       </div>` : ""}
 
     <div class="stack" style="gap:6px;">
@@ -3753,7 +3767,12 @@ function openPersonDetailDrawer(personId) {
       return `
         <div class="stack" style="gap:6px;">
           <strong style="font-size:13px;">Documents &amp; Warranty Invoices (${entAtts.length})</strong>
-          ${entAtts.map((a) => `<a href="${esc(a.drive_url)}" target="_blank" rel="noopener" style="font-size:12.5px;color:var(--accent);">${esc(a.file_name)}</a>`).join("")}
+          ${entAtts.map((a) => {
+            const href = safeUrl(a.drive_url);
+            return href
+              ? `<a href="${esc(href)}" target="_blank" rel="noopener" style="font-size:12.5px;color:var(--accent);">${esc(a.file_name)}</a>`
+              : `<span class="muted" style="font-size:12.5px;">${esc(a.file_name)} (invalid URL)</span>`;
+          }).join("")}
           <div style="display:flex;gap:8px;align-items:center;">
             <input type="file" id="pdAttFile" accept="image/*,.pdf" />
             <button type="button" class="btn btn-outline btn-sm" id="pdAttUpload">Upload</button>
@@ -4434,7 +4453,12 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
       <hr style="border:0;border-top:1px solid var(--rule);" />
       <div class="stack" style="gap:8px;">
         <strong style="font-size:13px;">Receipts &amp; Attachments (${atts.length})</strong>
-        ${atts.map((a) => `<a href="${esc(a.drive_url)}" target="_blank" rel="noopener" style="font-size:12.5px;color:var(--accent);">${esc(a.file_name)}</a>`).join("")}
+        ${atts.map((a) => {
+          const href = safeUrl(a.drive_url);
+          return href
+            ? `<a href="${esc(href)}" target="_blank" rel="noopener" style="font-size:12.5px;color:var(--accent);">${esc(a.file_name)}</a>`
+            : `<span class="muted" style="font-size:12.5px;">${esc(a.file_name)} (invalid URL)</span>`;
+        }).join("")}
         <div style="display:flex;gap:8px;align-items:center;">
           <input type="file" id="attFile" accept="image/*,.pdf" />
           <button class="btn btn-outline btn-sm" id="attUpload">Upload</button>

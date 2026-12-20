@@ -17,11 +17,11 @@
 
 | ID | Severity | Finding | Location | Recommended Fix |
 |---|---|---|---|---|
-| SEC-01 | High | **OAuth access token stored in `localStorage`** (`pbos_google_token`), surviving tab closes and readable by any XSS payload | `adapters/google_sheets.js:53` | Keep token in memory only (or `sessionStorage` max); rely on silent GSI re-auth on reload |
-| SEC-02 | Medium | **No Subresource Integrity (SRI) on `pdf.js` CDN** dynamic import (and `gsi/client` / Fonts lack CSP) | `app.js:138–139`, `index.html:10,12` | Vendor `pdf.js` locally in `vendor/` (also enables offline PDF import) or add SRI + strict `Content-Security-Policy` meta tag |
-| SEC-03 | Medium | **`esc()` does not escape single quotes (`'`)** — safe only while HTML attributes use double quotes | `app.js:93–95` | Add `"'": "&#39;"` to `esc()` and audit all `onclick`/`href`/`javascript:` interpolations |
-| SEC-04 | Medium | **Personal-specific items in public demo seed & default OAuth Client ID** (`local_demo.js` contains personal-sounding task titles/names; `app.js:11` hardcodes owner's Google OAuth Client ID) | `local_demo.js:58–86`, `app.js:11` | Replace demo seed tasks/names with generic fictional examples; document Client ID as configurable (`localStorage` / Setup prompt) |
-| SEC-05 | Low | **Unbounded `drive_url` / `website` hrefs** — user-entered URLs should be validated to `http:` / `https:` / safe data URLs before rendering `<a href>` | `app.js` (entity/attachment rendering) | Add a `safeUrl(u)` helper rejecting `javascript:` / `vbscript:` schemes |
+| SEC-01 | ~~High~~ **Fixed (`?v=65`)** | **OAuth access token kept in memory only** (`localStorage` keys purged on init & sign-out) | `adapters/google_sheets.js` | Done |
+| SEC-02 | Medium *(CSP done)* | **`Content-Security-Policy` meta tag added**; `pdf.js` still loaded from `cdnjs` without SRI/offline vendor | `index.html`, `app.js` | Vendor `pdf.js` locally in `vendor/` alongside Service Worker (P2-1) |
+| SEC-03 | ~~Medium~~ **Fixed (`?v=65`)** | **`esc()` escapes single quotes (`'`)** | `app.js` | Done |
+| SEC-04 | ~~Medium~~ **Fixed (`?v=65`)** | **Generic fictional demo seed**; `DEFAULT_GOOGLE_CLIENT_ID` documented as public SPA origin ID | `local_demo.js`, `app.js` | Done |
+| SEC-05 | ~~Low~~ **Fixed (`?v=65`)** | **`safeUrl()` blocks unsafe schemes** (`javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`) on portal & attachment links | `app.js` | Done |
 | SEC-06 | Low | **Demo attachments stored as truncated data URLs** in `localStorage` | `local_demo.js:600` | Warn user on >45 KB in Demo Mode or store in IndexedDB |
 | SEC-07 | Low | **PDF statement passwords cached in memory during multi-file import** | `app.js` (importer) | Clear password variable explicitly when drawer closes |
 | SEC-08 | Info | **No automated secret/PII pre-commit check** | Repo root | Add a lightweight gitleaks / regex check if contributors or frequent AI edits touch the public repo |

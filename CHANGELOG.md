@@ -2,6 +2,15 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v65` — 2026-12-20 (`?v=65`, Sprint 2 Tests, CI & Security Baseline)
+- **Tests & CI (P3-1):** Added zero-dependency `tests/pbos.test.mjs` (`node --test`, 6 suites covering schema/catalog, adapter parity, demo hygiene, duplicate/merge/guards, lossless restore helpers, mocked `GoogleSheetsAdapter` safety/typing/auth, and static security/CSP/`?v=N` checks) plus `.github/workflows/ci.yml` running syntax checks, tests, and markdown link validation.
+- **Security (P3-2 / SEC-01):** `GoogleSheetsAdapter` now keeps OAuth bearer tokens strictly **in memory** and purges any legacy `pbos_google_token*` keys from `localStorage`.
+- **Security (P3-3 / SEC-02):** Added strict `Content-Security-Policy` `<meta>` tag to `index.html` (`script-src 'self' https://accounts.google.com https://cdnjs.cloudflare.com`, `object-src 'none'`, `base-uri 'self'`).
+- **Security (P3-4 / SEC-03 & SEC-05):** `esc()` now escapes single quotes (`'`); added `safeUrl()` (blocks `javascript:`, `vbscript:`, `data:text/html`, and `data:image/svg+xml`) on entity portal & attachment links.
+- **Hygiene (P3-5 & P2-8):** Replaced personal-ish sample data in `local_demo.js` with generic fictional entries and aligned demo split categories to `DEFAULT_CATEGORIES`; documented `DEFAULT_GOOGLE_CLIENT_ID` as a public SPA origin ID.
+- **Parity & Schema (P1-4, P1-5, P1-6):** Expanded `NUM_COLS` + added `OPTIONAL_NUM_COLS` coercion in `google_sheets.js`; added `updated_at` in `local_demo.js` `addTransfer` & `addBankTransactionsBatch`; rejected blank `account_id` instead of defaulting to `"acc_icici"`; added `"tds_credit"` to `TXN_TYPES`.
+- **Chore:** Bumped cache-bust query strings `?v=64` → `?v=65`.
+
 ## `v64` — 2026-12-20 (`?v=64`, Sprint 1 Safety & Docs)
 - **Docs:** Added full SDLC documentation suite under [`docs/`](docs/README.md) (`01`–`10`) including consolidated P0–P3 gap analysis and migration runbook; updated `README.md` to index `docs/` and include `Attachments` in backup description.
 - **Fix (P0-1):** Fresh Google Sheet creation and `_ensureMissingTabs()` now create tabs with `columnCount: Math.max(26, HEADERS[title].length)` so `Accounts` starts with 29 columns.

@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Syntax check JS modules
+        run: |
+          node --check adapters/storage.js
+          node --check adapters/local_demo.js
+          node --check adapters/google_sheets.js
+          node --check app.js
+      - name: Run unit, parity & security tests
+        run: node --test tests/pbos.test.mjs
+      - name: Check relative markdown links
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const files = [
+              "README.md",
+              "CHANGELOG.md",
+              ...fs.readdirSync("docs").filter((f) => f.endsWith(".md")).map((f) => path.join("docs", f)),
+            ];
+            const broken = [];
+            for (const f of files) {
+              const txt = fs.readFileSync(f, "utf8");
+              for (const m of txt.matchAll(/\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+                const target = m[1].trim();
+                if (/^(https?:|mailto:)/.test(target)) continue;
+                const resolved = path.resolve(path.dirname(f), target);
+                if (!fs.existsSync(resolved)) broken.push([f, target]);
+              }
+            }
+            if (broken.length) {
+              console.error("Broken relative links:", broken);
+              process.exit(1);
+            }
+            console.log(`Checked ${files.length} markdown files: 0 broken links`);
+          '

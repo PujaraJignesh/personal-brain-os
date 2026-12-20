@@ -1,0 +1,349 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  HEADERS, TXN_TYPES, DEFAULT_BLUEPRINTS, DEFAULT_INSTITUTIONS, DEFAULT_CATEGORIES,
+  formatAccountDisplayName, applyAccountMerge, unlinkDeletedTxns,
+  getMissingBlueprints, getMissingInstitutions,
+} from "../adapters/storage.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+const lsStore = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+  setItem: (k, v) => lsStore.set(k, String(v)),
+  removeItem: (k) => lsStore.delete(k),
+};
+
+const { LocalDemoAdapter } = await import("../adapters/local_demo.js");
+const { GoogleSheetsAdapter } = await import("../adapters/google_sheets.js");
+
+function extractPublicMethods(src, className) {
+  const idx = src.indexOf(`export class ${className}`);
+  const body = src.slice(idx);
+  const skip = new Set(["constructor", "if", "for", "switch", "while", "catch"]);
+  return new Set(
+    [...body.matchAll(/^\s{2}(?:async\s+)?([a-zA-Z][a-zA-Z0-9_]*)\s*\(/gm)]
+      .map((m) => m[1])
+      .filter((m) => !m.startsWith("_") && !skip.has(m))
+  );
+}
+
+test("Schema & catalog integrity", () => {
+  assert.ok(TXN_TYPES.includes("tds_credit"), "TXN_TYPES must include tds_credit");
+  assert.ok(DEFAULT_BLUEPRINTS.length >= 15);
+  assert.ok(DEFAULT_INSTITUTIONS.some((i) => i.name === "ICICI Bank" && i.blueprint_id === "bp_bank"));
+  assert.ok(DEFAULT_INSTITUTIONS.some((i) => i.name === "CDSL" && i.blueprint_id === "bp_depository"));
+  assert.ok(DEFAULT_INSTITUTIONS.some((i) => i.name === "Zerodha" && i.blueprint_id === "bp_platform"));
+
+  assert.equal(
+    formatAccountDisplayName({ institutionName: "ICICI Bank", blueprintName: "Savings Account", accountRef: "9876541234" }),
+    "ICICI Bank · Savings (••1234)"
+  );
+  assert.equal(
+    formatAccountDisplayName({ label: "Amazon Pay ICICI", institutionName: "ICICI Bank", blueprintName: "Credit Card", accountRef: "4321" }),
+    "Amazon Pay ICICI (••4321)"
+  );
+  assert.equal(
+    formatAccountDisplayName({ label: "Salary A/C", institutionName: "ICICI Bank", blueprintName: "Savings Account", accountRef: "1234" }),
+    "ICICI Bank · Salary A/C (••1234)"
+  );
+});
+
+test("Adapter method parity (LocalDemoAdapter vs GoogleSheetsAdapter)", () => {
+  const demoSrc = fs.readFileSync(path.join(ROOT, "adapters", "local_demo.js"), "utf8");
+  const gsSrc = fs.readFileSync(path.join(ROOT, "adapters", "google_sheets.js"), "utf8");
+  const demoMethods = extractPublicMethods(demoSrc, "LocalDemoAdapter");
+  const gsMethods = extractPublicMethods(gsSrc, "GoogleSheetsAdapter");
+  const onlyDemo = [...demoMethods].filter((m) => !gsMethods.has(m)).sort();
+  const onlyGs = [...gsMethods].filter((m) => !demoMethods.has(m)).sort();
+  assert.deepEqual(onlyDemo, ["resetDemo"]);
+  assert.deepEqual(onlyGs, ["backupJsonToDrive", "signOut"]);
+});
+
+test("LocalDemoAdapter seed hygiene, categories, duplicates, relationships & merge", async () => {
+  lsStore.clear();
+  const demo = new LocalDemoAdapter();
+  await demo.init();
+
+  const bps = await demo.listBlueprints();
+  const people = await demo.listPeople();
+  assert.equal(getMissingBlueprints(bps).length, 0);
+  assert.equal(getMissingInstitutions(people).length, 0);
+
+  // Generic demo hygiene + canonical categories
+  const allDemoJson = JSON.stringify({
+    people: await demo.listPeople(),
+    tasks: await demo.listTasks(),
+    inbox: await demo.listInbox(),
+    splits: await demo.listExpenseSplits(),
+  });
+  assert.ok(!/Close Yes Bank|Rahul|Passport|v4 household/i.test(allDemoJson), "Demo seed must stay generic");
+  const rootCatNames = new Set(DEFAULT_CATEGORIES.filter((c) => !c.parent_id).map((c) => c.name));
+  for (const s of await demo.listExpenseSplits()) {
+    assert.ok(rootCatNames.has(s.category), `Demo split category '${s.category}' should be canonical`);
+  }
+
+  // Duplicate guard & multiple distinct accounts under 1 Customer ID
+  await assert.rejects(
+    () => demo.addAccount({
+      name: "Different Label Same Ref", blueprint_id: "bp_savings",
+      relationship_id: "ent_rel_icici", institution_id: "ent_bank_icici", account_ref: "1234",
+    }),
+    /already exists/
+  );
+  const acc2 = await demo.addAccount({
+    name: formatAccountDisplayName({ institutionName: "ICICI Bank", blueprintName: "Savings Account", accountRef: "9999" }),
+    blueprint_id: "bp_savings", relationship_id: "ent_rel_icici", institution_id: "ent_bank_icici", account_ref: "9999",
+  });
+  const cc1 = await demo.addAccount({
+    name: formatAccountDisplayName({ label: "Coral", institutionName: "ICICI Bank", blueprintName: "Credit Card", accountRef: "4321" }),
+    blueprint_id: "bp_credit_card", relationship_id: "ent_rel_icici", institution_id: "ent_bank_icici", account_ref: "4321",
+    credit_limit: 200000, billing_day: 15, due_day: 5,
+  });
+  assert.ok(acc2.account_id && cc1.account_id);
+
+  // Batch rejects blank account_id (P1-5) and populates updated_at (P1-4)
+  await assert.rejects(() => demo.addBankTransactionsBatch([{ amount: 10, direction: "debit" }]), /missing account_id/i);
+  const [bt] = await demo.addBankTransactionsBatch([{ account_id: acc2.account_id, amount: 500, direction: "debit", raw_description: "Merge test" }]);
+  assert.ok(bt.updated_at);
+  await demo.addCheckpoint({ account_id: acc2.account_id, as_of_date: "2026-12-01", recorded_balance: 1000 });
+  await demo.addAttachmentRecord({ attachment_id: "att_m1", parent_type: "account", parent_id: acc2.account_id, file_name: "a.pdf", drive_url: "https://drive.google.com/a" });
+  await demo.addAccount({ account_id: "acc_fd_m", name: "FD Merge", type: "fd", payout_account_id: acc2.account_id });
+
+  await demo.mergeAccount(acc2.account_id, "acc_icici");
+  assert.ok(!(await demo.listAccounts()).some((a) => a.account_id === acc2.account_id));
+  assert.equal((await demo.listBankTransactions()).find((t) => t.txn_id === bt.txn_id).account_id, "acc_icici");
+  assert.equal((await demo.listCheckpoints()).find((c) => c.as_of_date === "2026-12-01").account_id, "acc_icici");
+  assert.equal((await demo.listAccounts()).find((a) => a.account_id === "acc_fd_m").payout_account_id, "acc_icici");
+  assert.equal((await demo.listAttachments()).find((a) => a.attachment_id === "att_m1").parent_id, "acc_icici");
+});
+
+test("LocalDemoAdapter settlePerson (incl. reimbursement), guards, unlink & lossless restore helpers", async () => {
+  lsStore.clear();
+  const demo = new LocalDemoAdapter();
+  await demo.init();
+
+  await demo.addBankTransaction({ txn_id: "t1", date: "2026-12-01", account_id: "acc_icici", amount: 1000, direction: "debit", raw_description: "Paid" });
+  await demo.addBankTransaction({ txn_id: "t2", date: "2026-12-02", account_id: "acc_icici", amount: 400, direction: "credit", raw_description: "Reimb" });
+  await demo.saveTransactionSplits("t1", [{ amount: 1000, owner: "receivable", person: "Acme Co", category: "" }]);
+  await demo.saveTransactionSplits("t2", [{ amount: 400, owner: "reimbursement", person: "Acme Co", category: "Reimbursement" }]);
+  assert.equal(await demo.settlePerson("Acme Co", "acc_icici"), 600);
+  assert.ok((await demo.listExpenseSplits()).filter((s) => s.person === "Acme Co").every((s) => s.settled_status === "settled"));
+
+  // ID/status preservation & idempotent restoreSplitsBatch
+  assert.equal((await demo.addGroup("Trip", "trip", { group_id: "grp_x", status: "archived" })).group_id, "grp_x");
+  assert.equal((await demo.addGoal({ goal_id: "goal_x", name: "EF", target_amount: 100 })).goal_id, "goal_x");
+  const tsk = await demo.addTask({ id: "tsk_x", title: "Done", status: "done", created_at: "2025-01-01T00:00:00Z" });
+  assert.equal(tsk.status, "done");
+  assert.equal((await demo.addInbox("Cap", "quick", { id: "inb_x", status: "converted", converted_ref: "tsk_x" })).status, "converted");
+  assert.equal((await demo.addCategory({ category_id: "cat_x", name: "CatX", kind: "expense" })).category_id, "cat_x");
+
+  await demo.addBankTransaction({ txn_id: "t_sp", date: "2026-12-03", account_id: "acc_icici", amount: 500, direction: "debit", raw_description: "Split" });
+  assert.equal(await demo.restoreSplitsBatch([
+    { split_id: "sp1", txn_id: "t_sp", amount: 300, owner: "self", category: "Food & Groceries" },
+    { split_id: "sp2", txn_id: "t_sp", amount: 200, owner: "self", category: "Other" },
+  ]), 2);
+  assert.equal(await demo.restoreSplitsBatch([{ split_id: "sp1", txn_id: "t_sp", amount: 300 }]), 0);
+  const spTxn = (await demo.listBankTransactions()).find((t) => t.txn_id === "t_sp");
+  assert.equal(spTxn.reconcile_status, "split");
+  assert.ok(spTxn.updated_at);
+
+  // Reference guards & transfer peer unlink
+  await assert.rejects(() => demo.deleteAccount("acc_icici"), /Cannot delete account/);
+  await assert.rejects(() => demo.deletePerson("ent_bank_icici"), /Cannot delete entity/);
+  await assert.rejects(() => demo.deleteBlueprint("bp_savings"), /Cannot delete blueprint/);
+  const [outT, inT] = await demo.addTransfer({ date: "2026-12-04", from_account_id: "acc_icici", to_account_id: "acc_axis", amount: 250, note: "xfer" });
+  assert.ok(outT.updated_at && inT.updated_at);
+  await demo.deleteBankTransaction(outT.txn_id);
+  assert.equal((await demo.listBankTransactions()).find((t) => t.txn_id === inT.txn_id).transfer_ref, "");
+
+  // Pure helper unit check
+  const m = applyAccountMerge({
+    accounts: [{ account_id: "a", name: "A" }, { account_id: "b", name: "B" }],
+    txns: [], splits: [], checkpoints: [], goals: [], people: [], attachments: [],
+  }, "a", "b");
+  assert.equal(m.accounts.length, 1);
+  const u = unlinkDeletedTxns([{ txn_id: "p1", transfer_ref: "p2" }, { txn_id: "p2", transfer_ref: "p1" }], new Set(["p1"]));
+  assert.equal(u.txns[0].transfer_ref, "");
+});
+
+test("GoogleSheetsAdapter: fresh 29-col create, write-before-clear, numeric coercion, memory-only token & 401 cap", async () => {
+  lsStore.clear();
+  lsStore.set("pbos_google_token", "legacy_persisted_tok");
+  lsStore.set("pbos_google_token_exp", String(Date.now() + 3600_000));
+
+  const gs = new GoogleSheetsAdapter("client_id");
+  assert.equal(globalThis.localStorage.getItem("pbos_google_token"), null, "SEC-01: constructor must purge legacy localStorage token");
+  assert.equal(gs.token, null);
+
+  let authCalls = 0;
+  globalThis.window = {
+    google: {
+      accounts: {
+        oauth2: {
+          initTokenClient: ({ callback }) => ({
+            requestAccessToken: () => {
+              authCalls++;
+              callback({ access_token: `mem_tok_${authCalls}`, expires_in: 3600 });
+            },
+          }),
+        },
+      },
+    },
+  };
+
+  const calls = [];
+  let scenario = "fresh_create";
+  let gridFailOnce = false;
+  let hits401 = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    const method = opts.method || "GET";
+    const body = opts.body && typeof opts.body === "string" ? JSON.parse(opts.body) : null;
+    calls.push({ method, url: String(url), body });
+    const json = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data, text: async () => JSON.stringify(data) });
+
+    if (scenario === "fresh_create") {
+      if (String(url).includes("/drive/v3/files?")) return json({ files: [] });
+      if (method === "POST" && String(url) === "https://sheets.googleapis.com/v4/spreadsheets") {
+        const accSheet = body.sheets.find((s) => s.properties.title === "Accounts");
+        assert.ok(accSheet.properties.gridProperties.columnCount >= HEADERS.Accounts.length);
+        return json({ spreadsheetId: "ss_test" });
+      }
+      return json({});
+    }
+    if (scenario === "overwrite_expand") {
+      if (gridFailOnce && method === "PUT" && String(url).includes("!A2:")) {
+        gridFailOnce = false;
+        return json({ error: { message: "exceeds grid limits" } }, 400);
+      }
+      if (String(url).includes("?fields=")) {
+        return json({ sheets: [{ properties: { title: "Tasks", sheetId: 7, gridProperties: { rowCount: 2, columnCount: 10 } } }] });
+      }
+      return json({});
+    }
+    if (scenario === "overwrite_fail") {
+      if (method === "PUT" && String(url).includes("!A2:")) {
+        return json({ error: "boom" }, 500);
+      }
+      return json({});
+    }
+    if (scenario === "num_cols") {
+      return json({
+        values: [
+          ["g1", "EF", "buffer", "100000", "25", "", "", "", "", "", "", "active", ""],
+        ],
+      });
+    }
+    if (scenario === "opt_num_cols") {
+      return json({
+        values: [
+          ["a1", "Card", "credit_card", "0", "INR", "active", "200000", "15", "", "off", "Self"],
+        ],
+      });
+    }
+    if (scenario === "settle") {
+      return json({
+        values: [
+          ["s1", "t1", "2026-12-01", "", "", "Paid", "1000", "receivable", "Beta Co", "", "Essential", "", "", "open"],
+          ["s2", "t2", "2026-12-02", "Reimbursement", "", "Reimb", "350", "reimbursement", "Beta Co", "", "Essential", "", "", "open"],
+        ],
+      });
+    }
+    if (scenario === "loop_401") {
+      hits401++;
+      return json({ error: "unauthorized" }, 401);
+    }
+    return json({});
+  };
+
+  try {
+    await gs._ensureSpreadsheet();
+    assert.equal(gs.spreadsheetId, "ss_test");
+    assert.equal(globalThis.localStorage.getItem("pbos_google_token"), null, "SEC-01: token must stay strictly in memory");
+
+    // P0-3: expand + write-before-clear
+    calls.length = 0;
+    scenario = "overwrite_expand";
+    gridFailOnce = true;
+    await gs._overwriteTab("Tasks", [{ id: "t1", title: "A" }, { id: "t2", title: "B" }]);
+    const lastPutIdx = calls.map((c, i) => (c.method === "PUT" && c.url.includes("!A2:") ? i : -1)).filter((i) => i >= 0).pop();
+    const clearIdx = calls.findIndex((c) => c.url.includes(":clear"));
+    assert.ok(lastPutIdx >= 0 && clearIdx > lastPutIdx);
+    assert.ok(calls.some((c) => c.body?.requests?.[0]?.appendDimension?.dimension === "ROWS"));
+    assert.ok(calls[clearIdx].url.includes("!A4:AZ:clear"));
+
+    // P0-3: failed PUT never clears
+    calls.length = 0;
+    scenario = "overwrite_fail";
+    await assert.rejects(() => gs._overwriteTab("Tasks", [{ id: "t1" }]), /boom/);
+    assert.ok(!calls.some((c) => c.url.includes(":clear")));
+
+    // P1-4: required & optional numeric coercion
+    scenario = "num_cols";
+    const [goal] = await gs.listGoals();
+    assert.strictEqual(goal.target_amount, 100000);
+    assert.strictEqual(goal.target_pct, 25);
+
+    scenario = "opt_num_cols";
+    const [acc] = await gs.listAccounts();
+    assert.strictEqual(acc.credit_limit, 200000);
+    assert.strictEqual(acc.billing_day, 15);
+    assert.strictEqual(acc.due_day, "");
+
+    // P1-5: batch rejects missing account_id
+    await assert.rejects(() => gs.addBankTransactionsBatch([{ amount: 50, direction: "debit" }]), /missing account_id/i);
+
+    // P0-4: settlePerson handles reimbursement
+    scenario = "settle";
+    assert.equal(await gs.settlePerson("Beta Co", null), 650);
+
+    // P1-8: bounded 401 retry
+    scenario = "loop_401";
+    hits401 = 0;
+    await assert.rejects(() => gs._fetch("https://sheets.googleapis.com/v4/spreadsheets/x"), /Google API 401/);
+    assert.equal(hits401, 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("Static security, duplicate-function, CSP & version-stamp checks", () => {
+  const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
+  const htmlSrc = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+
+  assert.equal([...appSrc.matchAll(/^(?:async\s+)?function\s+renderPeople\s*\(/gm)].length, 1);
+  assert.equal([...appSrc.matchAll(/^(?:async\s+)?function\s+openEditAccountDrawer\s*\(/gm)].length, 1);
+  assert.match(appSrc, /source:\s*"split_xfer",\s*\r?\n\s*reconcile_status:\s*"ignored"/);
+
+  // Extract & verify esc() and safeUrl() behavior
+  const escFn = appSrc.match(/function esc\(s\)\s*\{[\s\S]*?\n\}/)?.[0];
+  const safeUrlFn = appSrc.match(/function safeUrl\(raw\)\s*\{[\s\S]*?\n\}/)?.[0];
+  assert.ok(escFn && safeUrlFn, "esc() and safeUrl() must exist");
+  const esc = new Function(`${escFn}; return esc;`)();
+  const safeUrl = new Function(`${safeUrlFn}; return safeUrl;`)();
+
+  assert.equal(esc(`<a href="'x'">&`), "&lt;a href=&quot;&#39;x&#39;&quot;&gt;&amp;");
+  assert.equal(safeUrl("https://example.com/a"), "https://example.com/a");
+  assert.equal(safeUrl("data:application/pdf;base64,JVBERi0="), "data:application/pdf;base64,JVBERi0=");
+  assert.equal(safeUrl("data:image/png;base64,iVBORw0="), "data:image/png;base64,iVBORw0=");
+  assert.equal(safeUrl("javascript:alert(1)"), "");
+  assert.equal(safeUrl("vbscript:msgbox(1)"), "");
+  assert.equal(safeUrl("data:text/html;base64,PHNjcmlwdD4="), "");
+  assert.equal(safeUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
+
+  // CSP & synchronized ?v=N cache-bust stamps
+  assert.match(htmlSrc, /http-equiv="Content-Security-Policy"/);
+  const versions = [
+    ...htmlSrc.matchAll(/\?v=(\d+)/g),
+    ...appSrc.matchAll(/from "\.\/adapters\/[^"]+\?v=(\d+)"/g),
+  ].map((m) => m[1]);
+  assert.equal(versions.length, 5, "Expected 5 ?v=N stamps (2 in index.html, 3 in app.js)");
+  assert.equal(new Set(versions).size, 1, `Mismatched ?v=N versions: ${versions.join(",")}`);
+});

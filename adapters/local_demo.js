@@ -40,10 +40,10 @@ function seedIfEmpty() {
 
   writeTab("Accounts", [
     normalizeAccountRecord({
-      account_id: "acc_icici", name: "ICICI Bank · Savings (••7487)", type: "bank",
+      account_id: "acc_icici", name: "ICICI Bank · Savings (••1234)", type: "bank",
       blueprint_id: "bp_savings", institution_id: "ent_bank_icici", relationship_id: "ent_rel_icici",
-      provider: "ICICI Bank", account_ref: "7487", owner_person: "Self",
-      properties: { account_no: "7487", ifsc: "ICIC0000104" },
+      provider: "ICICI Bank", account_ref: "1234", owner_person: "Self",
+      properties: { account_no: "1234", ifsc: "ICIC0000001" },
     }),
     normalizeAccountRecord({
       account_id: "acc_axis", name: "Axis Bank · Savings", type: "bank",
@@ -59,12 +59,12 @@ function seedIfEmpty() {
   const seededInsts = getMissingInstitutions([]);
   writeTab("People", [
     ...seededInsts,
-    { person_id: "per_rahul", name: "Rahul", note: "", status: "active", kind: "person", blueprint_id: "bp_person", relationship: "Friend" },
+    { person_id: "per_alex", name: "Alex", note: "Sample contact", status: "active", kind: "person", blueprint_id: "bp_person", relationship: "Friend" },
     {
-      person_id: "ent_rel_icici", name: "ICICI Bank — CIF 58291043 (Self)", note: "Primary Bank Relationship",
+      person_id: "ent_rel_icici", name: "ICICI Bank — CIF 10000001 (Self)", note: "Sample Bank Relationship",
       status: "active", kind: "entity", blueprint_id: "bp_bank_rel", relationship: "Bank Relationship",
       links: JSON.stringify([{ type: "customer_of", targetId: "ent_bank_icici" }]),
-      properties: JSON.stringify({ bank_entity_id: "ent_bank_icici", customer_id: "58291043", owner_person: "Self" }),
+      properties: JSON.stringify({ bank_entity_id: "ent_bank_icici", customer_id: "10000001", owner_person: "Self" }),
     },
   ]);
 
@@ -77,24 +77,24 @@ function seedIfEmpty() {
   writeTab("Attachments", []);
 
   writeTab("Inbox", [
-    { id: "inb_1", created_at: now, raw_text: "5-min review of v4 meal plan rota with wife this weekend", source: "quick", status: "unprocessed", converted_ref: "" },
-    { id: "inb_2", created_at: now, raw_text: "Paid 1850 at Blinkit — 1200 groceries + 650 snacks", source: "quick", status: "unprocessed", converted_ref: "" },
+    { id: "inb_1", created_at: now, raw_text: "Review monthly household budget", source: "quick", status: "unprocessed", converted_ref: "" },
+    { id: "inb_2", created_at: now, raw_text: "Paid 1450 at Blinkit — 1000 groceries + 450 snacks", source: "quick", status: "unprocessed", converted_ref: "" },
   ]);
 
   writeTab("Tasks", [
-    { id: "tsk_1", title: "Review v4 household meal plan rota with wife", next_action: "5-min check: strike dishes we don't make and pick Day 1", priority: "High", domain: "Health", project: "Personal", status: "open", due_date: today, created_at: now, updated_at: now },
-    { id: "tsk_2", title: "Close Yes Bank account", next_action: "Transfer remaining balance, unlink UPI/autopay, submit closure", priority: "Medium", domain: "Finance", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
-    { id: "tsk_3", title: "Passport reissue (lost-passport track)", next_action: "File lost-passport FIR -> notarise Annexure F -> book POPSK", priority: "High", domain: "Admin", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
+    { id: "tsk_1", title: "Review monthly household budget", next_action: "Check savings target and upcoming renewals", priority: "High", domain: "Finance", project: "Personal", status: "open", due_date: today, created_at: now, updated_at: now },
+    { id: "tsk_2", title: "Service bicycle", next_action: "Schedule tune-up and brake check", priority: "Medium", domain: "Home", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
+    { id: "tsk_3", title: "Renew annual gym membership", next_action: "Compare annual plan vs quarterly renewal", priority: "Medium", domain: "Health", project: "Personal", status: "open", due_date: "", created_at: now, updated_at: now },
   ]);
 
   writeTab("BankTransactions", [
-    { txn_id: "txn_demo1", date: today, account_id: "acc_icici", amount: 2400, direction: "debit", raw_description: "UPI/Swiggy Dinner + Rahul Share", source: "manual", reconcile_status: "unsplit", type: "expense", merchant: "Swiggy", group_id: "" },
-    { txn_id: "txn_demo2", date: today, account_id: "acc_axis", amount: 1450, direction: "debit", raw_description: "UPI/Blinkit Order", source: "manual", reconcile_status: "split", type: "expense", merchant: "Blinkit", group_id: "grp_home" },
+    { txn_id: "txn_demo1", date: today, account_id: "acc_icici", amount: 2400, direction: "debit", raw_description: "UPI/Swiggy Dinner + Alex Share", source: "manual", reconcile_status: "unsplit", type: "expense", merchant: "Swiggy", group_id: "", updated_at: now },
+    { txn_id: "txn_demo2", date: today, account_id: "acc_axis", amount: 1450, direction: "debit", raw_description: "UPI/Blinkit Order", source: "manual", reconcile_status: "split", type: "expense", merchant: "Blinkit", group_id: "grp_home", updated_at: now },
   ]);
 
   writeTab("ExpenseSplits", [
-    { split_id: "spl_demo1", txn_id: "txn_demo2", date: today, category: "Groceries", subcategory: "", title: "Vegetables & Milk", amount: 1000, owner: "self", person: "", note: "", need_tier: "Essential", tags: "Channel:quick-commerce", group_id: "grp_home", settled_status: "open" },
-    { split_id: "spl_demo2", txn_id: "txn_demo2", date: today, category: "Food", subcategory: "", title: "Evening Snacks", amount: 450, owner: "self", person: "", note: "", need_tier: "Lifestyle", tags: "Meal:snacks,Channel:quick-commerce", group_id: "grp_home", settled_status: "open" },
+    { split_id: "spl_demo1", txn_id: "txn_demo2", date: today, category: "Food & Groceries", subcategory: "Groceries & Staples", title: "Vegetables & Milk", amount: 1000, owner: "self", person: "", note: "", need_tier: "Essential", tags: "Channel:quick-commerce", group_id: "grp_home", settled_status: "open" },
+    { split_id: "spl_demo2", txn_id: "txn_demo2", date: today, category: "Food & Groceries", subcategory: "Snacks & Beverages", title: "Evening Snacks", amount: 450, owner: "self", person: "", note: "", need_tier: "Lifestyle", tags: "Meal:snacks,Channel:quick-commerce", group_id: "grp_home", settled_status: "open" },
   ]);
 
   writeTab("Meta", [{ key: "schema_version", value: "2", updated_at: now }]);
@@ -295,9 +295,9 @@ export class LocalDemoAdapter {
     const tm = time || "";
     const amt = Number(amount);
     const label = type === "cc_payment" ? "CC Bill Payment" : "Transfer";
-    const idOut = uid("txn"), idIn = uid("txn");
-    const outTxn = { txn_id: idOut, date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "", transfer_ref: idIn };
-    const inTxn = { txn_id: idIn, date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "", transfer_ref: idOut };
+    const idOut = uid("txn"), idIn = uid("txn"), stamp = nowISO();
+    const outTxn = { txn_id: idOut, date: d, time: tm, account_id: from_account_id, amount: amt, direction: "debit", raw_description: `${label} out${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "", updated_at: stamp, transfer_ref: idIn };
+    const inTxn = { txn_id: idIn, date: d, time: tm, account_id: to_account_id, amount: amt, direction: "credit", raw_description: `${label} in${note ? ": " + note : ""}`, source: "manual", reconcile_status: "ignored", type, merchant: "", group_id: "", updated_at: stamp, transfer_ref: idOut };
     txns.unshift(inTxn, outTxn);
     writeTab("BankTransactions", txns);
     return [outTxn, inTxn];
@@ -365,13 +365,18 @@ export class LocalDemoAdapter {
 
   async addBankTransactionsBatch(items) {
     const rows = readTab("BankTransactions");
-    const created = items.map((t) => ({
-      txn_id: t.txn_id || uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: t.account_id || "acc_icici",
-      amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
-      source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
-      type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", transfer_ref: t.transfer_ref || "",
-      holding_entity_id: t.holding_entity_id || "", units: t.units || "",
-    }));
+    const now = nowISO();
+    const created = items.map((t) => {
+      const accId = String(t.account_id || "").trim();
+      if (!accId) throw new Error("Transaction missing account_id.");
+      return {
+        txn_id: t.txn_id || uid("txn"), date: t.date || todayISO(), time: t.time || "", account_id: accId,
+        amount: Number(t.amount), direction: t.direction || "debit", raw_description: (t.raw_description || "").trim(),
+        source: t.source || "csv", reconcile_status: t.reconcile_status || "unsplit",
+        type: t.type || "expense", merchant: (t.merchant || "").trim(), group_id: t.group_id || "", updated_at: now, transfer_ref: t.transfer_ref || "",
+        holding_entity_id: t.holding_entity_id || "", units: t.units || "",
+      };
+    });
     writeTab("BankTransactions", [...created, ...rows]);
     return created;
   }

@@ -64,11 +64,11 @@ Both adapters implement **58 common methods** across 14 tabs:
 |---|---|---|---|
 | `resetDemo()` | Present | Absent | Expected (guarded in UI) |
 | `backupJsonToDrive()`, `signOut()` | Absent | Present | Expected (guarded in UI) |
-| `settlePerson(name, accId, ...)` | Unused `direction = "receive"` arg; skips `reimbursement` | No 3rd arg; skips `reimbursement` | Signature drift + bug (Gap P0-4) |
-| Numeric coercion (`NUM_COLS`) | Preserves JS numbers | Only coerces 4 cols (`amount`, `opening_balance`, `credit_limit`, `recorded_balance`) | Other numeric cols return as strings in Sheets mode |
-| `addTransfer` / `addBankTransactionsBatch` `updated_at` | Omitted | Populated | Subtle sorting/audit drift |
+| `settlePerson(name, accId)` | Unified signature; includes `reimbursement` (`?v=64`) | Unified signature; includes `reimbursement` (`?v=64`) | Aligned |
+| Numeric coercion (`NUM_COLS` / `OPTIONAL_NUM_COLS`) | Preserves JS numbers | Coerces required (`amount`, `opening_balance`, `credit_limit`, `recorded_balance`, `target_amount`, `target_pct`) & optional numeric cols (`?v=65`) | Aligned |
+| `addTransfer` / `addBankTransactionsBatch` `updated_at` | Populated (`?v=65`) | Populated | Aligned |
 | `uploadAttachment` | Truncates dataURL to 60,000 chars | Uploads full file to Drive | Silently corrupts demo files > ~45 KB |
-| `seedIfEmpty` categories | Uses legacy `"Groceries"` / `"Food"` | Uses `DEFAULT_CATEGORIES` | Demo splits don't match default category tree |
+| `seedIfEmpty` categories | Uses canonical `DEFAULT_CATEGORIES` (`?v=65`) | Uses `DEFAULT_CATEGORIES` | Aligned |
 
 ## 5. External Dependencies & Integrations
 - **Google Identity Services (`https://accounts.google.com/gsi/client`)**: Browser OAuth 2.0 implicit token client, scope `https://www.googleapis.com/auth/drive.file`.
@@ -88,6 +88,6 @@ Both adapters implement **58 common methods** across 14 tabs:
 | `localStorage` quota (~5 MB) | Demo mode attachments & large imports can exceed quota | `local_demo.js` |
 
 ## 7. Client-Side `localStorage` Keys
-- Auth/connection: `pbos_mode`, `pbos_google_client_id`, `pbos_google_token`, `pbos_google_token_exp`, `pbos_sheet_id`, `pbos_attach_folder_id`.
+- Auth/connection: `pbos_mode`, `pbos_google_client_id`, `pbos_sheet_id`, `pbos_attach_folder_id`. *(OAuth access token is kept strictly in memory as of `?v=65`; legacy `pbos_google_token*` keys are purged.)*
 - UI/flags: `pbos_theme`, `pbos_short_term_months`, `pbos_last_backup_at`, `pbos_last_backup_ms`, `pbos_dismissed_xfer`, `pbos_dismissed_xfer_pairs`, `pbos_seeded_blueprints_v1`, `pbos_synced_tg_platform`.
 - Demo storage: `pbos_v1_<TabName>` + `pbos_v1_seeded`.
