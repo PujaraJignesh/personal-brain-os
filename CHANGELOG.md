@@ -1,0 +1,54 @@
+# Changelog
+
+Notable milestones derived from repository commit history (`main`).
+
+## `v64` — 2026-12-20 (`?v=64`, Sprint 1 Safety & Docs)
+- **Docs:** Added full SDLC documentation suite under [`docs/`](docs/README.md) (`01`–`10`) including consolidated P0–P3 gap analysis and migration runbook; updated `README.md` to index `docs/` and include `Attachments` in backup description.
+- **Fix (P0-1):** Fresh Google Sheet creation and `_ensureMissingTabs()` now create tabs with `columnCount: Math.max(26, HEADERS[title].length)` so `Accounts` starts with 29 columns.
+- **Fix (P0-2):** Lossless JSON backup restore — preserves original IDs/statuses/timestamps across `Inbox`, `Tasks`, `Groups`, `Goals`, `Categories`, and `Attachments`; adds occurrence-aware transaction dedup (`txn_id` + `(date, account_id, direction, amount, desc)`); adds `restoreSplitsBatch()` to replace O(N) per-txn rewrites with O(1) batch writes.
+- **Fix (P0-3):** `GoogleSheetsAdapter._overwriteTab()` now writes `A2` rows **before** clearing trailing excess rows (`A{endRow+1}:AZ`) and auto-expands grid dimensions on `exceeds grid limits`, eliminating the empty-tab wipe window.
+- **Fix (P0-4):** `settlePerson()` in both adapters now uses shared `isIOUOwner()` and `iouSignedAmount()`, fixing silently skipped `reimbursement` splits and aligning signatures.
+- **Fix (P0-5):** `applyAccountMerge()`, `mergeAccount()`, and `deduplicate()` now also rewrite `Accounts.payout_account_id` and `Attachments.parent_id` (and skip `closed` accounts during dedup).
+- **Fix (P0-6):** Added shared reference-check guards (`findAccountReferences`, `findPersonReferences`, `findBlueprintReferences`) before deletes and `unlinkDeletedTxns()` to clear dangling `transfer_ref` on surviving peers; wrapped entity delete in UI `try/catch`.
+- **Fix (P1-1):** Fast-path 1-to-1 transfer in `saveTxnSplitsAndCounterparts()` now tags synthetic counterpart leg with `source: "split_xfer"`.
+- **Fix (P1-2):** Removed dead shadowed `renderPeople()` and duplicate `openEditAccountDrawer()` from `app.js`.
+- **Fix (P1-8):** Capped `GoogleSheetsAdapter._fetch()` 401 token refresh retry at 1 attempt.
+- **Chore:** Bumped cache-bust query strings `?v=63` → `?v=64`; bumped `saveTransactionSplits` to update `txn.updated_at`.
+
+## `095405a` — 2026-12-20 (`?v=63`)
+- **Fix:** `GoogleSheetsAdapter._ensureSpreadsheet()` now fetches `sheetId` and `gridProperties`, calls `_syncHeaders()` even when `pbos_sheet_id` is cached in `localStorage`, and auto-expands columns (`appendDimension`) when a tab has fewer columns than `HEADERS`.
+- **Chore:** Bumped cache-bust query strings from `?v=62` → `?v=63`.
+
+## `aa31272` — 2026-12-18 (`?v=62`)
+- **Schema:** Added 14th tab `EntityBlueprints`; extended `Accounts` (29 cols: `blueprint_id`, `relationship_id`, `institution_id`, `properties`) and `People` (16 cols: `properties`, `blueprint_id`).
+- **Catalog:** Seeded 19 `DEFAULT_BLUEPRINTS` and 32 `DEFAULT_INSTITUTIONS` (21 Indian banks, `CDSL`/`NSDL`, 9 platforms/brokers).
+- **Accounts:** Added Bank Relationship (`Customer ID / CIF`) hierarchy, Blueprint-driven dynamic forms, optional Account Label auto-formatting, duplicate guard + Save lock, `By Bank / Relationship` grouping, and `applyAccountMerge()` / `mergeAccount()`.
+- **Entities & Life OS:** Renamed `People` nav label to `Entities`; added Inventory & Warranty, Policy/Subscription/Notice, and Place blueprints; added 45-day Upcoming Notices card on Focus with Google Calendar link & `.ics` download (RFC-5545 `RRULE` + `VALARM`); added UI Blueprint editor.
+- **Fix:** Stopped seeding unsolicited dummy bank accounts on fresh Google Sheets (seeds `Cash` only); filtered catalog entities out of Owner/Payee dropdowns and Relationship Tree.
+
+## `742da13` — 2026-12-17
+- Unified Categorize roles: Transfers, Multi-Holdings, Fees, Lot-Linked Sale P&L, TDS Tax Credit.
+- Extended sheet header sync (`A:AZ`) and 13-tab backup/restore.
+
+## `6c1054e` — 2026-12-17
+- Kept Account form focused on Custody/Container; moved Purpose/Liquidity/Horizon/Interest focus onto Holding Entities.
+
+## `14adda2` — 2026-12-17
+- Milestones A–D: Provider / Compound-Simple Interest / Duration, zero double-counting, unit/lot tracking, multi-filter Reports, smart transfer rejection, unified Entity timeline & documents.
+
+## `b1dae73` – `865ed32` — 2026-12-17
+- Bulk **Convert to Transfer** from Categorize drawer; explicit `iou_repayment` & `iou_received` roles; inline `kind` selector when adding counterparty from Categorize.
+
+## `3153b43` – `7b078fc` — 2026-12-16
+- Phase 3: Financial Goals & Allocation Rules (`buffer`, `income_pct`, `milestone`).
+- Phase 2: Entity properties, Multi-D Matrix entity support, Cash-Flow Forecast.
+- Phase 1: Multi-dimensional accounts, dynamic short/long-term horizon, Pivot Matrix.
+
+## `526e3e7` – `18dc9c3` — 2026-12-16
+- Bulk categorization (`Categorize Selected`, bunching by Description / Description+Amount), Transfer Type split (`transfer`/`investment_purchase`/`cc_payment`), pagination (`25/50/100/All`), transfer Review drawer & `Show All`, search focus/amount matching, optional Category (`None`).
+
+## `77893f9` – `42c5d3d` — 2026-12-15
+- Category dedup seeding, inline `+Sub`, full JSON backup/restore, 1-click Drive backup, sign-out, 7-day reminder, nightly Apps Script backup.
+
+## `715ed49` – `4486db0` — 2026-12-13 to 2026-12-14
+- Mixed credit splits (Salary + Arrears + Reimbursement), running balance, `Categorize` rename, Group By & Ledger filters, Net Worth chart span, multi-file PDF/CSV importer (`pdf.js`, border line grouping, B/F skip, synthetic timestamps), and 5-generation Relationship Tree engine.

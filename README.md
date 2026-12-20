@@ -9,6 +9,11 @@ A **zero-hosting-cost, local-first / BYO-storage Personal Life & Cognitive OS** 
 
 ---
 
+## Documentation
+Full SDLC documentation, architecture decisions, QA test matrix, migration runbook, security assessment, and prioritized gap analysis live in **[docs/README.md](docs/README.md)** and **[CHANGELOG.md](CHANGELOG.md)**.
+
+---
+
 ## Core Modules
 
 ### 1. Focus & Today / Inbox / Tasks OS
@@ -70,7 +75,7 @@ A **zero-hosting-cost, local-first / BYO-storage Personal Life & Cognitive OS** 
 
 ## Security & Backups
 - **Sign Out & Clear Cache:** Revokes the browser OAuth token and clears cached local IDs.
-- **Full 14-Tab JSON Backup & Restore:** **Sheet Settings → Download Full JSON / Import Backup File** exports and restores all 14 tabs (`Accounts`, `People`, `EntityBlueprints`, `BankTransactions`, `ExpenseSplits`, `Categories`, `TagGroups`, `BalanceCheckpoints`, `Groups`, `Goals`, `Tasks`, `Inbox`, `Meta`) without duplicates, and existing Sheets auto-sync new schema headers (`A:AZ`) on connect.
+- **Full 14-Tab JSON Backup & Restore:** **Sheet Settings → Download Full JSON / Import Backup File** exports and restores all 14 tabs (`Inbox`, `Tasks`, `Accounts`, `BankTransactions`, `ExpenseSplits`, `People`, `Groups`, `Categories`, `TagGroups`, `BalanceCheckpoints`, `Attachments`, `Meta`, `Goals`, `EntityBlueprints`) preserving original IDs, statuses, timestamps, occurrence-aware transactions, attachment metadata, and batched split writes. *(Drive binary files stay in Drive.)*
 - **1-Click Drive Backup:** Saves a dated JSON snapshot into `PersonalBrainOS_Backups` in Google Drive (with a 7-day System Task reminder).
 - **Nightly Cloud Auto-Backup:** **Sheet Settings → Copy Nightly Backup Script** provides a Google Apps Script for `Extensions → Apps Script` with a 2 AM daily trigger (retains last 30 spreadsheet copies in `PersonalBrainOS_Backups`).
 
