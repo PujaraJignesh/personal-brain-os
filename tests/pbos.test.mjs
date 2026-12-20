@@ -429,8 +429,13 @@ test("Static security, duplicate-function, CSP & version-stamp checks", () => {
   const htmlSrc = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
   const swSrc = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
 
-  assert.equal([...appSrc.matchAll(/^(?:async\s+)?function\s+renderPeople\s*\(/gm)].length, 1);
-  assert.equal([...appSrc.matchAll(/^(?:async\s+)?function\s+openEditAccountDrawer\s*\(/gm)].length, 1);
+  // Every top-level function declaration in app.js must be unique (ES modules reject duplicates!)
+  const fnCounts = new Map();
+  for (const m of appSrc.matchAll(/^(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\(/gm)) {
+    fnCounts.set(m[1], (fnCounts.get(m[1]) || 0) + 1);
+  }
+  const dupFns = [...fnCounts.entries()].filter(([, c]) => c > 1);
+  assert.deepEqual(dupFns, [], `Duplicate top-level functions in app.js: ${JSON.stringify(dupFns)}`);
   assert.match(appSrc, /source:\s*"split_xfer",\s*\r?\n\s*reconcile_status:\s*"ignored"/);
 
   // Extract & verify esc() and safeUrl() behavior

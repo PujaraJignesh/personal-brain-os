@@ -2,6 +2,11 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v67` — 2026-12-20 (`?v=67`, Hotfix: Duplicate `reloadTabs` & OAuth Reload Guard)
+- **Fix:** Removed duplicate `reloadTabs()` declaration at `app.js:252` that threw `SyntaxError: Identifier 'reloadTabs' has already been declared` when loaded as a browser ES module in `?v=66`.
+- **Fix:** Added GSI script-load wait (up to 4 s), `error_callback`, and 12 s timeout in `GoogleSheetsAdapter._auth()` so hard reloads fail gracefully instead of hanging silently; added unversioned `./adapters/storage.js` to `sw.js` precache for offline imports.
+- **Tests:** Expanded `tests/pbos.test.mjs` to assert zero duplicate top-level `function` declarations across all of `app.js`.
+
 ## `v66` — 2026-12-20 (`?v=66`, Sprint 4 Modularization, FIFO Lots, Offline PWA & Polish)
 - **Modularization (P1-11):** Extracted pure, zero-DOM `domain/notices.js`, `domain/holdings.js`, and `domain/importers.js` from `app.js` (~370 net lines removed); added `reloadTabs()` for fast partial-tab refreshes (used by Focus quick capture & Notice renew).
 - **FIFO Tax Lots & Precision (P1-7):** Upgraded `computeHoldingStatsFromData()` to keep unrounded internal unit/price precision and compute FIFO realized sales (`fifoSTCG` / `fifoLTCG` at >365 days), open FIFO lots, and FIFO cost basis; displayed in Holding detail drawer.

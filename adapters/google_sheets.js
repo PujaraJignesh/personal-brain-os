@@ -63,19 +63,38 @@ export class GoogleSheetsAdapter {
 
   async _auth() {
     if (this.token && this.tokenExp > Date.now()) return this.token;
+    if (!window.google?.accounts?.oauth2) {
+      const deadline = Date.now() + 4000;
+      while (!window.google?.accounts?.oauth2 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
     if (!window.google?.accounts?.oauth2) throw new Error("Google Identity Services script not loaded.");
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) { settled = true; reject(new Error("Google sign-in timed out — click Connect Google Sheet to retry.")); }
+      }, 12000);
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(val);
+      };
       const client = window.google.accounts.oauth2.initTokenClient({
         client_id: this.clientId,
         scope: SCOPE,
         callback: (resp) => {
-          if (resp.error) reject(new Error(resp.error));
+          if (resp.error) finish(reject, new Error(resp.error));
           else {
             this.token = resp.access_token;
             const ttlMs = (Number(resp.expires_in || 3600) - 60) * 1000;
             this.tokenExp = Date.now() + ttlMs;
-            resolve(this.token);
+            finish(resolve, this.token);
           }
+        },
+        error_callback: (err) => {
+          finish(reject, new Error(err?.type || err?.message || "Google sign-in blocked or cancelled."));
         },
       });
       client.requestAccessToken({ prompt: "" });

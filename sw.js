@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v66";
+const CACHE_VERSION = "v67";
 const CACHE_NAME = `pbos-shell-${CACHE_VERSION}`;
 const SHELL_ASSETS = [
   "./",
@@ -6,6 +6,7 @@ const SHELL_ASSETS = [
   `./styles.css?v=${CACHE_VERSION.slice(1)}`,
   `./app.js?v=${CACHE_VERSION.slice(1)}`,
   `./adapters/storage.js?v=${CACHE_VERSION.slice(1)}`,
+  "./adapters/storage.js",
   `./adapters/local_demo.js?v=${CACHE_VERSION.slice(1)}`,
   `./adapters/google_sheets.js?v=${CACHE_VERSION.slice(1)}`,
   `./domain/notices.js?v=${CACHE_VERSION.slice(1)}`,

@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=66";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=66";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=66";
+} from "./adapters/storage.js?v=67";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=67";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=67";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=66";
+} from "./domain/notices.js?v=67";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=66";
+} from "./domain/holdings.js?v=67";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages,
-} from "./domain/importers.js?v=66";
+} from "./domain/importers.js?v=67";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -245,28 +245,6 @@ async function saveSysStateEntry(sysId, entry) {
   else map[sysId] = entry;
   await state.adapter.setMeta("pbos_sys_state", JSON.stringify(map));
   state.meta = await state.adapter.listMeta();
-  updateBadges();
-  render();
-}
-
-async function reloadTabs(tabNames = []) {
-  const loaders = {
-    inbox: () => state.adapter.listInbox().then((v) => { state.inbox = v; }),
-    tasks: () => state.adapter.listTasks().then((v) => { state.tasks = v; }),
-    accounts: () => state.adapter.listAccounts().then((v) => { state.accounts = v; }),
-    txns: () => state.adapter.listBankTransactions().then((v) => { state.txns = v; }),
-    splits: () => state.adapter.listExpenseSplits().then((v) => { state.splits = v; }),
-    people: () => state.adapter.listPeople().then((v) => { state.people = v; }),
-    groups: () => state.adapter.listGroups().then((v) => { state.groups = v; }),
-    categories: () => state.adapter.listCategories().then((v) => { state.categories = v; }),
-    tagGroups: () => state.adapter.listTagGroups().then((v) => { state.tagGroups = v; }),
-    checkpoints: () => state.adapter.listCheckpoints().then((v) => { state.checkpoints = v; }),
-    attachments: () => state.adapter.listAttachments().then((v) => { state.attachments = v; }),
-    meta: () => state.adapter.listMeta().then((v) => { state.meta = v; }),
-    goals: () => (state.adapter.listGoals ? state.adapter.listGoals() : Promise.resolve([])).then((v) => { state.goals = v || []; }),
-    blueprints: () => (state.adapter.listBlueprints ? state.adapter.listBlueprints() : Promise.resolve([])).then((v) => { state.blueprints = v || []; }),
-  };
-  await Promise.all(tabNames.filter((t) => loaders[t]).map((t) => loaders[t]()));
   updateBadges();
   render();
 }
