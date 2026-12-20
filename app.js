@@ -4,9 +4,9 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=62";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=62";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=62";
+} from "./adapters/storage.js?v=63";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=63";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=63";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 

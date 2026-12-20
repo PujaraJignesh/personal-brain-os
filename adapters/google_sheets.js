@@ -87,8 +87,10 @@ export class GoogleSheetsAdapter {
   async _ensureSpreadsheet() {
     if (this.spreadsheetId) {
       try {
-        const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=spreadsheetId,sheets.properties.title`);
-        await this._ensureMissingTabs(meta.sheets.map((s) => s.properties.title));
+        const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=spreadsheetId,sheets.properties(title,sheetId,gridProperties)`);
+        const titles = meta.sheets.map((s) => s.properties.title);
+        await this._ensureMissingTabs(titles);
+        await this._syncHeaders(meta.sheets);
         return this.spreadsheetId;
       } catch {
         this.spreadsheetId = null;
@@ -101,10 +103,10 @@ export class GoogleSheetsAdapter {
     if (found.files && found.files.length > 0) {
       this.spreadsheetId = found.files[0].id;
       localStorage.setItem("pbos_sheet_id", this.spreadsheetId);
-      const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=sheets.properties.title`);
+      const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=sheets.properties(title,sheetId,gridProperties)`);
       const titles = meta.sheets.map((s) => s.properties.title);
       await this._ensureMissingTabs(titles);
-      await this._syncHeaders(titles);
+      await this._syncHeaders(meta.sheets);
       return this.spreadsheetId;
     }
 
@@ -189,8 +191,28 @@ export class GoogleSheetsAdapter {
     }
   }
 
-  async _syncHeaders(existingTitles) {
-    const existing = new Set(existingTitles);
+  async _syncHeaders(sheetMetas) {
+    const dimRequests = [];
+    const existing = new Set();
+    for (const entry of sheetMetas || []) {
+      const props = typeof entry === "string" ? { title: entry } : (entry.properties || {});
+      const title = props.title;
+      if (!title) continue;
+      existing.add(title);
+      const neededCols = HEADERS[title]?.length || 0;
+      const curCols = props.gridProperties?.columnCount || 0;
+      if (neededCols > 0 && curCols > 0 && curCols < neededCols && props.sheetId !== undefined) {
+        dimRequests.push({
+          appendDimension: { sheetId: props.sheetId, dimension: "COLUMNS", length: neededCols - curCols },
+        });
+      }
+    }
+    if (dimRequests.length) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}:batchUpdate`, {
+        method: "POST",
+        body: JSON.stringify({ requests: dimRequests }),
+      });
+    }
     const updates = Object.entries(HEADERS)
       .filter(([tab]) => existing.has(tab))
       .map(([tab, cols]) => ({ range: `${tab}!A1`, values: [cols] }));
