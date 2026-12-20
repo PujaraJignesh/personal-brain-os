@@ -1,6 +1,8 @@
 import {
   HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, DEFAULT_BLUEPRINTS,
+  isIOUOwner, iouSignedAmount,
   getMissingBlueprints, getMissingInstitutions, normalizeAccountRecord, findDuplicateAccount, applyAccountMerge,
+  findAccountReferences, findPersonReferences, findBlueprintReferences, unlinkDeletedTxns,
   uid, todayISO, nowISO,
 } from "./storage.js";
 
@@ -25,6 +27,17 @@ function rowToObj(headers, row) {
 
 function objToRow(headers, obj) {
   return headers.map((h) => (obj[h] === undefined || obj[h] === null ? "" : String(obj[h])));
+}
+
+function colToA1(count) {
+  let n = count;
+  let out = "";
+  while (n > 0) {
+    const r = (n - 1) % 26;
+    out = String.fromCharCode(65 + r) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out || "A";
 }
 
 export class GoogleSheetsAdapter {
@@ -60,7 +73,7 @@ export class GoogleSheetsAdapter {
     });
   }
 
-  async _fetch(url, options = {}) {
+  async _fetch(url, options = {}, retried = false) {
     const token = await this._auth();
     const isForm = options.body instanceof FormData;
     const res = await fetch(url, {
@@ -71,11 +84,11 @@ export class GoogleSheetsAdapter {
         ...(options.headers || {}),
       },
     });
-    if (res.status === 401) {
+    if (res.status === 401 && !retried) {
       this.token = null;
       localStorage.removeItem("pbos_google_token");
       localStorage.removeItem("pbos_google_token_exp");
-      return this._fetch(url, options);
+      return this._fetch(url, options, true);
     }
     if (!res.ok) {
       const errText = await res.text();
@@ -114,7 +127,12 @@ export class GoogleSheetsAdapter {
       method: "POST",
       body: JSON.stringify({
         properties: { title: SPREADSHEET_NAME },
-        sheets: Object.keys(HEADERS).map((title) => ({ properties: { title } })),
+        sheets: Object.keys(HEADERS).map((title) => ({
+          properties: {
+            title,
+            gridProperties: { columnCount: Math.max(26, HEADERS[title].length) },
+          },
+        })),
       }),
     });
     this.spreadsheetId = created.spreadsheetId;
@@ -164,7 +182,16 @@ export class GoogleSheetsAdapter {
 
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}:batchUpdate`, {
       method: "POST",
-      body: JSON.stringify({ requests: missing.map((title) => ({ addSheet: { properties: { title } } })) }),
+      body: JSON.stringify({
+        requests: missing.map((title) => ({
+          addSheet: {
+            properties: {
+              title,
+              gridProperties: { columnCount: Math.max(26, HEADERS[title].length) },
+            },
+          },
+        })),
+      }),
     });
     const data = missing.map((tab) => ({ range: `${tab}!A1`, values: [HEADERS[tab]] }));
     await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values:batchUpdate`, {
@@ -245,18 +272,52 @@ export class GoogleSheetsAdapter {
     return obj;
   }
 
+  async _ensureGridCapacity(tab, minRows, minCols) {
+    const meta = await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}?fields=sheets.properties(title,sheetId,gridProperties)`);
+    const sheet = (meta.sheets || []).find((s) => s.properties?.title === tab);
+    if (!sheet) return;
+    const reqs = [];
+    const curRows = sheet.properties.gridProperties?.rowCount || 0;
+    const curCols = sheet.properties.gridProperties?.columnCount || 0;
+    if (minRows > curRows) {
+      reqs.push({ appendDimension: { sheetId: sheet.properties.sheetId, dimension: "ROWS", length: minRows - curRows } });
+    }
+    if (minCols > curCols) {
+      reqs.push({ appendDimension: { sheetId: sheet.properties.sheetId, dimension: "COLUMNS", length: minCols - curCols } });
+    }
+    if (reqs.length) {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}:batchUpdate`, {
+        method: "POST",
+        body: JSON.stringify({ requests: reqs }),
+      });
+    }
+  }
+
   async _overwriteTab(tab, objects) {
     const cols = HEADERS[tab];
-    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A1?valueInputOption=RAW`, {
+    const endCol = colToA1(cols.length);
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A1:${endCol}1?valueInputOption=RAW`, {
       method: "PUT",
       body: JSON.stringify({ values: [cols] }),
     });
-    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:AZ:clear`, { method: "POST", body: "{}" });
     if (objects.length > 0) {
-      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2?valueInputOption=RAW`, {
-        method: "PUT",
-        body: JSON.stringify({ values: objects.map((o) => objToRow(cols, o)) }),
-      });
+      const endRow = objects.length + 1;
+      const values = objects.map((o) => objToRow(cols, o));
+      const putUrl = `${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:${endCol}${endRow}?valueInputOption=RAW`;
+      try {
+        await this._fetch(putUrl, { method: "PUT", body: JSON.stringify({ values }) });
+      } catch (err) {
+        if (/exceeds grid limits/i.test(String(err?.message || ""))) {
+          await this._ensureGridCapacity(tab, endRow, cols.length);
+          await this._fetch(putUrl, { method: "PUT", body: JSON.stringify({ values }) });
+        } else {
+          throw err;
+        }
+      }
+      // Clear only trailing leftover rows AFTER the new data is safely written
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A${endRow + 1}:AZ:clear`, { method: "POST", body: "{}" });
+    } else {
+      await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/${tab}!A2:AZ:clear`, { method: "POST", body: "{}" });
     }
   }
 
@@ -264,8 +325,15 @@ export class GoogleSheetsAdapter {
     const rows = await this._readTab("Inbox");
     return rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
-  async addInbox(rawText, source = "manual") {
-    return this._appendRow("Inbox", { id: uid("inb"), created_at: nowISO(), raw_text: rawText.trim(), source, status: "unprocessed", converted_ref: "" });
+  async addInbox(rawText, source = "manual", extra = {}) {
+    return this._appendRow("Inbox", {
+      id: extra.id || uid("inb"),
+      created_at: extra.created_at || nowISO(),
+      raw_text: String(rawText || "").trim(),
+      source: source || "manual",
+      status: extra.status || "unprocessed",
+      converted_ref: extra.converted_ref || "",
+    });
   }
   async updateInboxStatus(id, status, convertedRef = "") {
     const rows = await this._readTab("Inbox");
@@ -280,9 +348,10 @@ export class GoogleSheetsAdapter {
   async addTask(task) {
     const now = nowISO();
     return this._appendRow("Tasks", {
-      id: uid("tsk"), title: task.title.trim(), next_action: (task.next_action || "").trim(),
+      id: task.id || uid("tsk"), title: task.title.trim(), next_action: (task.next_action || "").trim(),
       priority: task.priority || "Medium", domain: task.domain || "Personal", project: task.project || "Personal",
-      status: "open", due_date: task.due_date || "", created_at: now, updated_at: now,
+      status: task.status || "open", due_date: task.due_date || "",
+      created_at: task.created_at || now, updated_at: task.updated_at || now,
     });
   }
   async updateTask(id, patch) {
@@ -317,30 +386,39 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
   async mergeAccount(sourceAccountId, targetAccountId) {
-    const [accounts, txns, splits, checkpoints, goals, people] = await Promise.all([
+    const [accounts, txns, splits, checkpoints, goals, people, attachments] = await Promise.all([
       this._readTab("Accounts"),
       this._readTab("BankTransactions"),
       this._readTab("ExpenseSplits"),
       this._readTab("BalanceCheckpoints"),
       this._readTab("Goals").catch(() => []),
       this._readTab("People"),
+      this._readTab("Attachments").catch(() => []),
     ]);
-    const res = applyAccountMerge({ accounts, txns, splits, checkpoints, goals, people }, sourceAccountId, targetAccountId);
+    const res = applyAccountMerge({ accounts, txns, splits, checkpoints, goals, people, attachments }, sourceAccountId, targetAccountId);
     await this._overwriteTab("Accounts", res.accounts);
     if (res.txnsChanged) await this._overwriteTab("BankTransactions", res.txns);
     if (res.splitsChanged) await this._overwriteTab("ExpenseSplits", res.splits);
     if (res.checkpointsChanged) await this._overwriteTab("BalanceCheckpoints", res.checkpoints);
     if (res.goalsChanged) await this._overwriteTab("Goals", res.goals);
     if (res.peopleChanged) await this._overwriteTab("People", res.people);
+    if (res.attachmentsChanged) await this._overwriteTab("Attachments", res.attachments);
     return res.accounts;
   }
   async deleteAccount(accountId) {
-    const txns = await this._readTab("BankTransactions");
-    if (txns.some((t) => t.account_id === accountId)) {
-      throw new Error("Account has transactions — use Merge into Another Account instead.");
+    const [accounts, txns, splits, goals, people, attachments] = await Promise.all([
+      this._readTab("Accounts"),
+      this._readTab("BankTransactions"),
+      this._readTab("ExpenseSplits"),
+      this._readTab("Goals").catch(() => []),
+      this._readTab("People"),
+      this._readTab("Attachments").catch(() => []),
+    ]);
+    const refs = findAccountReferences({ accounts, txns, splits, goals, people, attachments }, accountId);
+    if (refs.length) {
+      throw new Error(`Cannot delete account — still referenced by ${refs.join(", ")}. Use Merge into Another Account instead.`);
     }
-    const accs = await this._readTab("Accounts");
-    await this._overwriteTab("Accounts", accs.filter((a) => a.account_id !== accountId));
+    await this._overwriteTab("Accounts", accounts.filter((a) => a.account_id !== accountId));
     const cps = await this._readTab("BalanceCheckpoints");
     const cleanCps = cps.filter((c) => c.account_id !== accountId);
     if (cleanCps.length !== cps.length) await this._overwriteTab("BalanceCheckpoints", cleanCps);
@@ -392,17 +470,22 @@ export class GoogleSheetsAdapter {
     return t;
   }
   async deleteBankTransaction(txnId) {
+    const idSet = new Set([txnId]);
     const rows = await this._readTab("BankTransactions");
-    await this._overwriteTab("BankTransactions", rows.filter((x) => x.txn_id !== txnId));
+    const res = unlinkDeletedTxns(rows, idSet);
+    await this._overwriteTab("BankTransactions", res.txns);
     const splits = await this._readTab("ExpenseSplits");
-    await this._overwriteTab("ExpenseSplits", splits.filter((s) => s.txn_id !== txnId));
+    const cleanSplits = splits.filter((s) => s.txn_id !== txnId);
+    if (cleanSplits.length !== splits.length) await this._overwriteTab("ExpenseSplits", cleanSplits);
   }
   async deleteBankTransactionsBatch(txnIds) {
     const idSet = new Set(txnIds);
     const rows = await this._readTab("BankTransactions");
-    await this._overwriteTab("BankTransactions", rows.filter((x) => !idSet.has(x.txn_id)));
+    const res = unlinkDeletedTxns(rows, idSet);
+    await this._overwriteTab("BankTransactions", res.txns);
     const splits = await this._readTab("ExpenseSplits");
-    await this._overwriteTab("ExpenseSplits", splits.filter((s) => !idSet.has(s.txn_id)));
+    const cleanSplits = splits.filter((s) => !idSet.has(s.txn_id));
+    if (cleanSplits.length !== splits.length) await this._overwriteTab("ExpenseSplits", cleanSplits);
   }
   async updateBankTransactionsBatch(txnIds, patch) {
     const idSet = new Set(txnIds);
@@ -452,9 +535,63 @@ export class GoogleSheetsAdapter {
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);
     txn.reconcile_status = cleaned.length === 0 ? "unsplit" : (Math.abs(totalSplit - Number(txn.amount)) < 0.01 ? "split" : "partial");
+    txn.updated_at = nowISO();
     await this._overwriteTab("BankTransactions", txns);
     await this._overwriteTab("ExpenseSplits", [...cleaned, ...allSplits]);
     return { txn, splits: cleaned };
+  }
+  async restoreSplitsBatch(incomingSplits = []) {
+    if (!incomingSplits.length) return 0;
+    const [txns, existingSplits] = await Promise.all([
+      this._readTab("BankTransactions"),
+      this._readTab("ExpenseSplits"),
+    ]);
+    const txnMap = new Map(txns.map((t) => [t.txn_id, t]));
+    const splitIds = new Set(existingSplits.map((s) => s.split_id));
+    const existingByTxn = new Set(existingSplits.map((s) => s.txn_id));
+    const toAdd = [];
+    const grouped = new Map();
+    for (const s of incomingSplits) {
+      if (!s.txn_id || !txnMap.has(s.txn_id)) continue;
+      if (s.split_id && splitIds.has(s.split_id)) continue;
+      if (existingByTxn.has(s.txn_id)) continue;
+      const txn = txnMap.get(s.txn_id);
+      const cleaned = {
+        split_id: s.split_id || uid("spl"), txn_id: s.txn_id, date: s.date || txn.date,
+        category: s.category ?? ((s.owner || "self") === "self" ? "Other" : ""), subcategory: s.subcategory || "",
+        title: String(s.title || txn.raw_description).trim(), amount: Number(s.amount || 0),
+        owner: s.owner || "self", person: String(s.person || "").trim(), note: String(s.note || "").trim(),
+        need_tier: s.need_tier || "Essential", tags: String(s.tags || "").trim(),
+        group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
+        holding_entity_id: s.holding_entity_id || "", units: s.units || "",
+        target_account_id: s.target_account_id || "", tds_amount: s.tds_amount || "",
+        tds_account_id: s.tds_account_id || "", transfer_type: s.transfer_type || "",
+      };
+      toAdd.push(cleaned);
+      if (cleaned.split_id) splitIds.add(cleaned.split_id);
+      if (!grouped.has(s.txn_id)) grouped.set(s.txn_id, []);
+      grouped.get(s.txn_id).push(cleaned);
+    }
+    if (!toAdd.length) return 0;
+    const stamp = nowISO();
+    let txnsChanged = false;
+    for (const [tid, list] of grouped.entries()) {
+      const txn = txnMap.get(tid);
+      if (!txn || txn.reconcile_status === "ignored") continue;
+      const sum = list.reduce((acc, x) => acc + x.amount, 0);
+      const nextStatus = Math.abs(sum - Number(txn.amount)) < 0.01 ? "split" : "partial";
+      if (txn.reconcile_status !== nextStatus) {
+        txn.reconcile_status = nextStatus;
+        txn.updated_at = stamp;
+        txnsChanged = true;
+      }
+    }
+    await this._fetch(`${SHEETS_BASE}/${this.spreadsheetId}/values/ExpenseSplits!A:AZ:append?valueInputOption=RAW`, {
+      method: "POST",
+      body: JSON.stringify({ values: toAdd.map((o) => objToRow(HEADERS.ExpenseSplits, o)) }),
+    });
+    if (txnsChanged) await this._overwriteTab("BankTransactions", txns);
+    return toAdd.length;
   }
 
   async listPeople() { return this._readTab("People"); }
@@ -512,8 +649,19 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
   async deletePerson(personId) {
-    const rows = await this._readTab("People");
-    await this._overwriteTab("People", rows.filter((p) => p.person_id !== personId));
+    const [people, accounts, txns, splits, goals, attachments] = await Promise.all([
+      this._readTab("People"),
+      this._readTab("Accounts"),
+      this._readTab("BankTransactions"),
+      this._readTab("ExpenseSplits"),
+      this._readTab("Goals").catch(() => []),
+      this._readTab("Attachments").catch(() => []),
+    ]);
+    const refs = findPersonReferences({ people, accounts, txns, splits, goals, attachments }, personId);
+    if (refs.length) {
+      throw new Error(`Cannot delete entity — still referenced by ${refs.join(", ")}. Archive it instead.`);
+    }
+    await this._overwriteTab("People", people.filter((p) => p.person_id !== personId));
   }
 
   async listBlueprints() { return this._readTab("EntityBlueprints").catch(() => []); }
@@ -541,8 +689,16 @@ export class GoogleSheetsAdapter {
     return rows[idx];
   }
   async deleteBlueprint(blueprintId) {
-    const rows = await this._readTab("EntityBlueprints");
-    await this._overwriteTab("EntityBlueprints", rows.filter((b) => b.blueprint_id !== blueprintId));
+    const [blueprints, accounts, people] = await Promise.all([
+      this._readTab("EntityBlueprints"),
+      this._readTab("Accounts"),
+      this._readTab("People"),
+    ]);
+    const refs = findBlueprintReferences({ blueprints, accounts, people }, blueprintId);
+    if (refs.length) {
+      throw new Error(`Cannot delete blueprint — still referenced by ${refs.join(", ")}.`);
+    }
+    await this._overwriteTab("EntityBlueprints", blueprints.filter((b) => b.blueprint_id !== blueprintId));
   }
   async seedBlueprintsAndCatalog() {
     const bps = await this.listBlueprints();
@@ -560,8 +716,13 @@ export class GoogleSheetsAdapter {
   }
 
   async listGroups() { return this._readTab("Groups"); }
-  async addGroup(name, type = "trip") {
-    return this._appendRow("Groups", { group_id: uid("grp"), name: name.trim(), type, status: "active" });
+  async addGroup(name, type = "trip", extra = {}) {
+    return this._appendRow("Groups", {
+      group_id: extra.group_id || uid("grp"),
+      name: String(name || "").trim(),
+      type: type || "trip",
+      status: extra.status || "active",
+    });
   }
   async updateGroup(groupId, patch) {
     const rows = await this._readTab("Groups");
@@ -632,8 +793,8 @@ export class GoogleSheetsAdapter {
     if (added > 0 || Object.keys(remap).length > 0) await this._overwriteTab("Categories", cleaned);
     return added;
   }
-  async addCategory({ name, parent_id = "", kind = "expense" }) {
-    return this._appendRow("Categories", { category_id: uid("cat"), name: name.trim(), parent_id, kind, status: "active" });
+  async addCategory({ category_id, name, parent_id = "", kind = "expense", status = "active" }) {
+    return this._appendRow("Categories", { category_id: category_id || uid("cat"), name: String(name || "").trim(), parent_id, kind, status: status || "active" });
   }
   async updateCategory(categoryId, patch) {
     const rows = await this._readTab("Categories");
@@ -700,6 +861,18 @@ export class GoogleSheetsAdapter {
       uploaded_at: nowISO(),
     });
   }
+  async addAttachmentRecord(att) {
+    return this._appendRow("Attachments", {
+      attachment_id: att.attachment_id || uid("att"),
+      parent_type: att.parent_type || "",
+      parent_id: att.parent_id || "",
+      file_name: att.file_name || "",
+      mime_type: att.mime_type || "application/octet-stream",
+      drive_file_id: att.drive_file_id || "",
+      drive_url: att.drive_url || "",
+      uploaded_at: att.uploaded_at || nowISO(),
+    });
+  }
 
   async listMeta() { return this._readTab("Meta"); }
   async backupJsonToDrive(payload, fileName) {
@@ -745,8 +918,8 @@ export class GoogleSheetsAdapter {
     const key = personName.trim().toLowerCase();
     splits.forEach((s) => {
       const isOpen = (s.settled_status || "open") !== "settled";
-      if ((s.person || "").trim().toLowerCase() === key && isOpen && (s.owner === "receivable" || s.owner === "payable" || s.owner === "iou_repayment" || s.owner === "iou_received")) {
-        net += (s.owner === "receivable" || s.owner === "iou_repayment") ? Number(s.amount || 0) : -Number(s.amount || 0);
+      if ((s.person || "").trim().toLowerCase() === key && isOpen && isIOUOwner(s.owner)) {
+        net += iouSignedAmount(s);
         s.settled_status = "settled";
       }
     });
@@ -772,19 +945,21 @@ export class GoogleSheetsAdapter {
       seenT.add(k);
       return true;
     });
-    const [accounts, txns, splits, checkpoints, goals, people] = await Promise.all([
+    const [accounts, txns, splits, checkpoints, goals, people, attachments] = await Promise.all([
       this._readTab("Accounts"),
       this._readTab("BankTransactions"),
       this._readTab("ExpenseSplits"),
       this._readTab("BalanceCheckpoints"),
       this._readTab("Goals").catch(() => []),
       this._readTab("People"),
+      this._readTab("Attachments").catch(() => []),
     ]);
-    let stateBundle = { accounts, txns, splits, checkpoints, goals, people };
+    let stateBundle = { accounts, txns, splits, checkpoints, goals, people, attachments };
     const seenByName = new Map();
     const seenByRef = new Map();
     const dupPairs = [];
     for (const a of accounts) {
+      if ((a.status || "active") === "closed") continue;
       const nk = (a.name || "").trim().toLowerCase();
       const refK = String(a.account_ref || "").replace(/[\s•\-]+/g, "").toLowerCase();
       const scope = a.relationship_id || a.institution_id || String(a.provider || "").trim().toLowerCase();
@@ -797,7 +972,7 @@ export class GoogleSheetsAdapter {
         if (rk) seenByRef.set(rk, a.account_id);
       }
     }
-    let txnsChg = false, splitsChg = false, cpsChg = false, goalsChg = false, pplChg = false;
+    let txnsChg = false, splitsChg = false, cpsChg = false, goalsChg = false, pplChg = false, attChg = false;
     for (const [srcId, dstId] of dupPairs) {
       const res = applyAccountMerge(stateBundle, srcId, dstId);
       txnsChg ||= res.txnsChanged;
@@ -805,6 +980,7 @@ export class GoogleSheetsAdapter {
       cpsChg ||= res.checkpointsChanged;
       goalsChg ||= res.goalsChanged;
       pplChg ||= res.peopleChanged;
+      attChg ||= res.attachmentsChanged;
       stateBundle = res;
     }
     if (cleanT.length !== tasks.length) await this._overwriteTab("Tasks", cleanT);
@@ -815,6 +991,7 @@ export class GoogleSheetsAdapter {
       if (cpsChg) await this._overwriteTab("BalanceCheckpoints", stateBundle.checkpoints);
       if (goalsChg) await this._overwriteTab("Goals", stateBundle.goals);
       if (pplChg) await this._overwriteTab("People", stateBundle.people);
+      if (attChg) await this._overwriteTab("Attachments", stateBundle.attachments);
     }
     return (tasks.length - cleanT.length) + dupPairs.length;
   }
@@ -822,7 +999,7 @@ export class GoogleSheetsAdapter {
   async listGoals() { return this._readTab("Goals").catch(() => []); }
   async addGoal(g) {
     return this._appendRow("Goals", {
-      goal_id: uid("goal"), name: (g.name || "").trim(), goal_type: g.goal_type || "buffer",
+      goal_id: g.goal_id || uid("goal"), name: (g.name || "").trim(), goal_type: g.goal_type || "buffer",
       target_amount: Number(g.target_amount || 0), target_pct: Number(g.target_pct || 0),
       horizon_filter: g.horizon_filter || "", purpose_filter: g.purpose_filter || "",
       liquidity_filter: g.liquidity_filter || "",

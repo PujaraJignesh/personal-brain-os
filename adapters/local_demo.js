@@ -1,6 +1,8 @@
 import {
   HEADERS, DEFAULT_TAG_GROUPS, DEFAULT_CATEGORIES, DEFAULT_BLUEPRINTS,
+  isIOUOwner, iouSignedAmount,
   getMissingBlueprints, getMissingInstitutions, normalizeAccountRecord, findDuplicateAccount, applyAccountMerge,
+  findAccountReferences, findPersonReferences, findBlueprintReferences, unlinkDeletedTxns,
   uid, todayISO, nowISO,
 } from "./storage.js";
 
@@ -131,11 +133,13 @@ export class LocalDemoAdapter {
       checkpoints: readTab("BalanceCheckpoints"),
       goals: readTab("Goals"),
       people: readTab("People"),
+      attachments: readTab("Attachments"),
     };
     const seenByName = new Map();
     const seenByRef = new Map();
     const dupPairs = [];
     for (const a of stateBundle.accounts) {
+      if ((a.status || "active") === "closed") continue;
       const nk = (a.name || "").trim().toLowerCase();
       const refK = String(a.account_ref || "").replace(/[\s•\-]+/g, "").toLowerCase();
       const scope = a.relationship_id || a.institution_id || String(a.provider || "").trim().toLowerCase();
@@ -159,6 +163,7 @@ export class LocalDemoAdapter {
       writeTab("BalanceCheckpoints", stateBundle.checkpoints);
       writeTab("Goals", stateBundle.goals);
       writeTab("People", stateBundle.people);
+      writeTab("Attachments", stateBundle.attachments);
     }
     return (tasks.length - cleanT.length) + dupPairs.length;
   }
@@ -167,9 +172,16 @@ export class LocalDemoAdapter {
     return readTab("Inbox").sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
 
-  async addInbox(rawText, source = "manual") {
+  async addInbox(rawText, source = "manual", extra = {}) {
     const rows = readTab("Inbox");
-    const row = { id: uid("inb"), created_at: nowISO(), raw_text: rawText.trim(), source, status: "unprocessed", converted_ref: "" };
+    const row = {
+      id: extra.id || uid("inb"),
+      created_at: extra.created_at || nowISO(),
+      raw_text: String(rawText || "").trim(),
+      source: source || "manual",
+      status: extra.status || "unprocessed",
+      converted_ref: extra.converted_ref || "",
+    };
     rows.unshift(row);
     writeTab("Inbox", rows);
     return row;
@@ -192,9 +204,10 @@ export class LocalDemoAdapter {
     const rows = readTab("Tasks");
     const now = nowISO();
     const row = {
-      id: uid("tsk"), title: task.title.trim(), next_action: (task.next_action || "").trim(),
+      id: task.id || uid("tsk"), title: task.title.trim(), next_action: (task.next_action || "").trim(),
       priority: task.priority || "Medium", domain: task.domain || "Personal", project: task.project || "Personal",
-      status: "open", due_date: task.due_date || "", created_at: now, updated_at: now,
+      status: task.status || "open", due_date: task.due_date || "",
+      created_at: task.created_at || now, updated_at: task.updated_at || now,
     };
     rows.unshift(row);
     writeTab("Tasks", rows);
@@ -247,6 +260,7 @@ export class LocalDemoAdapter {
       checkpoints: readTab("BalanceCheckpoints"),
       goals: readTab("Goals"),
       people: readTab("People"),
+      attachments: readTab("Attachments"),
     }, sourceAccountId, targetAccountId);
     writeTab("Accounts", res.accounts);
     if (res.txnsChanged) writeTab("BankTransactions", res.txns);
@@ -254,15 +268,24 @@ export class LocalDemoAdapter {
     if (res.checkpointsChanged) writeTab("BalanceCheckpoints", res.checkpoints);
     if (res.goalsChanged) writeTab("Goals", res.goals);
     if (res.peopleChanged) writeTab("People", res.people);
+    if (res.attachmentsChanged) writeTab("Attachments", res.attachments);
     return res.accounts;
   }
 
   async deleteAccount(accountId) {
-    const txns = readTab("BankTransactions");
-    if (txns.some((t) => t.account_id === accountId)) {
-      throw new Error("Account has transactions — use Merge into Another Account instead.");
+    const accounts = readTab("Accounts");
+    const refs = findAccountReferences({
+      accounts,
+      txns: readTab("BankTransactions"),
+      splits: readTab("ExpenseSplits"),
+      goals: readTab("Goals"),
+      people: readTab("People"),
+      attachments: readTab("Attachments"),
+    }, accountId);
+    if (refs.length) {
+      throw new Error(`Cannot delete account — still referenced by ${refs.join(", ")}. Use Merge into Another Account instead.`);
     }
-    writeTab("Accounts", readTab("Accounts").filter((a) => a.account_id !== accountId));
+    writeTab("Accounts", accounts.filter((a) => a.account_id !== accountId));
     writeTab("BalanceCheckpoints", readTab("BalanceCheckpoints").filter((c) => c.account_id !== accountId));
   }
 
@@ -320,13 +343,16 @@ export class LocalDemoAdapter {
   }
 
   async deleteBankTransaction(txnId) {
-    writeTab("BankTransactions", readTab("BankTransactions").filter((x) => x.txn_id !== txnId));
+    const idSet = new Set([txnId]);
+    const res = unlinkDeletedTxns(readTab("BankTransactions"), idSet);
+    writeTab("BankTransactions", res.txns);
     writeTab("ExpenseSplits", readTab("ExpenseSplits").filter((s) => s.txn_id !== txnId));
   }
 
   async deleteBankTransactionsBatch(txnIds) {
     const idSet = new Set(txnIds);
-    writeTab("BankTransactions", readTab("BankTransactions").filter((x) => !idSet.has(x.txn_id)));
+    const res = unlinkDeletedTxns(readTab("BankTransactions"), idSet);
+    writeTab("BankTransactions", res.txns);
     writeTab("ExpenseSplits", readTab("ExpenseSplits").filter((s) => !idSet.has(s.txn_id)));
   }
 
@@ -375,9 +401,54 @@ export class LocalDemoAdapter {
 
     const totalSplit = cleaned.reduce((sum, s) => sum + s.amount, 0);
     txn.reconcile_status = cleaned.length === 0 ? "unsplit" : (Math.abs(totalSplit - Number(txn.amount)) < 0.01 ? "split" : "partial");
+    txn.updated_at = nowISO();
     writeTab("BankTransactions", txns);
     writeTab("ExpenseSplits", [...cleaned, ...allSplits]);
     return { txn, splits: cleaned };
+  }
+
+  async restoreSplitsBatch(incomingSplits = []) {
+    if (!incomingSplits.length) return 0;
+    const txns = readTab("BankTransactions");
+    const existingSplits = readTab("ExpenseSplits");
+    const txnMap = new Map(txns.map((t) => [t.txn_id, t]));
+    const splitIds = new Set(existingSplits.map((s) => s.split_id));
+    const existingByTxn = new Set(existingSplits.map((s) => s.txn_id));
+    const toAdd = [];
+    const grouped = new Map();
+    for (const s of incomingSplits) {
+      if (!s.txn_id || !txnMap.has(s.txn_id)) continue;
+      if (s.split_id && splitIds.has(s.split_id)) continue;
+      if (existingByTxn.has(s.txn_id)) continue;
+      const txn = txnMap.get(s.txn_id);
+      const cleaned = {
+        split_id: s.split_id || uid("spl"), txn_id: s.txn_id, date: s.date || txn.date,
+        category: s.category ?? ((s.owner || "self") === "self" ? "Other" : ""), subcategory: s.subcategory || "",
+        title: String(s.title || txn.raw_description).trim(), amount: Number(s.amount || 0),
+        owner: s.owner || "self", person: String(s.person || "").trim(), note: String(s.note || "").trim(),
+        need_tier: s.need_tier || "Essential", tags: String(s.tags || "").trim(),
+        group_id: s.group_id ?? txn.group_id ?? "", settled_status: s.settled_status || "open",
+        holding_entity_id: s.holding_entity_id || "", units: s.units || "",
+        target_account_id: s.target_account_id || "", tds_amount: s.tds_amount || "",
+        tds_account_id: s.tds_account_id || "", transfer_type: s.transfer_type || "",
+      };
+      toAdd.push(cleaned);
+      if (cleaned.split_id) splitIds.add(cleaned.split_id);
+      if (!grouped.has(s.txn_id)) grouped.set(s.txn_id, []);
+      grouped.get(s.txn_id).push(cleaned);
+    }
+    if (!toAdd.length) return 0;
+    const stamp = nowISO();
+    for (const [tid, list] of grouped.entries()) {
+      const txn = txnMap.get(tid);
+      if (!txn || txn.reconcile_status === "ignored") continue;
+      const sum = list.reduce((acc, x) => acc + x.amount, 0);
+      txn.reconcile_status = Math.abs(sum - Number(txn.amount)) < 0.01 ? "split" : "partial";
+      txn.updated_at = stamp;
+    }
+    writeTab("ExpenseSplits", [...existingSplits, ...toAdd]);
+    writeTab("BankTransactions", txns);
+    return toAdd.length;
   }
 
   async listPeople() { return readTab("People"); }
@@ -435,7 +506,19 @@ export class LocalDemoAdapter {
     return rows[idx];
   }
   async deletePerson(personId) {
-    writeTab("People", readTab("People").filter((p) => p.person_id !== personId));
+    const people = readTab("People");
+    const refs = findPersonReferences({
+      people,
+      accounts: readTab("Accounts"),
+      txns: readTab("BankTransactions"),
+      splits: readTab("ExpenseSplits"),
+      goals: readTab("Goals"),
+      attachments: readTab("Attachments"),
+    }, personId);
+    if (refs.length) {
+      throw new Error(`Cannot delete entity — still referenced by ${refs.join(", ")}. Archive it instead.`);
+    }
+    writeTab("People", people.filter((p) => p.person_id !== personId));
   }
 
   async listBlueprints() { return readTab("EntityBlueprints"); }
@@ -467,7 +550,16 @@ export class LocalDemoAdapter {
     return rows[idx];
   }
   async deleteBlueprint(blueprintId) {
-    writeTab("EntityBlueprints", readTab("EntityBlueprints").filter((b) => b.blueprint_id !== blueprintId));
+    const blueprints = readTab("EntityBlueprints");
+    const refs = findBlueprintReferences({
+      blueprints,
+      accounts: readTab("Accounts"),
+      people: readTab("People"),
+    }, blueprintId);
+    if (refs.length) {
+      throw new Error(`Cannot delete blueprint — still referenced by ${refs.join(", ")}.`);
+    }
+    writeTab("EntityBlueprints", blueprints.filter((b) => b.blueprint_id !== blueprintId));
   }
   async seedBlueprintsAndCatalog() {
     const bps = readTab("EntityBlueprints");
@@ -480,9 +572,14 @@ export class LocalDemoAdapter {
   }
 
   async listGroups() { return readTab("Groups"); }
-  async addGroup(name, type = "trip") {
+  async addGroup(name, type = "trip", extra = {}) {
     const rows = readTab("Groups");
-    const row = { group_id: uid("grp"), name: name.trim(), type, status: "active" };
+    const row = {
+      group_id: extra.group_id || uid("grp"),
+      name: String(name || "").trim(),
+      type: type || "trip",
+      status: extra.status || "active",
+    };
     rows.push(row);
     writeTab("Groups", rows);
     return row;
@@ -544,9 +641,9 @@ export class LocalDemoAdapter {
     if (added > 0 || Object.keys(remap).length > 0) writeTab("Categories", cleaned);
     return added;
   }
-  async addCategory({ name, parent_id = "", kind = "expense" }) {
+  async addCategory({ category_id, name, parent_id = "", kind = "expense", status = "active" }) {
     const rows = readTab("Categories");
-    const row = { category_id: uid("cat"), name: name.trim(), parent_id, kind, status: "active" };
+    const row = { category_id: category_id || uid("cat"), name: String(name || "").trim(), parent_id, kind, status: status || "active" };
     rows.push(row);
     writeTab("Categories", rows);
     return row;
@@ -603,6 +700,22 @@ export class LocalDemoAdapter {
     writeTab("Attachments", rows);
     return row;
   }
+  async addAttachmentRecord(att) {
+    const rows = readTab("Attachments");
+    const row = {
+      attachment_id: att.attachment_id || uid("att"),
+      parent_type: att.parent_type || "",
+      parent_id: att.parent_id || "",
+      file_name: att.file_name || "",
+      mime_type: att.mime_type || "application/octet-stream",
+      drive_file_id: att.drive_file_id || "",
+      drive_url: att.drive_url || "",
+      uploaded_at: att.uploaded_at || nowISO(),
+    };
+    rows.push(row);
+    writeTab("Attachments", rows);
+    return row;
+  }
 
   async listMeta() { return readTab("Meta"); }
   async setMeta(key, value) {
@@ -615,14 +728,14 @@ export class LocalDemoAdapter {
     return entry;
   }
 
-  async settlePerson(personName, accountId, direction = "receive") {
+  async settlePerson(personName, accountId) {
     const splits = readTab("ExpenseSplits");
     let net = 0;
     const key = personName.trim().toLowerCase();
     splits.forEach((s) => {
       const isOpen = (s.settled_status || "open") !== "settled";
-      if ((s.person || "").trim().toLowerCase() === key && isOpen && (s.owner === "receivable" || s.owner === "payable" || s.owner === "iou_repayment" || s.owner === "iou_received")) {
-        net += (s.owner === "receivable" || s.owner === "iou_repayment") ? Number(s.amount || 0) : -Number(s.amount || 0);
+      if ((s.person || "").trim().toLowerCase() === key && isOpen && isIOUOwner(s.owner)) {
+        net += iouSignedAmount(s);
         s.settled_status = "settled";
       }
     });
@@ -643,7 +756,7 @@ export class LocalDemoAdapter {
   async addGoal(g) {
     const rows = readTab("Goals");
     const row = {
-      goal_id: uid("goal"), name: (g.name || "").trim(), goal_type: g.goal_type || "buffer",
+      goal_id: g.goal_id || uid("goal"), name: (g.name || "").trim(), goal_type: g.goal_type || "buffer",
       target_amount: Number(g.target_amount || 0), target_pct: Number(g.target_pct || 0),
       horizon_filter: g.horizon_filter || "", purpose_filter: g.purpose_filter || "",
       liquidity_filter: g.liquidity_filter || "",

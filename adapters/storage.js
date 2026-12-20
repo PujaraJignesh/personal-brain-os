@@ -519,8 +519,113 @@ export function applyAccountMerge(data, sourceId, targetId) {
     return { ...p, properties: JSON.stringify(obj) };
   });
 
-  const accounts = (data.accounts || []).filter((a) => a.account_id !== sourceId);
-  return { accounts, txns, splits, checkpoints, goals, people, txnsChanged, splitsChanged, checkpointsChanged, goalsChanged, peopleChanged };
+  let attachmentsChanged = false;
+  const attachments = (data.attachments || []).map((att) => {
+    if (att.parent_type === "account" && att.parent_id === sourceId) {
+      attachmentsChanged = true;
+      return { ...att, parent_id: targetId };
+    }
+    return att;
+  });
+
+  let accountsChanged = false;
+  const accounts = (data.accounts || [])
+    .filter((a) => a.account_id !== sourceId)
+    .map((a) => {
+      if (a.payout_account_id === sourceId) {
+        accountsChanged = true;
+        return { ...a, payout_account_id: targetId };
+      }
+      return a;
+    });
+
+  return {
+    accounts, txns, splits, checkpoints, goals, people, attachments,
+    accountsChanged, txnsChanged, splitsChanged, checkpointsChanged, goalsChanged, peopleChanged, attachmentsChanged,
+  };
+}
+
+export function unlinkDeletedTxns(txns = [], deletedIdSet) {
+  let changed = false;
+  const stamp = nowISO();
+  const next = txns
+    .filter((t) => !deletedIdSet.has(t.txn_id))
+    .map((t) => {
+      if (t.transfer_ref && deletedIdSet.has(t.transfer_ref)) {
+        changed = true;
+        return { ...t, transfer_ref: "", updated_at: stamp };
+      }
+      return t;
+    });
+  return { txns: next, changed };
+}
+
+export function findAccountReferences(data = {}, accountId) {
+  const refs = [];
+  const txns = (data.txns || []).filter((t) => t.account_id === accountId).length;
+  if (txns) refs.push(`${txns} transaction(s)`);
+  const splits = (data.splits || []).filter((s) => s.target_account_id === accountId || s.tds_account_id === accountId).length;
+  if (splits) refs.push(`${splits} split reference(s)`);
+  const payouts = (data.accounts || []).filter((a) => a.account_id !== accountId && a.payout_account_id === accountId).length;
+  if (payouts) refs.push(`${payouts} payout account link(s)`);
+  const goals = (data.goals || []).filter((g) => String(g.linked_account_ids || "").split(",").map((x) => x.trim()).includes(accountId)).length;
+  if (goals) refs.push(`${goals} goal(s)`);
+  const entities = (data.people || []).filter((p) => {
+    if (!p.properties) return false;
+    try {
+      const obj = typeof p.properties === "object" ? p.properties : JSON.parse(p.properties);
+      return obj && (obj.linked_account_id === accountId || obj.payout_account_id === accountId);
+    } catch { return false; }
+  }).length;
+  if (entities) refs.push(`${entities} entity link(s)`);
+  const atts = (data.attachments || []).filter((a) => a.parent_type === "account" && a.parent_id === accountId).length;
+  if (atts) refs.push(`${atts} attachment(s)`);
+  return refs;
+}
+
+export function findPersonReferences(data = {}, personId) {
+  const target = (data.people || []).find((p) => p.person_id === personId);
+  const nameKey = String(target?.name || "").trim().toLowerCase();
+  const refs = [];
+  const accs = (data.accounts || []).filter((a) => a.institution_id === personId || a.relationship_id === personId).length;
+  if (accs) refs.push(`${accs} account(s)`);
+  const linkedPeople = (data.people || []).filter((p) => {
+    if (p.person_id === personId || !p.links) return false;
+    try {
+      const parsed = typeof p.links === "string" ? (p.links.trim().startsWith("[") ? JSON.parse(p.links) : []) : p.links;
+      if (Array.isArray(parsed) && parsed.some((l) => l && (l.targetId === personId || l.target_id === personId))) return true;
+    } catch {}
+    return String(p.links).includes(`:${personId}`);
+  }).length;
+  if (linkedPeople) refs.push(`${linkedPeople} linked entit(ies)`);
+  const txns = (data.txns || []).filter((t) => t.holding_entity_id === personId).length;
+  if (txns) refs.push(`${txns} transaction holding link(s)`);
+  const splits = (data.splits || []).filter((s) =>
+    s.holding_entity_id === personId || (nameKey && String(s.person || "").trim().toLowerCase() === nameKey)
+  ).length;
+  if (splits) refs.push(`${splits} split/IOU record(s)`);
+  const goals = (data.goals || []).filter((g) => String(g.linked_entity_ids || "").split(",").map((x) => x.trim()).includes(personId)).length;
+  if (goals) refs.push(`${goals} goal(s)`);
+  const atts = (data.attachments || []).filter((a) => (a.parent_type === "person" || a.parent_type === "entity") && a.parent_id === personId).length;
+  if (atts) refs.push(`${atts} attachment(s)`);
+  return refs;
+}
+
+export function findBlueprintReferences(data = {}, blueprintId) {
+  const refs = [];
+  const accs = (data.accounts || []).filter((a) => a.blueprint_id === blueprintId).length;
+  if (accs) refs.push(`${accs} account(s)`);
+  const ppl = (data.people || []).filter((p) => p.blueprint_id === blueprintId).length;
+  if (ppl) refs.push(`${ppl} entit(ies)`);
+  const svcBps = (data.blueprints || []).filter((b) => {
+    if (b.blueprint_id === blueprintId || !b.services) return false;
+    try {
+      const list = Array.isArray(b.services) ? b.services : JSON.parse(b.services);
+      return Array.isArray(list) && list.includes(blueprintId);
+    } catch { return false; }
+  }).length;
+  if (svcBps) refs.push(`${svcBps} parent blueprint service list(s)`);
+  return refs;
 }
 
 export function getMissingBlueprints(existingRows = []) {

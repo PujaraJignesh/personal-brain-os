@@ -4,9 +4,9 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=63";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=63";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=63";
+} from "./adapters/storage.js?v=64";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=64";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=64";
 
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
 
@@ -3456,101 +3456,6 @@ function renderPeopleTree() {
 
 function renderPeople(root) {
   const active = state.people.filter((p) => (p.status || "active") !== "archived");
-  const countKind = (k) => active.filter((p) => (p.kind || "person") === k).length;
-  const q = state.peopleSearch.trim().toLowerCase();
-  const list = state.people.filter((p) => {
-    const isArch = (p.status || "active") === "archived";
-    if (state.peopleFilter === "archived") return isArch;
-    if (isArch) return false;
-    if (state.peopleFilter !== "all" && (p.kind || "person") !== state.peopleFilter) return false;
-    if (q && !`${p.name} ${p.note || ""} ${p.kind || ""} ${p.relationship || ""} ${p.phone || ""} ${p.email || ""} ${p.upi_id || ""} ${p.tax_id || ""}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
-  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-
-  root.innerHTML = `
-    <div class="stack">
-      <div class="strip">
-        <div class="stat-card"><b>${active.length}</b><span>Total Active</span></div>
-        <div class="stat-card"><b>${countKind("person")}</b><span>People</span></div>
-        <div class="stat-card"><b>${countKind("company")}</b><span>Companies</span></div>
-        <div class="stat-card"><b>${countKind("entity")}</b><span>Other Entities</span></div>
-      </div>
-
-      <div class="toolbar">
-        <button class="chip ${state.peopleView === "cards" ? "active" : ""}" data-pview="cards">Directory</button>
-        <button class="chip ${state.peopleView === "tree" ? "active" : ""}" data-pview="tree">Relationship Tree</button>
-        ${state.peopleView === "cards" ? `
-          <span class="muted">|</span>
-          ${[["all", "All"], ["person", "People"], ["company", "Companies"], ["entity", "Entities"], ["archived", "Archived"]].map(([v, l]) =>
-            `<button class="chip ${state.peopleFilter === v ? "active" : ""}" data-pfil="${v}">${l}</button>`
-          ).join("")}
-          <input type="text" id="peopleSearch" value="${esc(state.peopleSearch)}" placeholder="Search name, relationship..." style="max-width:210px;margin-left:auto;" />` : `<div style="margin-left:auto;"></div>`}
-        <button class="btn btn-primary btn-sm" id="btnAddPersonOS">+ Add Person / Entity</button>
-      </div>
-
-      ${state.peopleView === "tree"
-        ? renderPeopleTree()
-        : (list.length === 0
-          ? `<div class="card"><p class="muted">No matching people or entities.</p></div>`
-          : `<div class="grid-3">
-              ${list.map((p) => {
-                const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === p.name.trim().toLowerCase());
-                const incSum = linked.filter((s) => txnMap[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
-                const expSum = linked.filter((s) => txnMap[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
-                const iouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner))
-                  .reduce((a, b) => a + iouSignedAmount(b), 0);
-                const archived = (p.status || "active") === "archived";
-                return `
-                  <div class="card stack" style="gap:8px;opacity:${archived ? "0.6" : "1"};">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                      <strong class="clickable" data-node-per="${esc(p.person_id)}">${esc(p.name)}</strong>
-                      <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                        ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
-                        <span class="tag tag-Low">${esc(p.kind || "person")}</span>
-                      </div>
-                    </div>
-                    ${p.note ? `<div class="muted" style="font-size:12.5px;">${esc(p.note)}</div>` : ""}
-                    ${[p.phone && `📞 ${p.phone}`, p.email && `✉ ${p.email}`, p.upi_id && `UPI: ${p.upi_id}`, p.tax_id && `ID: ${p.tax_id}`, p.important_date && `📅 ${p.important_date}`, p.address && `📍 ${p.address}`].filter(Boolean).length
-                      ? `<div class="muted" style="font-size:11.5px;display:flex;flex-wrap:wrap;gap:6px;">${[p.phone && `📞 ${esc(p.phone)}`, p.email && `✉ ${esc(p.email)}`, p.upi_id && `UPI: ${esc(p.upi_id)}`, p.tax_id && `ID: ${esc(p.tax_id)}`, p.important_date && `📅 ${esc(p.important_date)}`, p.address && `📍 ${esc(p.address)}`].filter(Boolean).join(" · ")}</div>`
-                      : ""}
-                    ${p.website ? `<div><a href="${esc(p.website)}" target="_blank" rel="noopener" style="font-size:11.5px;color:var(--accent);">${esc(p.website)}</a></div>` : ""}
-                    <div class="muted" style="font-size:12px;">
-                      ${incSum > 0 ? `Income: ${fmtINR(incSum)} · ` : ""}
-                      ${expSum > 0 ? `Spend: ${fmtINR(expSum)} · ` : ""}
-                      ${iouNet !== 0 ? `IOU: <strong style="color:${iouNet > 0 ? "var(--ok)" : "var(--over)"};">${iouNet > 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}</strong> · ` : ""}
-                      ${linked.length} linked split${linked.length === 1 ? "" : "s"}
-                    </div>
-                    <div style="display:flex;gap:6px;margin-top:auto;">
-                      <button class="btn btn-outline btn-sm" data-node-per="${esc(p.person_id)}">Details</button>
-                      <button class="btn btn-outline btn-sm" data-os-ed-per="${esc(p.person_id)}">Edit</button>
-                      <button class="btn btn-ghost btn-sm" data-os-arch-per="${esc(p.person_id)}">${archived ? "Restore" : "Archive"}</button>
-                    </div>
-                  </div>`;
-              }).join("")}
-            </div>`)}
-    </div>`;
-
-  root.querySelectorAll("[data-pview]").forEach((b) => { b.onclick = () => { state.peopleView = b.dataset.pview; render(); }; });
-  root.querySelectorAll("[data-pfil]").forEach((b) => { b.onclick = () => { state.peopleFilter = b.dataset.pfil; render(); }; });
-  if ($("peopleSearch")) $("peopleSearch").oninput = (e) => { state.peopleSearch = e.target.value; render(); };
-  if ($("treeFocusSel")) $("treeFocusSel").onchange = (e) => { state.treeFocusId = e.target.value; render(); };
-  $("btnAddPersonOS").onclick = () => openPeopleDrawer();
-  root.querySelectorAll("[data-node-per]").forEach((el) => { el.onclick = () => openPersonDetailDrawer(el.dataset.nodePer); });
-  root.querySelectorAll("[data-os-ed-per]").forEach((b) => {
-    b.onclick = () => openEditPersonDrawer(b.dataset.osEdPer);
-  });
-  root.querySelectorAll("[data-os-arch-per]").forEach((b) => {
-    b.onclick = async () => {
-      const p = state.people.find((x) => x.person_id === b.dataset.osArchPer);
-      await state.adapter.updatePerson(p.person_id, { status: (p.status || "active") === "archived" ? "active" : "archived" });
-      await loadAll();
-    };
-  });
-}
-
-function renderPeople(root) {
-  const active = state.people.filter((p) => (p.status || "active") !== "archived");
   const bps = getActiveBlueprints();
   const bpMap = Object.fromEntries(bps.map((b) => [b.blueprint_id, b]));
   const cats = [...new Set(bps.map((b) => b.category || "Other"))];
@@ -3916,10 +3821,14 @@ function openPersonDetailDrawer(personId) {
   if ($("pdDeleteEnt")) $("pdDeleteEnt").onclick = async () => {
     if (linkedSplits.length || ownedAccs.length) return toast("Cannot delete: linked to accounts or splits (use Archive instead)");
     if (!confirm(`Delete "${p.name}"?`)) return;
-    await state.adapter.deletePerson(personId);
-    closeDrawer();
-    toast("Deleted");
-    await loadAll();
+    try {
+      await state.adapter.deletePerson(personId);
+      closeDrawer();
+      toast("Deleted");
+      await loadAll();
+    } catch (err) {
+      toast(err?.message || "Cannot delete entity — archive it instead");
+    }
   };
   $("drawerBody").querySelectorAll("[data-open-txn-ent]").forEach((el) => {
     el.onclick = () => openSplitDrawer(el.dataset.openTxnEnt);
@@ -4240,7 +4149,7 @@ async function saveTxnSplitsAndCounterparts(targetTxn, rowTemplates) {
       amount: Number(targetTxn.amount),
       direction: targetTxn.direction === "debit" ? "credit" : "debit",
       raw_description: `${label} ${targetTxn.direction === "debit" ? "in" : "out"}: ${r.title || targetTxn.raw_description}`,
-      source: targetTxn.source || "manual",
+      source: "split_xfer",
       reconcile_status: "ignored",
       type: xType,
       transfer_ref: targetTxn.txn_id,
@@ -6088,8 +5997,6 @@ function openBlueprintsDrawer(editBpId = null) {
   });
 }
 
-function openEditAccountDrawer(accountId) { return openAccountFormDrawer(accountId); }
-
 function openTransferDrawer() {
   const active = state.accounts.filter((a) => a.status !== "closed");
   openDrawer("Inter-Account / CC Payment", `
@@ -6795,22 +6702,37 @@ function openSettingsDrawer() {
     try {
       const data = JSON.parse(await file.text());
       let added = 0;
+      const existingTaskIds = new Set(state.tasks.map((t) => t.id).filter(Boolean));
       const existingTasks = new Set(state.tasks.map((t) => t.title.trim().toLowerCase()));
+      const existingAccIds = new Set(state.accounts.map((a) => a.account_id).filter(Boolean));
       const existingAccs = new Set(state.accounts.map((a) => a.name.trim().toLowerCase()));
+      const existingPeopleIds = new Set(state.people.map((p) => p.person_id).filter(Boolean));
       const existingPeople = new Set(state.people.map((p) => p.name.trim().toLowerCase()));
+      const existingGroupIds = new Set(state.groups.map((g) => g.group_id).filter(Boolean));
       const existingGroups = new Set(state.groups.map((g) => g.name.trim().toLowerCase()));
+      const existingGoalIds = new Set((state.goals || []).map((g) => g.goal_id).filter(Boolean));
       const existingGoals = new Set((state.goals || []).map((g) => g.name.trim().toLowerCase()));
       const existingCats = new Set(state.categories.map((c) => `${c.kind || "expense"}|${(c.parent_id || "")}|${(c.name || "").trim().toLowerCase()}`));
+      const existingCatIds = new Set(state.categories.map((c) => c.category_id).filter(Boolean));
       const existingTgs = new Set(state.tagGroups.map((g) => (g.name || "").trim().toLowerCase()));
+      const existingAttIds = new Set((state.attachments || []).map((a) => a.attachment_id).filter(Boolean));
+      const existingInboxIds = new Set(state.inbox.map((i) => i.id).filter(Boolean));
+      const existingInboxKeys = new Set(state.inbox.map((i) => `${i.created_at || ""}|${(i.raw_text || "").trim()}`));
       for (const a of data.accounts || []) {
         const k = (a.name || "").trim().toLowerCase();
-        if (k && !existingAccs.has(k)) {
-          try { await state.adapter.addAccount(a); existingAccs.add(k); added++; } catch {}
+        if (k && !(a.account_id && existingAccIds.has(a.account_id)) && !existingAccs.has(k)) {
+          try {
+            await state.adapter.addAccount(a);
+            if (a.account_id) existingAccIds.add(a.account_id);
+            existingAccs.add(k);
+            added++;
+          } catch {}
         }
       }
       const newPeople = (data.people || []).filter((p) => {
         const k = (p.name || "").trim().toLowerCase();
-        if (!k || existingPeople.has(k)) return false;
+        if (!k || (p.person_id && existingPeopleIds.has(p.person_id)) || existingPeople.has(k)) return false;
+        if (p.person_id) existingPeopleIds.add(p.person_id);
         existingPeople.add(k);
         return true;
       });
@@ -6827,8 +6749,9 @@ function openSettingsDrawer() {
       }
       for (const c of (data.categories || []).filter((x) => !x.parent_id)) {
         const k = `${c.kind || "expense"}||${(c.name || "").trim().toLowerCase()}`;
-        if (c.name && !existingCats.has(k)) {
+        if (c.name && !(c.category_id && existingCatIds.has(c.category_id)) && !existingCats.has(k)) {
           await state.adapter.addCategory(c);
+          if (c.category_id) existingCatIds.add(c.category_id);
           existingCats.add(k);
           added++;
         }
@@ -6841,9 +6764,9 @@ function openSettingsDrawer() {
       });
       for (const c of (data.categories || []).filter((x) => x.parent_id)) {
         const pid = catIdRemap[c.parent_id] || c.parent_id;
-        const k = `${c.kind || "expense"}|${pid}|${(c.name || "").trim().toLowerCase()}`;
-        if (c.name && !state.categories.some((sc) => sc.parent_id === pid && sc.name.trim().toLowerCase() === c.name.trim().toLowerCase())) {
+        if (c.name && !(c.category_id && existingCatIds.has(c.category_id)) && !state.categories.some((sc) => sc.parent_id === pid && sc.name.trim().toLowerCase() === c.name.trim().toLowerCase())) {
           await state.adapter.addCategory({ ...c, parent_id: pid });
+          if (c.category_id) existingCatIds.add(c.category_id);
           added++;
         }
       }
@@ -6855,27 +6778,46 @@ function openSettingsDrawer() {
           added++;
         }
       }
-      const existingTxns = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${(t.raw_description || "").toLowerCase()}`));
+      // Occurrence-aware transaction dedup: match txn_id first, then (date, account_id, direction, amount, desc) count
+      const txnSig = (t) => `${t.date || ""}|${t.account_id || ""}|${t.direction || ""}|${Number(t.amount || 0)}|${(t.raw_description || "").trim().toLowerCase()}`;
+      const existingTxnIds = new Set(state.txns.map((t) => t.txn_id).filter(Boolean));
+      const existingSigCounts = new Map();
+      state.txns.forEach((t) => {
+        const s = txnSig(t);
+        existingSigCounts.set(s, (existingSigCounts.get(s) || 0) + 1);
+      });
+      const seenSigCounts = new Map();
       const newTxns = [];
       for (const t of data.txns || []) {
-        const k = `${t.date}|${Number(t.amount)}|${(t.raw_description || "").toLowerCase()}`;
-        if (!existingTxns.has(k)) { existingTxns.add(k); newTxns.push(t); }
+        const s = txnSig(t);
+        const nth = (seenSigCounts.get(s) || 0) + 1;
+        seenSigCounts.set(s, nth);
+        if (t.txn_id && existingTxnIds.has(t.txn_id)) continue;
+        if (!t.txn_id && nth <= (existingSigCounts.get(s) || 0)) continue;
+        if (t.txn_id) existingTxnIds.add(t.txn_id);
+        newTxns.push(t);
       }
       if (newTxns.length) {
         for (let i = 0; i < newTxns.length; i += 200) await state.adapter.addBankTransactionsBatch(newTxns.slice(i, i + 200));
         added += newTxns.length;
       }
-      const allTxnsNow = await state.adapter.listBankTransactions();
-      const txnIdSet = new Set(allTxnsNow.map((t) => t.txn_id));
-      const splitsByTxnImp = {};
-      (data.splits || []).forEach((s) => {
-        if (txnIdSet.has(s.txn_id)) (splitsByTxnImp[s.txn_id] ||= []).push(s);
-      });
-      const existingSplitTxns = new Set(state.splits.map((s) => s.txn_id));
-      for (const [tid, list] of Object.entries(splitsByTxnImp)) {
-        if (!existingSplitTxns.has(tid) && list.length) {
-          await state.adapter.saveTransactionSplits(tid, list);
-          added += list.length;
+      if ((data.splits || []).length) {
+        if (state.adapter.restoreSplitsBatch) {
+          added += await state.adapter.restoreSplitsBatch(data.splits);
+        } else {
+          const allTxnsNow = await state.adapter.listBankTransactions();
+          const txnIdSet = new Set(allTxnsNow.map((t) => t.txn_id));
+          const splitsByTxnImp = {};
+          (data.splits || []).forEach((s) => {
+            if (txnIdSet.has(s.txn_id)) (splitsByTxnImp[s.txn_id] ||= []).push(s);
+          });
+          const existingSplitTxns = new Set(state.splits.map((s) => s.txn_id));
+          for (const [tid, list] of Object.entries(splitsByTxnImp)) {
+            if (!existingSplitTxns.has(tid) && list.length) {
+              await state.adapter.saveTransactionSplits(tid, list);
+              added += list.length;
+            }
+          }
         }
       }
       const existingCps = new Set(state.checkpoints.map((c) => `${c.account_id}|${c.as_of_date}`));
@@ -6885,8 +6827,9 @@ function openSettingsDrawer() {
       }
       for (const g of data.groups || []) {
         const k = (g.name || "").trim().toLowerCase();
-        if (k && !existingGroups.has(k)) {
-          await state.adapter.addGroup(g.name, g.type || "trip");
+        if (k && !(g.group_id && existingGroupIds.has(g.group_id)) && !existingGroups.has(k)) {
+          await state.adapter.addGroup(g.name, g.type || "trip", g);
+          if (g.group_id) existingGroupIds.add(g.group_id);
           existingGroups.add(k);
           added++;
         }
@@ -6900,16 +6843,18 @@ function openSettingsDrawer() {
       }
       for (const gl of data.goals || []) {
         const k = (gl.name || "").trim().toLowerCase();
-        if (k && !existingGoals.has(k) && state.adapter.addGoal) {
+        if (k && !(gl.goal_id && existingGoalIds.has(gl.goal_id)) && !existingGoals.has(k) && state.adapter.addGoal) {
           await state.adapter.addGoal(gl);
+          if (gl.goal_id) existingGoalIds.add(gl.goal_id);
           existingGoals.add(k);
           added++;
         }
       }
       for (const t of data.tasks || []) {
         const k = (t.title || "").trim().toLowerCase();
-        if (k && !existingTasks.has(k)) {
+        if (k && !(t.id && existingTaskIds.has(t.id)) && !existingTasks.has(k)) {
           await state.adapter.addTask(t);
+          if (t.id) existingTaskIds.add(t.id);
           existingTasks.add(k);
           added++;
         }
@@ -6920,11 +6865,22 @@ function openSettingsDrawer() {
           added++;
         }
       }
-      for (const i of data.inbox || []) {
-        if (i.raw_text) {
-          await state.adapter.addInbox(i.raw_text, i.source || "import");
+      for (const att of data.attachments || []) {
+        if (att.attachment_id && existingAttIds.has(att.attachment_id)) continue;
+        if (state.adapter.addAttachmentRecord && (att.file_name || att.drive_url)) {
+          await state.adapter.addAttachmentRecord(att);
+          if (att.attachment_id) existingAttIds.add(att.attachment_id);
           added++;
         }
+      }
+      for (const i of data.inbox || []) {
+        const ik = `${i.created_at || ""}|${(i.raw_text || "").trim()}`;
+        if (!i.raw_text) continue;
+        if ((i.id && existingInboxIds.has(i.id)) || existingInboxKeys.has(ik)) continue;
+        await state.adapter.addInbox(i.raw_text, i.source || "import", i);
+        if (i.id) existingInboxIds.add(i.id);
+        existingInboxKeys.add(ik);
+        added++;
       }
       closeDrawer();
       toast(`Imported ${added} items`);
