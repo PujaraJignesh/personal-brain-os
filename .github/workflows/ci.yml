@@ -19,6 +19,11 @@ jobs:
           node --check adapters/storage.js
           node --check adapters/local_demo.js
           node --check adapters/google_sheets.js
+          node --check domain/notices.js
+          node --check domain/holdings.js
+          node --check domain/importers.js
+          node --check sw.js
+          node --check scripts/bump-version.mjs
           node --check app.js
       - name: Run unit, parity & security tests
         run: node --test tests/pbos.test.mjs

@@ -3,6 +3,7 @@ import {
   isIOUOwner, iouSignedAmount,
   getMissingBlueprints, getMissingInstitutions, normalizeAccountRecord, findDuplicateAccount, applyAccountMerge,
   findAccountReferences, findPersonReferences, findBlueprintReferences, unlinkDeletedTxns,
+  propagatePersonRename, propagateCategoryRename,
   uid, todayISO, nowISO,
 } from "./storage.js";
 
@@ -386,11 +387,7 @@ export class GoogleSheetsAdapter {
     const rows = await this._readTab("Accounts");
     const idx = rows.findIndex((a) => a.account_id === accountId);
     if (idx < 0) return null;
-    const nextPatch = { ...patch };
-    if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
-      nextPatch.properties = JSON.stringify(nextPatch.properties);
-    }
-    rows[idx] = { ...rows[idx], ...nextPatch };
+    rows[idx] = normalizeAccountRecord({ ...rows[idx], ...patch }, accountId);
     await this._overwriteTab("Accounts", rows);
     return rows[idx];
   }
@@ -653,12 +650,19 @@ export class GoogleSheetsAdapter {
     const rows = await this._readTab("People");
     const idx = rows.findIndex((p) => p.person_id === personId);
     if (idx < 0) return null;
+    const oldName = rows[idx].name;
     const nextPatch = { ...patch };
     if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
       nextPatch.properties = JSON.stringify(nextPatch.properties);
     }
     rows[idx] = { ...rows[idx], ...nextPatch };
     await this._overwriteTab("People", rows);
+    if (nextPatch.name !== undefined && String(nextPatch.name).trim().toLowerCase() !== String(oldName || "").trim().toLowerCase()) {
+      const [splits, accounts] = await Promise.all([this._readTab("ExpenseSplits"), this._readTab("Accounts")]);
+      const prop = propagatePersonRename({ splits, accounts }, oldName, nextPatch.name);
+      if (prop.splitsChanged) await this._overwriteTab("ExpenseSplits", prop.splits);
+      if (prop.accountsChanged) await this._overwriteTab("Accounts", prop.accounts);
+    }
     return rows[idx];
   }
   async deletePerson(personId) {
@@ -813,8 +817,15 @@ export class GoogleSheetsAdapter {
     const rows = await this._readTab("Categories");
     const idx = rows.findIndex((c) => c.category_id === categoryId);
     if (idx < 0) return null;
-    rows[idx] = { ...rows[idx], ...patch };
+    const prev = rows[idx];
+    rows[idx] = { ...prev, ...patch };
     await this._overwriteTab("Categories", rows);
+    if (patch.name !== undefined && String(patch.name).trim().toLowerCase() !== String(prev.name || "").trim().toLowerCase()) {
+      const splits = await this._readTab("ExpenseSplits");
+      const parentName = prev.parent_id ? (rows.find((r) => r.category_id === prev.parent_id)?.name || "") : "";
+      const prop = propagateCategoryRename(splits, { oldName: prev.name, newName: patch.name, isSubcategory: Boolean(prev.parent_id), parentName });
+      if (prop.changed) await this._overwriteTab("ExpenseSplits", prop.splits);
+    }
     return rows[idx];
   }
 

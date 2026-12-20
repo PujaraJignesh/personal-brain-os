@@ -24,9 +24,14 @@ flowchart LR
 |---|---|---|
 | `index.html` | ~100 lines | App shell, sidebar/mobile nav, drawer, command palette, Google GSI loader, `?v=N` cache-bust |
 | `styles.css` | ~10.8 KB | Theme tokens, light/dark modes, responsive grid/drawer/table styles |
-| `manifest.json` | 17 lines | PWA web app manifest (standalone display, icon) — **no `sw.js` yet** |
+| `manifest.json` | 17 lines | PWA web app manifest (standalone display, icon) |
+| `sw.js` | ~55 lines | Offline app-shell Service Worker (`pbos-shell-v66`, never caches external APIs) |
 | `icon.svg` | 367 B | Maskable SVG icon |
-| `app.js` | **7,058 lines / 390 KB** | Monolithic UI, state store, routing, domain logic, SVG charts, PDF/CSV parser, Calendar export, backup/restore |
+| `app.js` | ~6,650 lines | UI, state store, routing, SVG charts, drawers (`reloadTabs()` for partial refreshes) |
+| `domain/notices.js` | ~180 lines | Pure date math, cycle advance, 45-day notices, Google Cal URL & RFC-5545 `.ics` |
+| `domain/holdings.js` | ~180 lines | Pure investment holding stats + FIFO tax-lot engine (`STCG`/`LTCG` >365d) |
+| `domain/importers.js` | ~260 lines | Pure CSV & PDF bank statement parsing helpers |
+| `scripts/bump-version.mjs` | ~35 lines | Atomic `?v=N` version bumper across `index.html`, `app.js`, `sw.js` |
 | `adapters/storage.js` | ~548 lines | Shared schema (`TABS`, `HEADERS`), defaults (`DEFAULT_*`), entity/account helpers, duplicate detection, merge engine |
 | `adapters/local_demo.js` | ~668 lines | Browser `localStorage` implementation (`pbos_v1_*`) |
 | `adapters/google_sheets.js` | ~845 lines | Google Sheets v4 + Drive v3 implementation (`PersonalBrainOS` sheet) |
@@ -67,7 +72,7 @@ Both adapters implement **58 common methods** across 14 tabs:
 | `settlePerson(name, accId)` | Unified signature; includes `reimbursement` (`?v=64`) | Unified signature; includes `reimbursement` (`?v=64`) | Aligned |
 | Numeric coercion (`NUM_COLS` / `OPTIONAL_NUM_COLS`) | Preserves JS numbers | Coerces required (`amount`, `opening_balance`, `credit_limit`, `recorded_balance`, `target_amount`, `target_pct`) & optional numeric cols (`?v=65`) | Aligned |
 | `addTransfer` / `addBankTransactionsBatch` `updated_at` | Populated (`?v=65`) | Populated | Aligned |
-| `uploadAttachment` | Truncates dataURL to 60,000 chars | Uploads full file to Drive | Silently corrupts demo files > ~45 KB |
+| `uploadAttachment` | Throws clear error >~45 KB (`?v=66`) | Uploads full file to Drive | Explicit Demo guard |
 | `seedIfEmpty` categories | Uses canonical `DEFAULT_CATEGORIES` (`?v=65`) | Uses `DEFAULT_CATEGORIES` | Aligned |
 
 ## 5. External Dependencies & Integrations

@@ -7,8 +7,15 @@ import { fileURLToPath } from "node:url";
 import {
   HEADERS, TXN_TYPES, DEFAULT_BLUEPRINTS, DEFAULT_INSTITUTIONS, DEFAULT_CATEGORIES,
   formatAccountDisplayName, applyAccountMerge, unlinkDeletedTxns,
+  syncAccountFlatAndProps, propagatePersonRename, propagateCategoryRename,
   getMissingBlueprints, getMissingInstitutions,
 } from "../adapters/storage.js";
+import {
+  advanceCycleDateISO, nextAnnualDateISO, nextMonthlyDayISO,
+  computeUpcomingNoticesFromData, buildIcsContent,
+} from "../domain/notices.js";
+import { computeHoldingStatsFromData } from "../domain/holdings.js";
+import { parseCSVText, normalizeStmtDate, assignStatementTimes } from "../domain/importers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -314,9 +321,113 @@ test("GoogleSheetsAdapter: fresh 29-col create, write-before-clear, numeric coer
   }
 });
 
+test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propagation", async () => {
+  // P1-9: canonical sync between flat Accounts cols and properties JSON
+  const synced = syncAccountFlatAndProps({
+    credit_limit: "", billing_day: "", due_day: "", account_ref: "",
+    properties: JSON.stringify({ credit_limit: 150000, billing_day: 12, due_day: 2, last4: "4321" }),
+  });
+  assert.equal(synced.creditLimit, 150000);
+  assert.equal(synced.billingDay, 12);
+  assert.equal(synced.dueDay, 2);
+  assert.equal(synced.accountRef, "4321");
+
+  // P1-10: rename propagation for Person & Category
+  const pr = propagatePersonRename({
+    splits: [{ person: "Old Co", amount: 100 }],
+    accounts: [{ owner_person: "Old Co" }],
+  }, "Old Co", "New Co");
+  assert.equal(pr.splitsChanged, true);
+  assert.equal(pr.accountsChanged, true);
+  assert.equal(pr.splits[0].person, "New Co");
+  assert.equal(pr.accounts[0].owner_person, "New Co");
+
+  const cr = propagateCategoryRename(
+    [{ category: "Food", subcategory: "Snacks" }, { category: "Travel", subcategory: "Snacks" }],
+    { oldName: "Snacks", newName: "Tiffin", isSubcategory: true, parentName: "Food" }
+  );
+  assert.equal(cr.changed, true);
+  assert.equal(cr.splits[0].subcategory, "Tiffin");
+  assert.equal(cr.splits[1].subcategory, "Snacks");
+
+  // P1-7: FIFO tax-lot matching (LTCG >365d vs STCG <=365d) + unrounded precision
+  const hs = computeHoldingStatsFromData("ent_bond", {
+    people: [{ person_id: "ent_bond", properties: JSON.stringify({ is_holding: "true", current_nav: 15 }) }],
+    accounts: [{ account_id: "acc_dm", type: "demat" }],
+    splits: [],
+    txns: [
+      { txn_id: "b1", date: "2024-01-01", account_id: "acc_dm", direction: "credit", amount: 1000, units: 100, reconcile_status: "ignored", holding_entity_id: "ent_bond", raw_description: "Buy 1" },
+      { txn_id: "b2", date: "2026-06-01", account_id: "acc_dm", direction: "credit", amount: 1200, units: 100, reconcile_status: "ignored", holding_entity_id: "ent_bond", raw_description: "Buy 2" },
+      { txn_id: "s1", date: "2026-09-01", account_id: "acc_dm", direction: "debit", amount: 2250, units: 150, reconcile_status: "ignored", holding_entity_id: "ent_bond", raw_description: "Sell 150" },
+    ],
+  });
+  // Sold 150 @ ₹15 = ₹2250: 100 from b1 @ ₹10 (LTCG +₹500) + 50 from b2 @ ₹12 (STCG +₹150)
+  assert.equal(hs.totalUnits, 50);
+  assert.equal(hs.fifoLTCG, 500);
+  assert.equal(hs.fifoSTCG, 150);
+  assert.equal(hs.fifoRealizedGain, 650);
+  assert.equal(hs.fifoOpenLots.length, 1);
+  assert.equal(hs.fifoOpenLots[0].costBasis, 600);
+  assert.equal(hs.totalInvested, 600);
+
+  // Notices, cycle advance, leap year & ICS
+  assert.equal(advanceCycleDateISO("2026-01-31", { frequency: "Monthly" }), "2026-02-28");
+  assert.equal(advanceCycleDateISO("2026-03-15", { frequency: "Annual" }), "2027-03-15");
+  assert.equal(advanceCycleDateISO("2026-03-15", { intervalMonths: 6 }), "2026-09-15");
+  assert.equal(nextAnnualDateISO("2000-02-29", "2026-03-01"), "2027-02-28");
+  assert.equal(nextMonthlyDayISO(31, "2026-02-01"), "2026-02-28");
+
+  const notices = computeUpcomingNoticesFromData({
+    today: "2026-12-20",
+    windowDays: 45,
+    people: [{
+      person_id: "ent_pol", name: "Health Policy", status: "active", blueprint_id: "bp_notice",
+      properties: JSON.stringify({ next_due_date: "2026-12-30", frequency: "Annual", expected_amount: 18000 }),
+    }],
+    accounts: [],
+    parseEntityProps: (p) => JSON.parse(p.properties || "{}"),
+    inferEntityBlueprintId: (p) => p.blueprint_id,
+    getBlueprintObj: () => ({ name: "Policy", fieldsArr: [] }),
+    isPersonEntity: () => false,
+    inferAccountBlueprintId: () => "bp_savings",
+  });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].advanceField, "next_due_date");
+  assert.equal(notices[0].nextCycleDate, "2027-12-30");
+  const ics = buildIcsContent(notices[0], "2026-12-20", "2026-12-20T00:00:00.000Z");
+  assert.match(ics, /RRULE:FREQ=YEARLY/);
+  assert.match(ics, /BEGIN:VALARM/);
+
+  // Importers
+  assert.deepEqual(parseCSVText('a,"b,c",d\r\n1,"2""3",4'), [["a", "b,c", "d"], ["1", '2"3', "4"]]);
+  assert.equal(normalizeStmtDate("05-Mar-26"), "2026-03-05");
+  assert.equal(normalizeStmtDate("31/12/2025"), "2025-12-31");
+  const timed = assignStatementTimes([{ date: "2026-12-01" }, { date: "2026-12-01" }]);
+  assert.equal(timed[0].time, "00:01");
+  assert.equal(timed[1].time, "00:02");
+
+  // P3-7: Demo attachment >45 KB rejects instead of silently truncating
+  const origFR = globalThis.FileReader;
+  globalThis.FileReader = class {
+    readAsDataURL() {
+      this.result = "data:application/octet-stream;base64," + "A".repeat(70000);
+      this.onload();
+    }
+  };
+  try {
+    lsStore.clear();
+    const demo = new LocalDemoAdapter();
+    await demo.init();
+    await assert.rejects(() => demo.uploadAttachment("account", "acc_icici", { name: "big.pdf", type: "application/pdf" }), /45 KB/);
+  } finally {
+    globalThis.FileReader = origFR;
+  }
+});
+
 test("Static security, duplicate-function, CSP & version-stamp checks", () => {
   const appSrc = fs.readFileSync(path.join(ROOT, "app.js"), "utf8");
   const htmlSrc = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  const swSrc = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
 
   assert.equal([...appSrc.matchAll(/^(?:async\s+)?function\s+renderPeople\s*\(/gm)].length, 1);
   assert.equal([...appSrc.matchAll(/^(?:async\s+)?function\s+openEditAccountDrawer\s*\(/gm)].length, 1);
@@ -338,12 +449,15 @@ test("Static security, duplicate-function, CSP & version-stamp checks", () => {
   assert.equal(safeUrl("data:text/html;base64,PHNjcmlwdD4="), "");
   assert.equal(safeUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
 
-  // CSP & synchronized ?v=N cache-bust stamps
+  // CSP & synchronized ?v=N cache-bust stamps across index.html, app.js (adapters+domain), and sw.js
   assert.match(htmlSrc, /http-equiv="Content-Security-Policy"/);
+  const swVer = swSrc.match(/const CACHE_VERSION = "v(\d+)";/)?.[1];
+  assert.ok(swVer, "sw.js must define CACHE_VERSION");
   const versions = [
     ...htmlSrc.matchAll(/\?v=(\d+)/g),
-    ...appSrc.matchAll(/from "\.\/adapters\/[^"]+\?v=(\d+)"/g),
+    ...appSrc.matchAll(/from "\.\/(?:adapters|domain)\/[^"]+\?v=(\d+)"/g),
   ].map((m) => m[1]);
-  assert.equal(versions.length, 5, "Expected 5 ?v=N stamps (2 in index.html, 3 in app.js)");
+  versions.push(swVer);
+  assert.equal(versions.length, 9, "Expected 9 version stamps (2 index.html, 6 app.js, 1 sw.js)");
   assert.equal(new Set(versions).size, 1, `Mismatched ?v=N versions: ${versions.join(",")}`);
 });

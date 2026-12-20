@@ -3,6 +3,7 @@ import {
   isIOUOwner, iouSignedAmount,
   getMissingBlueprints, getMissingInstitutions, normalizeAccountRecord, findDuplicateAccount, applyAccountMerge,
   findAccountReferences, findPersonReferences, findBlueprintReferences, unlinkDeletedTxns,
+  propagatePersonRename, propagateCategoryRename,
   uid, todayISO, nowISO,
 } from "./storage.js";
 
@@ -243,11 +244,7 @@ export class LocalDemoAdapter {
     const rows = readTab("Accounts");
     const idx = rows.findIndex((a) => a.account_id === accountId);
     if (idx < 0) return null;
-    const nextPatch = { ...patch };
-    if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
-      nextPatch.properties = JSON.stringify(nextPatch.properties);
-    }
-    rows[idx] = { ...rows[idx], ...nextPatch };
+    rows[idx] = normalizeAccountRecord({ ...rows[idx], ...patch }, accountId);
     writeTab("Accounts", rows);
     return rows[idx];
   }
@@ -502,12 +499,18 @@ export class LocalDemoAdapter {
     const rows = readTab("People");
     const idx = rows.findIndex((p) => p.person_id === personId);
     if (idx < 0) return null;
+    const oldName = rows[idx].name;
     const nextPatch = { ...patch };
     if (typeof nextPatch.properties === "object" && nextPatch.properties !== null) {
       nextPatch.properties = JSON.stringify(nextPatch.properties);
     }
     rows[idx] = { ...rows[idx], ...nextPatch };
     writeTab("People", rows);
+    if (nextPatch.name !== undefined && String(nextPatch.name).trim().toLowerCase() !== String(oldName || "").trim().toLowerCase()) {
+      const prop = propagatePersonRename({ splits: readTab("ExpenseSplits"), accounts: readTab("Accounts") }, oldName, nextPatch.name);
+      if (prop.splitsChanged) writeTab("ExpenseSplits", prop.splits);
+      if (prop.accountsChanged) writeTab("Accounts", prop.accounts);
+    }
     return rows[idx];
   }
   async deletePerson(personId) {
@@ -657,8 +660,14 @@ export class LocalDemoAdapter {
     const rows = readTab("Categories");
     const idx = rows.findIndex((c) => c.category_id === categoryId);
     if (idx < 0) return null;
-    rows[idx] = { ...rows[idx], ...patch };
+    const prev = rows[idx];
+    rows[idx] = { ...prev, ...patch };
     writeTab("Categories", rows);
+    if (patch.name !== undefined && String(patch.name).trim().toLowerCase() !== String(prev.name || "").trim().toLowerCase()) {
+      const parentName = prev.parent_id ? (rows.find((r) => r.category_id === prev.parent_id)?.name || "") : "";
+      const prop = propagateCategoryRename(readTab("ExpenseSplits"), { oldName: prev.name, newName: patch.name, isSubcategory: Boolean(prev.parent_id), parentName });
+      if (prop.changed) writeTab("ExpenseSplits", prop.splits);
+    }
     return rows[idx];
   }
 
@@ -696,10 +705,14 @@ export class LocalDemoAdapter {
       r.onload = () => res(r.result);
       r.readAsDataURL(file);
     });
+    const dataStr = String(dataUrl);
+    if (dataStr.length > 60000) {
+      throw new Error("Demo Mode supports attachments up to ~45 KB — connect Google Sheet/Drive for full file storage.");
+    }
     const row = {
       attachment_id: uid("att"), parent_type: parentType, parent_id: parentId,
       file_name: file.name, mime_type: file.type || "application/octet-stream",
-      drive_file_id: "demo_local", drive_url: String(dataUrl).slice(0, 60000), uploaded_at: nowISO(),
+      drive_file_id: "demo_local", drive_url: dataStr, uploaded_at: nowISO(),
     };
     rows.unshift(row);
     writeTab("Attachments", rows);

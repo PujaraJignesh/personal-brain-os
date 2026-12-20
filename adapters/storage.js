@@ -409,12 +409,31 @@ export function nowISO() {
   return new Date().toISOString();
 }
 
+export function syncAccountFlatAndProps(acc = {}) {
+  let props = {};
+  if (typeof acc.properties === "object" && acc.properties !== null) {
+    props = { ...acc.properties };
+  } else if (acc.properties) {
+    try {
+      const parsed = JSON.parse(acc.properties);
+      if (parsed && typeof parsed === "object") props = parsed;
+    } catch {}
+  }
+  const creditLimit = acc.credit_limit !== undefined && acc.credit_limit !== "" ? Number(acc.credit_limit) : (props.credit_limit !== undefined && props.credit_limit !== "" ? Number(props.credit_limit) : 0);
+  const billingDay = acc.billing_day !== undefined && acc.billing_day !== "" ? acc.billing_day : (props.billing_day ?? "");
+  const dueDay = acc.due_day !== undefined && acc.due_day !== "" ? acc.due_day : (props.due_day ?? "");
+  const accountRef = acc.account_ref !== undefined && acc.account_ref !== "" ? String(acc.account_ref) : String(props.last4 || props.account_no || props.loan_no || props.bo_id || props.scheme_id || props.wallet_id || "");
+  if (creditLimit > 0) props.credit_limit = creditLimit;
+  if (billingDay !== "") props.billing_day = billingDay;
+  if (dueDay !== "") props.due_day = dueDay;
+  return { creditLimit, billingDay, dueDay, accountRef, props };
+}
+
 export function normalizeAccountRecord(acc = {}, fallbackId = "") {
   const blueprint_id = acc.blueprint_id || accountBlueprintFromType(acc.type || "bank");
   const type = acc.type || accountTypeFromBlueprint(blueprint_id);
-  const propsStr = typeof acc.properties === "object" && acc.properties !== null
-    ? JSON.stringify(acc.properties)
-    : (acc.properties || "");
+  const synced = syncAccountFlatAndProps(acc);
+  const propsStr = Object.keys(synced.props).length ? JSON.stringify(synced.props) : "";
   return {
     account_id: acc.account_id || fallbackId || uid("acc"),
     name: String(acc.name || "").trim(),
@@ -422,9 +441,9 @@ export function normalizeAccountRecord(acc = {}, fallbackId = "") {
     opening_balance: Number(acc.opening_balance || 0),
     currency: acc.currency || "INR",
     status: acc.status || "active",
-    credit_limit: Number(acc.credit_limit || 0),
-    billing_day: acc.billing_day ?? "",
-    due_day: acc.due_day ?? "",
+    credit_limit: synced.creditLimit,
+    billing_day: synced.billingDay,
+    due_day: synced.dueDay,
     checkin_cadence: acc.checkin_cadence || "off",
     owner_person: acc.owner_person || "Self",
     exclude_net_worth: acc.exclude_net_worth ? "true" : "",
@@ -436,7 +455,7 @@ export function normalizeAccountRecord(acc = {}, fallbackId = "") {
     interest_rate: acc.interest_rate ?? "",
     payout_freq: acc.payout_freq || "",
     payout_account_id: acc.payout_account_id || "",
-    account_ref: acc.account_ref || "",
+    account_ref: synced.accountRef,
     details: acc.details || "",
     provider: acc.provider || "",
     interest_type: acc.interest_type || "",
@@ -626,6 +645,54 @@ export function findBlueprintReferences(data = {}, blueprintId) {
   }).length;
   if (svcBps) refs.push(`${svcBps} parent blueprint service list(s)`);
   return refs;
+}
+
+export function propagatePersonRename(data = {}, oldName, newName) {
+  const oldKey = String(oldName || "").trim().toLowerCase();
+  const next = String(newName || "").trim();
+  if (!oldKey || !next || oldKey === next.toLowerCase()) {
+    return { splits: data.splits || [], accounts: data.accounts || [], splitsChanged: false, accountsChanged: false };
+  }
+  let splitsChanged = false;
+  const splits = (data.splits || []).map((s) => {
+    if (String(s.person || "").trim().toLowerCase() === oldKey) {
+      splitsChanged = true;
+      return { ...s, person: next };
+    }
+    return s;
+  });
+  let accountsChanged = false;
+  const accounts = (data.accounts || []).map((a) => {
+    if (String(a.owner_person || "").trim().toLowerCase() === oldKey) {
+      accountsChanged = true;
+      return { ...a, owner_person: next };
+    }
+    return a;
+  });
+  return { splits, accounts, splitsChanged, accountsChanged };
+}
+
+export function propagateCategoryRename(splits = [], { oldName, newName, isSubcategory = false, parentName = "" } = {}) {
+  const oldKey = String(oldName || "").trim().toLowerCase();
+  const next = String(newName || "").trim();
+  const pKey = String(parentName || "").trim().toLowerCase();
+  if (!oldKey || !next || oldKey === next.toLowerCase()) {
+    return { splits, changed: false };
+  }
+  let changed = false;
+  const updated = splits.map((s) => {
+    if (isSubcategory) {
+      if ((!pKey || String(s.category || "").trim().toLowerCase() === pKey) && String(s.subcategory || "").trim().toLowerCase() === oldKey) {
+        changed = true;
+        return { ...s, subcategory: next };
+      }
+    } else if (String(s.category || "").trim().toLowerCase() === oldKey) {
+      changed = true;
+      return { ...s, category: next };
+    }
+    return s;
+  });
+  return { splits: updated, changed };
 }
 
 export function getMissingBlueprints(existingRows = []) {

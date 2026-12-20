@@ -2,6 +2,17 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v66` — 2026-12-20 (`?v=66`, Sprint 4 Modularization, FIFO Lots, Offline PWA & Polish)
+- **Modularization (P1-11):** Extracted pure, zero-DOM `domain/notices.js`, `domain/holdings.js`, and `domain/importers.js` from `app.js` (~370 net lines removed); added `reloadTabs()` for fast partial-tab refreshes (used by Focus quick capture & Notice renew).
+- **FIFO Tax Lots & Precision (P1-7):** Upgraded `computeHoldingStatsFromData()` to keep unrounded internal unit/price precision and compute FIFO realized sales (`fifoSTCG` / `fifoLTCG` at >365 days), open FIFO lots, and FIFO cost basis; displayed in Holding detail drawer.
+- **Safer Writes (P1-3):** `saveTxnSplitsAndCounterparts()` now creates/saves new splits & counterparts **before** removing old synthetic peers.
+- **Canonical Sync & Rename Propagation (P1-9, P1-10):** Added `syncAccountFlatAndProps()` (called in `normalizeAccountRecord` & `updateAccount`), `propagatePersonRename()`, and `propagateCategoryRename()` in `storage.js` + both adapters.
+- **Offline PWA Shell (P2-1):** Added `sw.js` Service Worker (network-first HTML navigation, cache-first local shell, never intercepts external Google APIs/CDNs) and registered it on `http:`/`https:` origins.
+- **Notice Quick Actions (P2-2):** Added **✓ Renew** (advances `next_due_date` / `next_service_due` by 1 cycle) and **+ Log** (opens pre-filled transaction drawer) on Focus 45-day Upcoming Notices.
+- **Duplicate UX (P2-9):** Added inline duplicate warning banner with **Open Existing Account** button inside `openAccountFormDrawer()`.
+- **Release Tooling & Demo Guard (P3-6, P3-7):** Added `scripts/bump-version.mjs` to bump `?v=N` across `index.html`, `app.js`, and `sw.js` atomically; Demo Mode `uploadAttachment()` now rejects files >~45 KB with a clear error instead of silently truncating.
+- **Tests & CI:** Expanded `tests/pbos.test.mjs` to **7/7** suites (covering FIFO lots, notices/ICS, importers, sync, rename propagation, Demo attachment guard, and 9 synchronized version stamps); updated `.github/workflows/ci.yml` to syntax-check all 9 JS files.
+
 ## `v65` — 2026-12-20 (`?v=65`, Sprint 2 Tests, CI & Security Baseline)
 - **Tests & CI (P3-1):** Added zero-dependency `tests/pbos.test.mjs` (`node --test`, 6 suites covering schema/catalog, adapter parity, demo hygiene, duplicate/merge/guards, lossless restore helpers, mocked `GoogleSheetsAdapter` safety/typing/auth, and static security/CSP/`?v=N` checks) plus `.github/workflows/ci.yml` running syntax checks, tests, and markdown link validation.
 - **Security (P3-2 / SEC-01):** `GoogleSheetsAdapter` now keeps OAuth bearer tokens strictly **in memory** and purges any legacy `pbos_google_token*` keys from `localStorage`.

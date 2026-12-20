@@ -1,7 +1,7 @@
 # 07 — Testing & QA Strategy
 
 ## 1. Current State (Honest Baseline)
-- **Automated tests inside repository:** **`tests/pbos.test.mjs`** (`node --test`, zero npm dependencies, `6/6` suites passing) run automatically on push/PR via **`.github/workflows/ci.yml`** alongside `node --check` and markdown link checks.
+- **Automated tests inside repository:** **`tests/pbos.test.mjs`** (`node --test`, zero npm dependencies, `7/7` suites passing) run automatically on push/PR via **`.github/workflows/ci.yml`** alongside `node --check` (all 9 JS files) and markdown link checks.
 - **Ad-hoc external verification run during development:**
   - `node --check` syntax validation on `adapters/storage.js`, `adapters/local_demo.js`, `adapters/google_sheets.js`, `app.js`.
   - Temporary scratch smoke script (`verify_pbos.mjs`, outside repo) testing `formatAccountDisplayName`, `DEFAULT_BLUEPRINTS`, `DEFAULT_INSTITUTIONS`, `LocalDemoAdapter` duplicate blocking, multi-account under one Customer ID, `mergeAccount`, and idempotent seed deltas.

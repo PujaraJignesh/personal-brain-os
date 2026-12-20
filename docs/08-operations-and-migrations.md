@@ -10,10 +10,8 @@ Open `http://127.0.0.1:8765`. Boots in **Local Demo Mode** (`localStorage` prefi
 ## 2. Deployment (GitHub Pages)
 - Static files served directly from the `main` branch (`no build step`).
 - **Pre-push checklist:**
-  1. Bump `?v=N` cache-bust string across **all 5 locations**:
-     - `index.html`: `./styles.css?v=N` and `./app.js?v=N`
-     - `app.js`: imports for `storage.js`, `local_demo.js`, and `google_sheets.js`
-  2. Run syntax checks: `node --check` on `adapters/storage.js`, `adapters/local_demo.js`, `adapters/google_sheets.js`, `app.js`.
+  1. Run `node scripts/bump-version.mjs` to bump `?v=N` atomically across all **9** stamps (`index.html`, `app.js`, and `sw.js`).
+  2. Run syntax checks (`node --check` on all 9 JS files) and `node --test tests/pbos.test.mjs`.
   3. Confirm no secrets, personal IDs, or real financial figures in `git diff`.
   4. Push to `origin/main` using the repository owner's GitHub account.
   5. Hard-refresh the deployed browser tab (`Ctrl+Shift+R`) and verify `Storage` status + version query string in DevTools Network tab.

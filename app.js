@@ -2,11 +2,23 @@ import {
   PRIORITIES, DOMAINS, EXPENSE_CATEGORIES, NEED_TIERS, SPLIT_OWNERS, isIOUOwner, iouSignedAmount,
   TXN_TYPES, CHECKIN_CADENCES, DEFAULT_TAG_GROUPS, DEFAULT_BLUEPRINTS, ACCOUNT_ASSET_CLASSES, ACCOUNT_PURPOSES,
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
-  accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName,
+  accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=65";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=65";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=65";
+} from "./adapters/storage.js?v=66";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=66";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=66";
+import {
+  addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
+  computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
+  downloadIcsEvent as downloadIcsEventPure,
+} from "./domain/notices.js?v=66";
+import {
+  isHoldingEntity as isHoldingEntityPure,
+  computeHoldingStatsFromData,
+} from "./domain/holdings.js?v=66";
+import {
+  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages,
+} from "./domain/importers.js?v=66";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -199,6 +211,28 @@ async function loadAll() {
   render();
 }
 
+async function reloadTabs(tabNames = []) {
+  const loaders = {
+    inbox: () => state.adapter.listInbox().then((v) => { state.inbox = v; }),
+    tasks: () => state.adapter.listTasks().then((v) => { state.tasks = v; }),
+    accounts: () => state.adapter.listAccounts().then((v) => { state.accounts = v; }),
+    txns: () => state.adapter.listBankTransactions().then((v) => { state.txns = v; }),
+    splits: () => state.adapter.listExpenseSplits().then((v) => { state.splits = v; }),
+    people: () => state.adapter.listPeople().then((v) => { state.people = v; }),
+    groups: () => state.adapter.listGroups().then((v) => { state.groups = v; }),
+    categories: () => state.adapter.listCategories().then((v) => { state.categories = v; }),
+    tagGroups: () => state.adapter.listTagGroups().then((v) => { state.tagGroups = v; }),
+    checkpoints: () => state.adapter.listCheckpoints().then((v) => { state.checkpoints = v; }),
+    attachments: () => state.adapter.listAttachments().then((v) => { state.attachments = v; }),
+    meta: () => state.adapter.listMeta().then((v) => { state.meta = v; }),
+    goals: () => (state.adapter.listGoals ? state.adapter.listGoals() : Promise.resolve([])).then((v) => { state.goals = v || []; }),
+    blueprints: () => (state.adapter.listBlueprints ? state.adapter.listBlueprints() : Promise.resolve([])).then((v) => { state.blueprints = v || []; }),
+  };
+  await Promise.all(tabNames.filter((t) => loaders[t]).map((t) => loaders[t]()));
+  updateBadges();
+  render();
+}
+
 function getSysStateMap() {
   const row = state.meta.find((m) => m.key === "pbos_sys_state");
   if (!row || !row.value) return {};
@@ -211,6 +245,28 @@ async function saveSysStateEntry(sysId, entry) {
   else map[sysId] = entry;
   await state.adapter.setMeta("pbos_sys_state", JSON.stringify(map));
   state.meta = await state.adapter.listMeta();
+  updateBadges();
+  render();
+}
+
+async function reloadTabs(tabNames = []) {
+  const loaders = {
+    inbox: () => state.adapter.listInbox().then((v) => { state.inbox = v; }),
+    tasks: () => state.adapter.listTasks().then((v) => { state.tasks = v; }),
+    accounts: () => state.adapter.listAccounts().then((v) => { state.accounts = v; }),
+    txns: () => state.adapter.listBankTransactions().then((v) => { state.txns = v; }),
+    splits: () => state.adapter.listExpenseSplits().then((v) => { state.splits = v; }),
+    people: () => state.adapter.listPeople().then((v) => { state.people = v; }),
+    groups: () => state.adapter.listGroups().then((v) => { state.groups = v; }),
+    categories: () => state.adapter.listCategories().then((v) => { state.categories = v; }),
+    tagGroups: () => state.adapter.listTagGroups().then((v) => { state.tagGroups = v; }),
+    checkpoints: () => state.adapter.listCheckpoints().then((v) => { state.checkpoints = v; }),
+    attachments: () => state.adapter.listAttachments().then((v) => { state.attachments = v; }),
+    meta: () => state.adapter.listMeta().then((v) => { state.meta = v; }),
+    goals: () => (state.adapter.listGoals ? state.adapter.listGoals() : Promise.resolve([])).then((v) => { state.goals = v || []; }),
+    blueprints: () => (state.adapter.listBlueprints ? state.adapter.listBlueprints() : Promise.resolve([])).then((v) => { state.blueprints = v || []; }),
+  };
+  await Promise.all(tabNames.filter((t) => loaders[t]).map((t) => loaders[t]()));
   updateBadges();
   render();
 }
@@ -550,6 +606,8 @@ function renderFocus(root) {
                     <div class="muted" style="font-size:12px;">${esc(n.date)} · ${esc(n.categoryLabel)}${n.detail ? ` · ${esc(n.detail)}` : ""}</div>
                   </td>
                   <td style="text-align:right;white-space:nowrap;">
+                    ${n.advanceField && n.nextCycleDate ? `<button class="btn btn-primary btn-sm" data-renew-notice="${esc(n.id)}" title="Advance due date to ${esc(n.nextCycleDate)}">✓ Renew</button>` : ""}
+                    ${n.expectedAmount || n.entityId ? `<button class="btn btn-ghost btn-sm" data-log-notice="${esc(n.id)}">+ Log</button>` : ""}
                     <a class="btn btn-outline btn-sm" href="${esc(buildGoogleCalendarUrl(n))}" target="_blank" rel="noopener">📅 Google Cal</a>
                     <button class="btn btn-ghost btn-sm" data-dl-ics="${esc(n.id)}">⬇ .ics</button>
                   </td>
@@ -579,12 +637,37 @@ function renderFocus(root) {
     if (!val) return;
     await state.adapter.addInbox(val, "focus");
     toast("Captured to Inbox");
-    await loadAll();
+    await reloadTabs(["inbox"]);
   };
   $("goAddTxn").onclick = () => openNewTxnDrawer();
   if ($("btnAddQuickNotice")) $("btnAddQuickNotice").onclick = () => openPeopleDrawer({ blueprint_id: "bp_notice" });
   if ($("btnAddQuickInv")) $("btnAddQuickInv").onclick = () => openPeopleDrawer({ blueprint_id: "bp_inventory" });
   const noticeMap = Object.fromEntries(notices.map((n) => [n.id, n]));
+  root.querySelectorAll("[data-renew-notice]").forEach((b) => {
+    b.onclick = async () => {
+      const n = noticeMap[b.dataset.renewNotice];
+      if (!n || !n.entityId || !n.advanceField || !n.nextCycleDate) return;
+      const ent = state.people.find((p) => p.person_id === n.entityId);
+      if (!ent) return;
+      b.disabled = true;
+      try {
+        const nextProps = { ...parseEntityProps(ent), [n.advanceField]: n.nextCycleDate };
+        await state.adapter.updatePerson(ent.person_id, { properties: nextProps });
+        toast(`Advanced "${n.title}" to ${n.nextCycleDate}`);
+        await reloadTabs(["people"]);
+      } catch (err) {
+        b.disabled = false;
+        toast(err?.message || "Could not advance date");
+      }
+    };
+  });
+  root.querySelectorAll("[data-log-notice]").forEach((b) => {
+    b.onclick = () => {
+      const n = noticeMap[b.dataset.logNotice];
+      if (!n) return;
+      openNewTxnDrawer(n.title, n.expectedAmount || "", null);
+    };
+  });
   root.querySelectorAll("[data-dl-ics]").forEach((b) => {
     b.onclick = () => { const n = noticeMap[b.dataset.dlIcs]; if (n) downloadIcsEvent(n); };
   });
@@ -1473,248 +1556,41 @@ function isFinanceCounterpartyEntity(p) {
   return !["bp_bank_rel", "bp_broker_rel", "bp_inventory", "bp_place", "bp_depository"].includes(bpId);
 }
 
-function addDaysISO(iso, days) {
-  const d = new Date(iso + "T00:00:00Z");
-  if (Number.isNaN(d.getTime())) return iso;
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-function nextAnnualDateISO(iso, today) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return "";
-  const curY = Number(today.slice(0, 4));
-  const mmdd = iso.slice(5);
-  const make = (y) => {
-    if (mmdd === "02-29") {
-      const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-      return `${y}-02-${leap ? "29" : "28"}`;
-    }
-    return `${y}-${mmdd}`;
-  };
-  let cand = make(curY);
-  if (cand < today) cand = make(curY + 1);
-  return cand;
-}
-
-function nextMonthlyDayISO(dayNum, today) {
-  const d = Number(dayNum);
-  if (!Number.isFinite(d) || d < 1 || d > 31) return "";
-  const [y0, m0] = today.split("-").map(Number);
-  const clamp = (y, m) => {
-    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const dd = Math.min(d, last);
-    return `${y}-${String(m).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
-  };
-  let cand = clamp(y0, m0);
-  if (cand < today) {
-    const ny = m0 === 12 ? y0 + 1 : y0;
-    const nm = m0 === 12 ? 1 : m0 + 1;
-    cand = clamp(ny, nm);
-  }
-  return cand;
-}
-
-function diffDaysISO(targetIso, today) {
-  const a = new Date(today + "T00:00:00Z");
-  const b = new Date(targetIso + "T00:00:00Z");
-  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return 9999;
-  return Math.round((b - a) / 86400000);
-}
-
 function computeUpcomingNotices(windowDays = 45) {
-  const today = todayISO();
-  const out = [];
-  const push = (item) => {
-    if (!item.date || !/^\d{4}-\d{2}-\d{2}$/.test(item.date)) return;
-    const daysAway = diffDaysISO(item.date, today);
-    const maxLookback = item.annual ? 0 : -30;
-    const win = Math.max(windowDays, Number(item.remindDays || 0));
-    if (daysAway >= maxLookback && daysAway <= win) {
-      out.push({ ...item, daysAway });
-    }
-  };
-
-  state.people.filter((p) => (p.status || "active") !== "archived").forEach((p) => {
-    const pr = parseEntityProps(p);
-    const bpId = inferEntityBlueprintId(p);
-    const bp = getBlueprintObj(bpId);
-    const bday = pr.birthday || p.important_date;
-    if (bday && isPersonEntity(p)) {
-      const next = nextAnnualDateISO(bday, today);
-      push({ id: `nt_bday_${p.person_id}`, icon: "🎂", title: `${p.name} — ${p.relationship || "Birthday / Date"}`, categoryLabel: "Birthday / Important Date", date: next, annual: true, remindDays: 7, entityId: p.person_id, detail: `Since ${bday.slice(0, 4)}` });
-    }
-    if (pr.warranty_end) {
-      push({ id: `nt_war_${p.person_id}`, icon: "🛡", title: `${p.name} Warranty Expiry`, categoryLabel: "Warranty", date: pr.warranty_end, remindDays: 30, entityId: p.person_id, detail: [pr.brand, pr.model].filter(Boolean).join(" ") });
-    }
-    if (pr.next_service_due) {
-      push({ id: `nt_srv_${p.person_id}`, icon: "🔧", title: `${p.name} Service Due`, categoryLabel: "Maintenance / Service", date: pr.next_service_due, remindDays: 14, entityId: p.person_id, detail: pr.location || "" });
-    }
-    if (pr.next_due_date) {
-      push({ id: `nt_due_${p.person_id}`, icon: "🔔", title: `${p.name}`, categoryLabel: pr.notice_kind || bp?.name || "Upcoming Expense / Renewal", date: pr.next_due_date, annual: pr.frequency === "Annual", remindDays: 30, entityId: p.person_id, detail: pr.expected_amount ? fmtINR(pr.expected_amount) : "" });
-    }
-    if (pr.maturity_date && !pr.next_due_date) {
-      push({ id: `nt_mat_${p.person_id}`, icon: "💰", title: `${p.name} Maturity`, categoryLabel: "Investment Maturity", date: pr.maturity_date, remindDays: 30, entityId: p.person_id, detail: pr.purchase_value ? fmtINR(pr.purchase_value) : "" });
-    }
-    (bp?.fieldsArr || []).forEach((f) => {
-      if (f.type === "date" && pr[f.key] && !["birthday", "warranty_end", "next_service_due", "next_due_date", "maturity_date"].includes(f.key)) {
-        const dt = f.annual ? nextAnnualDateISO(pr[f.key], today) : pr[f.key];
-        push({ id: `nt_fld_${p.person_id}_${f.key}`, icon: bp?.icon || "📅", title: `${p.name} — ${f.label}`, categoryLabel: bp?.name || "Entity Date", date: dt, annual: Boolean(f.annual), remindDays: Number(f.remind_days || 15), entityId: p.person_id, detail: "" });
-      }
-    });
+  return computeUpcomingNoticesFromData({
+    people: state.people,
+    accounts: state.accounts,
+    today: todayISO(),
+    windowDays,
+    parseEntityProps,
+    inferEntityBlueprintId,
+    getBlueprintObj,
+    isPersonEntity,
+    inferAccountBlueprintId,
+    fmtINR,
   });
-
-  state.accounts.filter((a) => (a.status || "active") !== "closed").forEach((a) => {
-    const ap = parseEntityProps(a);
-    const dueD = a.due_day || ap.due_day;
-    if (dueD && (a.type === "credit_card" || inferAccountBlueprintId(a) === "bp_credit_card")) {
-      const next = nextMonthlyDayISO(dueD, today);
-      push({ id: `nt_cc_${a.account_id}`, icon: "💳", title: `${a.name} Bill Due`, categoryLabel: "Credit Card Due", date: next, remindDays: 7, accountId: a.account_id, detail: `Due day ${dueD}` });
-    }
-    if (ap.emi_day) {
-      const next = nextMonthlyDayISO(ap.emi_day, today);
-      push({ id: `nt_emi_${a.account_id}`, icon: "🏠", title: `${a.name} EMI Due`, categoryLabel: "Loan EMI", date: next, remindDays: 5, accountId: a.account_id, detail: ap.emi_amount ? fmtINR(ap.emi_amount) : "" });
-    }
-    if (ap.renewal_date) {
-      push({ id: `nt_ren_${a.account_id}`, icon: "💳", title: `${a.name} Renewal / Fee`, categoryLabel: "Card Renewal", date: ap.renewal_date, remindDays: 15, accountId: a.account_id, detail: "" });
-    }
-    if (a.maturity_date) {
-      push({ id: `nt_amat_${a.account_id}`, icon: "💰", title: `${a.name} Maturity`, categoryLabel: "Account Maturity", date: a.maturity_date, remindDays: 30, accountId: a.account_id, detail: "" });
-    }
-  });
-
-  return out.sort((a, b) => a.daysAway - b.daysAway || a.date.localeCompare(b.date));
 }
 
 function buildGoogleCalendarUrl(notice) {
-  const start = String(notice.date || todayISO()).replace(/-/g, "");
-  const end = addDaysISO(notice.date || todayISO(), 1).replace(/-/g, "");
-  const params = new URLSearchParams({
-    action: "TEMPLATE",
-    text: notice.title || "Brain OS Reminder",
-    dates: `${start}/${end}`,
-    details: [notice.categoryLabel, notice.detail, "Added from Personal Brain OS"].filter(Boolean).join(" — "),
-  });
-  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  return buildGoogleCalendarUrlPure(notice, todayISO());
 }
 
 function downloadIcsEvent(notice) {
-  const start = String(notice.date || todayISO()).replace(/-/g, "");
-  const end = addDaysISO(notice.date || todayISO(), 1).replace(/-/g, "");
-  const escIcs = (v) => String(v || "").replace(/[\\,;]/g, (m) => "\\" + m).replace(/\r?\n/g, "\\n");
-  const lines = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//Personal Brain OS//Notices//EN",
-    "BEGIN:VEVENT",
-    `UID:${notice.id || Date.now()}@personalbrainos`,
-    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`,
-    `DTSTART;VALUE=DATE:${start}`,
-    `DTEND;VALUE=DATE:${end}`,
-    `SUMMARY:${escIcs(notice.title)}`,
-    `DESCRIPTION:${escIcs([notice.categoryLabel, notice.detail].filter(Boolean).join(" — "))}`,
-    ...(notice.annual ? ["RRULE:FREQ=YEARLY"] : []),
-    "BEGIN:VALARM",
-    "ACTION:DISPLAY",
-    `DESCRIPTION:${escIcs(notice.title)}`,
-    `TRIGGER:-P${Math.max(1, Number(notice.remindDays || 7))}D`,
-    "END:VALARM",
-    "END:VEVENT",
-    "END:VCALENDAR",
-  ];
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" }));
-  a.download = `${String(notice.title || "reminder").replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.ics`;
-  a.click();
+  return downloadIcsEventPure(notice, todayISO());
 }
 
 function isHoldingEntity(p) {
-  const pr = parseEntityProps(p);
-  return pr.is_holding === "true" || pr.is_holding === true || Boolean(pr.purchase_value || pr.maturity_date || pr.asset_class);
+  return isHoldingEntityPure(p, parseEntityProps);
 }
 
 function computeHoldingStats(entityId) {
-  const p = state.people.find((x) => x.person_id === entityId);
-  const pr = parseEntityProps(p);
-  const accTypeMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.type]));
-  const isCustodyType = (t) => ["investment", "demat", "fd", "rd", "tax_asset"].includes(t);
-  const lots = [];
-  const splitTxns = new Set();
-  let fees = 0;
-  let realizedReturn = 0;
-
-  state.splits.forEach((s) => {
-    if (s.holding_entity_id !== entityId) return;
-    if (s.owner === "xfer") return; // Tracked on the custody transfer counterpart row
-    const t = state.txns.find((x) => x.txn_id === s.txn_id);
-    if (s.owner === "holding_fee") {
-      const fAmt = Number(s.amount || 0);
-      fees += fAmt;
-      lots.push({ date: s.date, amount: fAmt, units: 0, kind: "Fee", isBuy: false, desc: s.title, txn_id: s.txn_id });
-      splitTxns.add(s.txn_id);
-      return;
-    }
-    if (t && (t.type === "income" || t.direction === "credit")) {
-      const rAmt = Number(s.amount || 0) + Number(s.tds_amount || 0);
-      realizedReturn += rAmt;
-      lots.push({ date: s.date, amount: rAmt, units: 0, kind: rAmt >= 0 ? "Income / Gain" : "Loss", isBuy: false, desc: s.title, txn_id: s.txn_id });
-      splitTxns.add(s.txn_id);
-      return;
-    }
-    lots.push({ date: s.date, amount: Number(s.amount || 0), units: Number(s.units || 0), kind: "Buy", isBuy: true, desc: s.title, txn_id: s.txn_id });
-    splitTxns.add(s.txn_id);
+  return computeHoldingStatsFromData(entityId, {
+    people: state.people,
+    accounts: state.accounts,
+    txns: state.txns,
+    splits: state.splits,
+    parseEntityProps,
   });
-
-  state.txns.forEach((t) => {
-    if (t.holding_entity_id !== entityId || t.type === "tds_credit") return;
-    const peer = t.transfer_ref ? state.txns.find((o) => o.txn_id === t.transfer_ref) : null;
-    // If legacy data tagged both legs of a transfer pair, skip the non-custody leg (or debit leg if tied)
-    if (peer && peer.holding_entity_id === entityId) {
-      const tCust = isCustodyType(accTypeMap[t.account_id]);
-      const pCust = isCustodyType(accTypeMap[peer.account_id]);
-      if (!tCust && pCust) return;
-      if (tCust === pCust && t.direction === "debit") return;
-    }
-    if (t.reconcile_status === "ignored" || t.source === "split_xfer" || t.transfer_ref) {
-      // Custody account leg: credit = units entering custody (Buy), debit = units leaving custody (Sell)
-      const isBuy = t.direction === "credit";
-      lots.push({ date: t.date, amount: Number(t.amount || 0), units: Number(t.units || 0), kind: isBuy ? "Buy" : "Sell", isBuy, desc: t.raw_description, txn_id: t.transfer_ref || t.txn_id });
-    } else if (!splitTxns.has(t.txn_id)) {
-      const isBuy = t.direction === "debit";
-      lots.push({ date: t.date, amount: Number(t.amount || 0), units: Number(t.units || 0), kind: isBuy ? "Buy" : "Sell", isBuy, desc: t.raw_description, txn_id: t.txn_id });
-    }
-  });
-
-  lots.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-  let boughtUnits = 0, boughtAmt = 0, netUnits = 0, netInvested = 0;
-  lots.forEach((l) => {
-    if (l.kind === "Buy") {
-      boughtUnits += l.units;
-      boughtAmt += l.amount;
-      netUnits += l.units;
-      netInvested += l.amount;
-    } else if (l.kind === "Sell") {
-      netUnits -= l.units;
-      netInvested -= l.amount;
-    }
-  });
-  const avgPrice = boughtUnits > 0 ? Math.round((boughtAmt / boughtUnits) * 100) / 100 : 0;
-  const currentNav = Number(pr.current_nav || 0);
-  const fallbackVal = boughtUnits > 0 || netInvested > 0
-    ? Math.max(0, netUnits > 0 ? (Number(pr.current_value || 0) || netInvested) : 0)
-    : Number(pr.current_value || pr.purchase_value || 0);
-  const currentVal = currentNav > 0 && netUnits > 0 ? Math.round(netUnits * currentNav * 100) / 100 : fallbackVal;
-  const costBasis = boughtUnits > 0 && netUnits > 0
-    ? Math.round(avgPrice * netUnits * 100) / 100
-    : Math.max(0, netUnits > 0 || !lots.some((l) => l.kind === "Sell") ? (Number(pr.purchase_value || 0) || netInvested) : 0);
-  const unrealizedPnl = Math.round((currentVal - costBasis) * 100) / 100;
-  const netReturn = Math.round((realizedReturn + unrealizedPnl - fees) * 100) / 100;
-  return {
-    lots, totalUnits: Math.round(netUnits * 10000) / 10000, avgPrice, totalInvested: costBasis,
-    currentNav, currentVal, pnl: unrealizedPnl, unrealizedPnl,
-    fees: Math.round(fees * 100) / 100,
-    realizedReturn: Math.round(realizedReturn * 100) / 100,
-    netReturn,
-  };
 }
 
 function entityToDimItem(p) {
@@ -3710,6 +3586,7 @@ function openPersonDetailDrawer(personId) {
           <strong>Holdings, Lots &amp; Net Return (${stats.lots.length})</strong>
           <div>Units: <strong>${stats.totalUnits}</strong> · Avg Cost: <strong>${fmtINR(stats.avgPrice)}</strong> · Cost Basis: <strong>${fmtINR(stats.totalInvested)}</strong></div>
           <div>${stats.currentNav ? `NAV: ${fmtINR(stats.currentNav)} · ` : ""}Mkt/Val: <strong>${fmtINR(stats.currentVal)}</strong> · Returns/Gains: <strong>${stats.realizedReturn >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.realizedReturn))}</strong>${stats.fees ? ` · Fees: -${fmtINR(stats.fees)}` : ""} · Net Return: <strong style="color:${stats.netReturn >= 0 ? "var(--ok)" : "var(--over)"};">${stats.netReturn >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.netReturn))}</strong></div>
+          ${(stats.fifoRealizedSales?.length || stats.fifoOpenLots?.length) ? `<div class="muted" style="font-size:11.5px;">FIFO Lots Open: <strong>${stats.fifoOpenLots.length}</strong>${stats.fifoRealizedSales.length ? ` · FIFO Realized: <strong>${stats.fifoRealizedGain >= 0 ? "+" : "-"}${fmtINR(Math.abs(stats.fifoRealizedGain))}</strong> (STCG: ${fmtINR(stats.fifoSTCG)} · LTCG: ${fmtINR(stats.fifoLTCG)})` : ""}</div>` : ""}
           ${stats.lots.slice(-8).reverse().map((l) => `
             <div class="clickable" data-open-txn-ent="${esc(l.txn_id)}" style="display:flex;justify-content:space-between;font-size:11.5px;border-top:1px solid var(--rule);padding-top:4px;">
               <span>${esc(l.date)} · ${esc(l.kind)} ${l.units ? `${l.units}u` : ""}</span>
@@ -4145,10 +4022,8 @@ async function saveTxnSplitsAndCounterparts(targetTxn, rowTemplates) {
   const oldChildren = state.txns
     .filter((t) => t.transfer_ref === targetTxn.txn_id && (t.source === "split_xfer" || t.source === "split_tds"))
     .map((t) => t.txn_id);
-  if (oldChildren.length) {
-    await state.adapter.deleteBankTransactionsBatch(oldChildren);
-  }
-  // Fast path: 1 full-amount transfer split converts cleanly into a 1-to-1 Transfer pair
+
+  // Write new state & counterparts FIRST before removing old synthetic peers (P1-3 safer ordering)
   if (
     rowTemplates.length === 1 &&
     rowTemplates[0].owner === "xfer" &&
@@ -4159,7 +4034,6 @@ async function saveTxnSplitsAndCounterparts(targetTxn, rowTemplates) {
     const xType = r.transfer_type || "transfer";
     const label = xType === "cc_payment" ? "CC Bill Payment" : xType === "investment_purchase" ? "Investment Purchase" : "Transfer";
     const cpId = `txn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-    await state.adapter.saveTransactionSplits(targetTxn.txn_id, []);
     await state.adapter.addBankTransactionsBatch([{
       txn_id: cpId,
       date: targetTxn.date,
@@ -4182,6 +4056,8 @@ async function saveTxnSplitsAndCounterparts(targetTxn, rowTemplates) {
       holding_entity_id: "",
       units: "",
     });
+    await state.adapter.saveTransactionSplits(targetTxn.txn_id, []);
+    if (oldChildren.length) await state.adapter.deleteBankTransactionsBatch(oldChildren);
     return;
   }
 
@@ -4225,6 +4101,9 @@ async function saveTxnSplitsAndCounterparts(targetTxn, rowTemplates) {
   });
   if (childTxns.length) {
     await state.adapter.addBankTransactionsBatch(childTxns);
+  }
+  if (oldChildren.length) {
+    await state.adapter.deleteBankTransactionsBatch(oldChildren);
   }
 }
 
@@ -5127,6 +5006,7 @@ function openAccountFormDrawer(accountId = null, prefill = {}) {
         </div>
       </details>
 
+      <div id="acDupAlert"></div>
       <button class="btn btn-primary" id="acSave">${acc ? "Save Account" : "Add Account"}</button>
 
       ${acc ? `
@@ -5251,6 +5131,18 @@ function openAccountFormDrawer(accountId = null, prefill = {}) {
           details: draft.details,
           properties: JSON.stringify(p),
         };
+        if (!acc) {
+          const dup = findDuplicateAccount(state.accounts, payload);
+          if (dup) {
+            const box = $("acDupAlert");
+            if (box) {
+              box.innerHTML = `<div class="card" style="background:var(--bg);border:1px solid var(--over);padding:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;"><span>Account already exists: <strong>${esc(dup.name)}</strong></span><button type="button" class="btn btn-outline btn-sm" id="acOpenDupBtn">Open Existing Account</button></div>`;
+              if ($("acOpenDupBtn")) $("acOpenDupBtn").onclick = () => openAccountFormDrawer(dup.account_id);
+            }
+            toast(`Account already exists: ${dup.name}`);
+            return;
+          }
+        }
         if (acc) await state.adapter.updateAccount(acc.account_id, payload);
         else await state.adapter.addAccount(payload);
         closeDrawer();
@@ -6069,272 +5961,6 @@ function openSettleDrawer(person) {
   };
 }
 
-function parseCSVText(text) {
-  const rows = [];
-  let row = [], val = "", inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i], next = text[i + 1];
-    if (inQuotes) {
-      if (c === '"' && next === '"') { val += '"'; i++; }
-      else if (c === '"') inQuotes = false;
-      else val += c;
-    } else {
-      if (c === '"') inQuotes = true;
-      else if (c === ",") { row.push(val.trim()); val = ""; }
-      else if (c === "\r" || c === "\n") {
-        if (c === "\r" && next === "\n") i++;
-        row.push(val.trim());
-        if (row.some((x) => x !== "")) rows.push(row);
-        row = []; val = "";
-      } else val += c;
-    }
-  }
-  if (val || row.length) { row.push(val.trim()); rows.push(row); }
-  return rows;
-}
-
-function assignStatementTimes(items) {
-  if (!items.length) return items;
-  const reverseOrder = (items[0].date || "") > (items[items.length - 1].date || "");
-  const counts = {};
-  const fmtMins = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-  return items.map((it) => {
-    if (it.time) return it;
-    const d = it.date || "";
-    counts[d] = (counts[d] || 0) + 1;
-    const mins = reverseOrder ? Math.max(0, 1439 - counts[d] + 1) : Math.min(1439, counts[d]);
-    return { ...it, time: fmtMins(mins) };
-  });
-}
-
-function normalizeStmtDate(raw) {
-  const s = String(raw || "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const m1 = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-  if (m1) {
-    const d = m1[1].padStart(2, "0"), mo = m1[2].padStart(2, "0");
-    const y = m1[3].length === 2 ? `20${m1[3]}` : m1[3];
-    return `${y}-${mo}-${d}`;
-  }
-  const months = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
-  const m2 = s.match(/^(\d{1,2})[\s\-\/]([A-Za-z]{3})[\s\-\/](\d{2,4})$/);
-  if (m2) {
-    const mo = months[m2[2].toLowerCase()];
-    if (mo) {
-      const y = m2[3].length === 2 ? `20${m2[3]}` : m2[3];
-      return `${y}-${mo}-${m2[1].padStart(2, "0")}`;
-    }
-  }
-  return "";
-}
-
-function extractHorizontalBorders(opList, OPS) {
-  const mulM = (m1, m2) => [
-    m1[0] * m2[0] + m1[2] * m2[1],
-    m1[1] * m2[0] + m1[3] * m2[1],
-    m1[0] * m2[2] + m1[2] * m2[3],
-    m1[1] * m2[2] + m1[3] * m2[3],
-    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
-    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
-  ];
-  const txPt = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-  let ctm = [1, 0, 0, 1, 0, 0];
-  const stack = [];
-  const rawY = [];
-
-  for (let i = 0; i < opList.fnArray.length; i++) {
-    const fn = opList.fnArray[i];
-    const args = opList.argsArray[i];
-    if (fn === OPS.save) stack.push(ctm.slice());
-    else if (fn === OPS.restore) { if (stack.length) ctm = stack.pop(); }
-    else if (fn === OPS.transform && args) ctm = mulM(ctm, args);
-    else if (fn === OPS.constructPath && args) {
-      const ops = args[0] || [];
-      const coords = args[1] || [];
-      let ci = 0, cx = 0, cy = 0;
-      for (let oi = 0; oi < ops.length; oi++) {
-        const op = ops[oi];
-        if (op === OPS.moveTo) { cx = coords[ci++]; cy = coords[ci++]; }
-        else if (op === OPS.lineTo) {
-          const nx = coords[ci++], ny = coords[ci++];
-          const [tx1, ty1] = txPt(ctm, cx, cy);
-          const [tx2, ty2] = txPt(ctm, nx, ny);
-          if (Math.abs(ty1 - ty2) < 1.5 && Math.abs(tx1 - tx2) > 120) rawY.push(ty1);
-          cx = nx; cy = ny;
-        } else if (op === OPS.curveTo) { cx = coords[ci + 4]; cy = coords[ci + 5]; ci += 6; }
-        else if (op === OPS.curveTo2 || op === OPS.curveTo3) { cx = coords[ci + 2]; cy = coords[ci + 3]; ci += 4; }
-        else if (op === OPS.rectangle) {
-          const rx = coords[ci++], ry = coords[ci++], rw = coords[ci++], rh = coords[ci++];
-          const [tx1, ty1] = txPt(ctm, rx, ry);
-          const [tx2, ty2] = txPt(ctm, rx + rw, ry + rh);
-          if (Math.abs(tx2 - tx1) > 120) {
-            if (Math.abs(ty2 - ty1) < 3) rawY.push(ty1);
-            else if (Math.abs(ty2 - ty1) >= 8) { rawY.push(ty1); rawY.push(ty2); }
-          }
-        }
-      }
-    }
-  }
-  rawY.sort((a, b) => b - a);
-  const merged = [];
-  for (const y of rawY) {
-    if (!merged.length || Math.abs(merged[merged.length - 1] - y) > 2.5) merged.push(y);
-  }
-  return merged;
-}
-
-function parseBankPdfPages(pagesData) {
-  const dateRe = /^(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
-  const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
-  const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
-  const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|total\s+|brought\s+forward|carried\s+forward|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
-  const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account)\b/i;
-
-  let colX = { debit: null, credit: null, balance: null };
-  let sawHeader = false;
-  const txns = [];
-  let prevBal = null;
-
-  const parseCellsRow = (cells, allowAnyDate = false) => {
-    const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
-    if (!fullText) return "empty";
-    const lower = fullText.toLowerCase();
-    if ((lower.includes("withdrawal") || lower.includes("debit")) && (lower.includes("deposit") || lower.includes("credit"))) {
-      cells.forEach((c) => {
-        const cl = c.str.toLowerCase();
-        if (cl.includes("withdrawal") || cl.includes("debit")) colX.debit = c.x;
-        if (cl.includes("deposit") || cl.includes("credit")) colX.credit = c.x;
-        if (cl.includes("balance")) colX.balance = c.x;
-      });
-      sawHeader = true;
-      return "header";
-    }
-    if (skipRe.test(fullText) || metaRe.test(fullText)) return "skip";
-    const dm = fullText.match(allowAnyDate && sawHeader ? dateAnyRe : dateRe);
-    if (!dm) return null;
-    const dateVal = normalizeStmtDate(dm[1]);
-    if (!dateVal) return null;
-
-    const numTokens = [];
-    cells.forEach((c) => {
-      let m;
-      const re = new RegExp(amtRe.source, "gi");
-      while ((m = re.exec(c.str)) !== null) {
-        const val = Number(m[1].replace(/,/g, ""));
-        if (!Number.isNaN(val)) numTokens.push({ x: c.x, val, tag: (m[2] || "").toLowerCase() });
-      }
-    });
-
-    let amount = 0, direction = "debit", curBal = null;
-    if (numTokens.length >= 1) {
-      if (colX.debit !== null && colX.credit !== null) {
-        const balTok = colX.balance !== null && numTokens.length >= 2
-          ? numTokens.reduce((best, t) => Math.abs(t.x - colX.balance) < Math.abs(best.x - colX.balance) ? t : best)
-          : null;
-        if (balTok) curBal = balTok.val;
-        const txnToks = numTokens.filter((t) => t !== balTok && t.val > 0);
-        if (txnToks.length) {
-          const pick = txnToks[0];
-          amount = pick.val;
-          if (pick.tag === "cr") direction = "credit";
-          else if (pick.tag === "dr") direction = "debit";
-          else direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
-        }
-      } else {
-        if (numTokens.length >= 2) curBal = numTokens[numTokens.length - 1].val;
-        const pick = numTokens.find((t) => t.val > 0 && t !== (numTokens.length >= 2 ? numTokens[numTokens.length - 1] : null)) || numTokens[0];
-        amount = pick.val;
-        if (pick.tag === "cr") direction = "credit";
-        else if (pick.tag === "dr") direction = "debit";
-        else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
-        else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
-        else if (/\b(cr|credit|salary|refund|interest|neft.*in|imps.*in)\b/i.test(fullText)) direction = "credit";
-      }
-      if (curBal !== null) prevBal = curBal;
-    }
-
-    const lineDesc = fullText
-      .replace(allowAnyDate ? dateAnyRe : dateRe, "")
-      .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
-      if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
-      return "bf";
-    }
-    return { date: dateVal, description: lineDesc, amount, direction };
-  };
-
-  for (const { items, borders } of pagesData) {
-    // 1. Box-based parsing when horizontal table borders exist
-    if (borders && borders.length >= 3) {
-      const boxes = Array.from({ length: borders.length - 1 }, () => []);
-      for (const it of items) {
-        const str = (it.str || "").trim();
-        if (!str) continue;
-        const bi = borders.findIndex((b, idx) => idx < borders.length - 1 && it.y <= b + 2 && it.y >= borders[idx + 1] - 2);
-        if (bi >= 0) boxes[bi].push({ x: it.x, y: it.y, str });
-      }
-      for (const boxItems of boxes) {
-        if (!boxItems.length) continue;
-        boxItems.sort((a, b) => (Math.abs(a.y - b.y) > 3 ? b.y - a.y : a.x - b.x));
-        const res = parseCellsRow(boxItems, true);
-        if (res && typeof res === "object" && res.amount > 0) {
-          txns.push({ ...res, include: true });
-        }
-      }
-      continue;
-    }
-
-    // 2. Fallback: Y-gap line parser for borderless PDFs
-    const rowsMap = new Map();
-    for (const it of items) {
-      const str = (it.str || "").trim();
-      if (!str) continue;
-      const yKey = Math.round(it.y / 3) * 3;
-      if (!rowsMap.has(yKey)) rowsMap.set(yKey, []);
-      rowsMap.get(yKey).push({ x: it.x, str });
-    }
-    const lines = [...rowsMap.entries()]
-      .sort((a, b) => b[0] - a[0])
-      .map(([y, cells]) => ({ y, cells: cells.sort((a, b) => a.x - b.x) }));
-
-    let pendingPreDesc = "";
-    let afterSkip = true;
-
-    for (let li = 0; li < lines.length; li++) {
-      const { y, cells } = lines[li];
-      const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
-      if (!fullText) continue;
-
-      const res = parseCellsRow(cells, false);
-      if (res === "header" || res === "skip" || res === "bf") {
-        pendingPreDesc = "";
-        afterSkip = true;
-        continue;
-      }
-      if (res && typeof res === "object") {
-        const desc = [pendingPreDesc, res.description].filter(Boolean).join(" ").trim();
-        pendingPreDesc = "";
-        afterSkip = false;
-        txns.push({ ...res, description: desc, include: res.amount > 0 });
-      } else if (fullText.length > 2 && !/^\d[\d,]*\.\d{2}$/.test(fullText)) {
-        const gapPrev = li > 0 ? Math.abs(lines[li - 1].y - y) : 999;
-        const gapNext = li + 1 < lines.length ? Math.abs(y - lines[li + 1].y) : 999;
-        const belongsToNext = afterSkip || txns.length === 0 || (gapPrev > gapNext * 1.25);
-        if (belongsToNext) {
-          if (pendingPreDesc.length < 180) pendingPreDesc = `${pendingPreDesc} ${fullText}`.trim();
-        } else {
-          const prev = txns[txns.length - 1];
-          if (prev.description.length < 180) prev.description = `${prev.description} ${fullText}`.trim();
-        }
-      }
-    }
-  }
-  return txns.filter((t) => t.amount > 0).map((t) => ({ ...t, description: t.description || "PDF Transaction" }));
-}
-
 function openCsvImportDrawer() {
   const active = state.accounts.filter((a) => a.status !== "closed");
   let mode = "pdf";
@@ -7036,3 +6662,7 @@ document.querySelectorAll("[data-route]").forEach((b) => {
 
 await initAdapter();
 await loadAll();
+
+if (typeof navigator !== "undefined" && "serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
