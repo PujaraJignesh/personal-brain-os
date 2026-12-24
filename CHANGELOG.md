@@ -2,6 +2,10 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v69` — 2026-12-24 (`?v=69`, Fix: Include FIFO Realized Gain in Holding Net Return)
+- **Fix:** `computeHoldingStatsFromData()` in `domain/holdings.js` now computes `netReturn = realizedReturn + fifoRealizedGain + unrealizedPnl - fees` so matured/sold holdings accurately reflect capital gain/loss alongside coupon/dividend income and fees.
+- **Tests:** Asserted `netReturn` includes `fifoRealizedGain` in `tests/pbos.test.mjs`.
+
 ## `v68` — 2026-12-24 (`?v=68`, Fix: PDF Importer Repeated Same-Day Row Dedup)
 - **Fix:** Extracted pure `markPdfDuplicates()` into `domain/importers.js` using occurrence-aware count matching scoped by `(date, account_id, direction, amount, description)` instead of a mutating `Set`. Repeated legitimate withdrawals inside the same PDF (e.g., 4× ₹10,000 ATM pulls) stay checked on import, while re-importing an already-imported PDF still flags exact duplicates.
 - **Tests:** Added 3-scenario regression test for `markPdfDuplicates()` in `tests/pbos.test.mjs`.

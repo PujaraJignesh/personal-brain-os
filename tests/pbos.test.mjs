@@ -369,6 +369,7 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
   assert.equal(hs.fifoOpenLots.length, 1);
   assert.equal(hs.fifoOpenLots[0].costBasis, 600);
   assert.equal(hs.totalInvested, 600);
+  assert.equal(hs.netReturn, 800, "netReturn includes fifoRealizedGain (650) + unrealizedPnl (150)");
 
   // Notices, cycle advance, leap year & ICS
   assert.equal(advanceCycleDateISO("2026-01-31", { frequency: "Monthly" }), "2026-02-28");

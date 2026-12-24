@@ -165,7 +165,7 @@ export function computeHoldingStatsFromData(entityId, { people = [], accounts = 
       ? Math.round(avgPriceExact * netUnits * 100) / 100
       : Math.max(0, netUnits > 0 || !lots.some((l) => l.kind === "Sell") ? (Number(pr.purchase_value || 0) || netInvested) : 0));
   const unrealizedPnl = Math.round((currentVal - costBasis) * 100) / 100;
-  const netReturn = Math.round((realizedReturn + unrealizedPnl - fees) * 100) / 100;
+  const netReturn = Math.round((realizedReturn + fifoRealizedGain + unrealizedPnl - fees) * 100) / 100;
 
   return {
     lots,
