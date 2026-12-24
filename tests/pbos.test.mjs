@@ -15,7 +15,7 @@ import {
   computeUpcomingNoticesFromData, buildIcsContent,
 } from "../domain/notices.js";
 import { computeHoldingStatsFromData } from "../domain/holdings.js";
-import { parseCSVText, normalizeStmtDate, assignStatementTimes } from "../domain/importers.js";
+import { parseCSVText, normalizeStmtDate, assignStatementTimes, markPdfDuplicates } from "../domain/importers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -405,6 +405,23 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
   const timed = assignStatementTimes([{ date: "2026-12-01" }, { date: "2026-12-01" }]);
   assert.equal(timed[0].time, "00:01");
   assert.equal(timed[1].time, "00:02");
+
+  // Occurrence-aware PDF duplicate matching (same-day ATM pulls stay checked!)
+  const pdfRows = Array.from({ length: 4 }, () => ({
+    date: "2026-02-13", direction: "debit", amount: 10000, description: "ATM-CASH/BOPAL",
+  }));
+  const fresh = markPdfDuplicates(pdfRows, [], "acc_axis");
+  assert.equal(fresh.filter((r) => r.include).length, 4, "Fresh PDF keeps all 4 ATM pulls");
+  const partial = markPdfDuplicates(pdfRows, [
+    { date: "2026-02-13", account_id: "acc_axis", direction: "debit", amount: 10000, raw_description: "ATM-CASH/BOPAL" },
+    { date: "2026-02-13", account_id: "acc_icici", direction: "debit", amount: 10000, raw_description: "ATM-CASH/BOPAL" },
+  ], "acc_axis");
+  assert.equal(partial.filter((r) => r.isDup).length, 1, "Only 1 matching row on SAME account marked DUP");
+  assert.equal(partial.filter((r) => r.include).length, 3, "Remaining 3 ATM pulls stay checked");
+  const reimp = markPdfDuplicates(pdfRows, Array.from({ length: 4 }, () => ({
+    date: "2026-02-13", account_id: "acc_axis", direction: "debit", amount: 10000, raw_description: "ATM-CASH/BOPAL",
+  })), "acc_axis");
+  assert.equal(reimp.filter((r) => r.isDup).length, 4, "Re-import of exact same 4 marks all 4 DUP");
 
   // P3-7: Demo attachment >45 KB rejects instead of silently truncating
   const origFR = globalThis.FileReader;

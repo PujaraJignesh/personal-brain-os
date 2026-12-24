@@ -266,3 +266,23 @@ export function parseBankPdfPages(pagesData) {
   }
   return txns.filter((t) => t.amount > 0).map((t) => ({ ...t, description: t.description || "PDF Transaction" }));
 }
+
+export function markPdfDuplicates(rows, existingTxns = [], accountId = "") {
+  const sig = (date, accId, direction, amount, desc) =>
+    `${date || ""}|${accId || ""}|${direction || ""}|${Number(amount || 0)}|${String(desc || "").trim().toLowerCase()}`;
+  const remaining = new Map();
+  for (const t of existingTxns) {
+    if (accountId && t.account_id !== accountId) continue;
+    const k = sig(t.date, t.account_id, t.direction, t.amount, t.raw_description);
+    remaining.set(k, (remaining.get(k) || 0) + 1);
+  }
+  return rows.map((r) => {
+    const k = sig(r.date, accountId, r.direction, r.amount, r.description);
+    const rem = remaining.get(k) || 0;
+    if (rem > 0) {
+      remaining.set(k, rem - 1);
+      return { ...r, isDup: true, include: false };
+    }
+    return { ...r, isDup: false, include: true };
+  });
+}

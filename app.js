@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=67";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=67";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=67";
+} from "./adapters/storage.js?v=68";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=68";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=68";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=67";
+} from "./domain/notices.js?v=68";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=67";
+} from "./domain/holdings.js?v=68";
 import {
-  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages,
-} from "./domain/importers.js?v=67";
+  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates,
+} from "./domain/importers.js?v=68";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -5981,7 +5981,7 @@ function openCsvImportDrawer() {
       const pdfjsLib = await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs");
       pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
       let password = $("pdfPass").value || undefined;
-      const rows = [];
+      let rows = [];
       for (let fi = 0; fi < files.length; fi++) {
         const f = files[fi];
         $("pdfPreview").innerHTML = `<p class="muted">Parsing ${fi + 1} / ${files.length}: ${esc(f.name)}...</p>`;
@@ -6012,13 +6012,8 @@ function openCsvImportDrawer() {
         $("pdfPreview").innerHTML = `<p class="muted">No transaction rows detected (PDF may be scanned/image-only or use an unsupported layout).</p>`;
         return;
       }
-      const existing = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${t.raw_description.toLowerCase()}`));
-      rows.forEach((r) => {
-        const k = `${r.date}|${Number(r.amount)}|${r.description.toLowerCase()}`;
-        r.isDup = existing.has(k);
-        r.include = !r.isDup;
-        existing.add(k);
-      });
+      const selectedAccId = $("csvAcc")?.value || "";
+      rows = markPdfDuplicates(rows, state.txns, selectedAccId);
 
       let hideDups = false;
       const renderPdfPreview = () => {

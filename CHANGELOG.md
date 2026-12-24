@@ -2,6 +2,10 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v68` — 2026-12-24 (`?v=68`, Fix: PDF Importer Repeated Same-Day Row Dedup)
+- **Fix:** Extracted pure `markPdfDuplicates()` into `domain/importers.js` using occurrence-aware count matching scoped by `(date, account_id, direction, amount, description)` instead of a mutating `Set`. Repeated legitimate withdrawals inside the same PDF (e.g., 4× ₹10,000 ATM pulls) stay checked on import, while re-importing an already-imported PDF still flags exact duplicates.
+- **Tests:** Added 3-scenario regression test for `markPdfDuplicates()` in `tests/pbos.test.mjs`.
+
 ## `v67` — 2026-12-20 (`?v=67`, Hotfix: Duplicate `reloadTabs` & OAuth Reload Guard)
 - **Fix:** Removed duplicate `reloadTabs()` declaration at `app.js:252` that threw `SyntaxError: Identifier 'reloadTabs' has already been declared` when loaded as a browser ES module in `?v=66`.
 - **Fix:** Added GSI script-load wait (up to 4 s), `error_callback`, and 12 s timeout in `GoogleSheetsAdapter._auth()` so hard reloads fail gracefully instead of hanging silently; added unversioned `./adapters/storage.js` to `sw.js` precache for offline imports.

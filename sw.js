@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v67";
+const CACHE_VERSION = "v68";
 const CACHE_NAME = `pbos-shell-${CACHE_VERSION}`;
 const SHELL_ASSETS = [
   "./",
