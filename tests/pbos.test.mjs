@@ -454,6 +454,40 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
   assert.equal(parsedPdf[0].amount, 68, "Must pick Deposit 68.00, not Running Balance 11,030.91");
   assert.equal(parsedPdf[0].direction, "credit");
 
+  // Outer-frame-only borders fallback to line-based parser (must NOT yield 0 transactions)
+  const fallbackPages = [{
+    borders: [700, 600, 100],
+    items: [
+      { x: 40, y: 650, str: "Statement Of Transactions" },
+      { x: 40, y: 550, str: "Transaction Date" },
+      { x: 320, y: 550, str: "Withdrawals" },
+      { x: 390, y: 550, str: "Deposits" },
+      { x: 460, y: 550, str: "Running Balance" },
+      { x: 40, y: 520, str: "01/02/2024" },
+      { x: 105, y: 520, str: "01/02/2024" },
+      { x: 170, y: 520, str: "B/F ..." },
+      { x: 495, y: 520, str: "12,160.10" },
+      { x: 40, y: 490, str: "03/02/2024" },
+      { x: 105, y: 490, str: "03/02/2024" },
+      { x: 170, y: 490, str: "UPI/403447937268/Sample Merchant" },
+      { x: 350, y: 490, str: "1,885.00" },
+      { x: 420, y: 490, str: "0.00" },
+      { x: 495, y: 490, str: "10,275.10" },
+      { x: 40, y: 460, str: "05/02/2024" },
+      { x: 105, y: 460, str: "05/02/2024" },
+      { x: 170, y: 460, str: "NEFT Cr-TECH EXTENSOR" },
+      { x: 350, y: 460, str: "0.00" },
+      { x: 420, y: 460, str: "34,800.00" },
+      { x: 495, y: 460, str: "44,063.10" },
+    ],
+  }];
+  const fb = parseBankPdfPages(fallbackPages);
+  assert.equal(fb.length, 2, "Fallback line-based parser recovers both transactions");
+  assert.equal(fb[0].amount, 1885);
+  assert.equal(fb[0].direction, "debit");
+  assert.equal(fb[1].amount, 34800);
+  assert.equal(fb[1].direction, "credit");
+
   // P3-7: Demo attachment >45 KB rejects instead of silently truncating
   const origFR = globalThis.FileReader;
   globalThis.FileReader = class {

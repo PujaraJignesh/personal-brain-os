@@ -2,6 +2,10 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v71` — 2026-12-25 (`?v=71`, Fix: PDF Border-Box Fallback When Frame Misses Row Lines)
+- **Fix:** `parseBankPdfPages()` in `domain/importers.js` now falls back cleanly to the line-based parser when border-box extraction yields `0` rows (e.g., PDFs where only outer frame lines were detected), restoring `colX`/`sawHeader`/`prevBal` first; removed overly broad `statement of transactions` from `metaRe`.
+- **Tests:** Added outer-frame-only fallback regression test covering multi-date `B/F`, debit, and credit rows in `tests/pbos.test.mjs`.
+
 ## `v70` — 2026-12-25 (`?v=70`, Fix: Bank PDF `B/F` & Running Balance Column Guard)
 - **Fix:** `parseBankPdfPages()` in `domain/importers.js` now strips **all** dates (not just the first) before checking `B/F`/`C/F`/opening-balance rows, guards single-number rows sitting in the rightmost `Running Balance` column, selects the rightmost token as balance when `balance` column is rightmost, and skips common bank statement footer/disclaimer text (e.g., `Mandatory disclaimer`, `Transaction codes in your account statement`).
 - **Tests:** Added synthetic multi-date `B/F` + `0.00` withdrawal + deposit + `Running Balance` regression test in `tests/pbos.test.mjs`.

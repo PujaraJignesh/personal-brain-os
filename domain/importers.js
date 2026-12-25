@@ -122,7 +122,7 @@ export function parseBankPdfPages(pagesData) {
   const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
   const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
-  const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|statement\s+of\s+transactions|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
+  const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
 
   let colX = { debit: null, credit: null, balance: null };
   let sawHeader = false;
@@ -219,6 +219,10 @@ export function parseBankPdfPages(pagesData) {
         const bi = borders.findIndex((b, idx) => idx < borders.length - 1 && it.y <= b + 2 && it.y >= borders[idx + 1] - 2);
         if (bi >= 0) boxes[bi].push({ x: it.x, y: it.y, str });
       }
+      const startLen = txns.length;
+      const savedColX = { ...colX };
+      const savedSawHeader = sawHeader;
+      const savedPrevBal = prevBal;
       for (const boxItems of boxes) {
         if (!boxItems.length) continue;
         boxItems.sort((a, b) => (Math.abs(a.y - b.y) > 3 ? b.y - a.y : a.x - b.x));
@@ -227,7 +231,11 @@ export function parseBankPdfPages(pagesData) {
           txns.push({ ...res, include: true });
         }
       }
-      continue;
+      // If border boxes yielded 0 rows (e.g. PDF only drew outer frame lines), fall through to line-based parser
+      if (txns.length > startLen) continue;
+      colX = savedColX;
+      sawHeader = savedSawHeader;
+      prevBal = savedPrevBal;
     }
 
     const rowsMap = new Map();
