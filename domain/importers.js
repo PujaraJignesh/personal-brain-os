@@ -123,7 +123,7 @@ export function parseBankPdfPages(pagesData) {
   const amtRe = /(?:^|\s)(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
   const skipRe = /^(page\s+\d+|statement\s+of|(?:your\s+)?opening\s+balance|(?:your\s+)?closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
   const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
-  const endSectionRe = /\b(transaction\s+overview|term\s+deposits?\s+details|current\s+fd\s+opening|fixed\s+deposit\s+details|recurring\s+deposit\s+details|loan\s+account\s+details|mutual\s+fund\s+details|yes\s+rewardz\s+program|important\s+message\s+for\s+you)\b/i;
+  const endSectionRe = /\b(term\s+deposits?\s+details|current\s+fd\s+opening|fixed\s+deposit\s+details|recurring\s+deposit\s+details|loan\s+account\s+details|mutual\s+fund\s+details|yes\s+rewardz\s+program|important\s+message\s+for\s+you)\b/i;
 
   let colX = { debit: null, credit: null, balance: null };
   let sawHeader = false;
