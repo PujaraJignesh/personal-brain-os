@@ -4,25 +4,25 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=86";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=86";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=86";
+} from "./adapters/storage.js?v=87";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=87";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=87";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=86";
+} from "./domain/notices.js?v=87";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=86";
+} from "./domain/holdings.js?v=87";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=86";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=86";
+} from "./domain/importers.js?v=87";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=87";
 import {
   SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
-} from "./domain/extras.js?v=86";
+} from "./domain/extras.js?v=87";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -64,6 +64,7 @@ const state = {
   dashPieMode: "category", // category | need_tier
   dashSpendView: "bars", // bars | donut
   dashCfWindow: "24", // 12 | 24 | all
+  dashShowUnknown: true, // include unsplit/partial bank txns as "Unknown"
   repPeriod: "month", // month | last_month | 3m | year | custom | all
   repFrom: "",
   repTo: "",
@@ -1188,9 +1189,24 @@ function renderDonutSvg(entries, centerLabel, centerVal) {
     </div>`;
 }
 
+function getUncategorizedRemainder(t, splitsByTxn) {
+  if (!t) return 0;
+  const st = t.reconcile_status || "unsplit";
+  if (st !== "unsplit" && st !== "partial") return 0;
+  if (t.type === "transfer" || t.type === "iou_paid_by_other") return 0;
+  const tSplits = splitsByTxn.get(t.txn_id) || [];
+  const used = tSplits.reduce((a, b) => a + Number(b.amount || 0), 0);
+  return Math.max(0, Number(t.amount || 0) - used);
+}
+
 function renderCashFlowSvg(fromD, toD, ownerFilter = "all") {
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
   const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
+  const splitsByTxn = new Map();
+  for (const s of state.splits) {
+    if (!splitsByTxn.has(s.txn_id)) splitsByTxn.set(s.txn_id, []);
+    splitsByTxn.get(s.txn_id).push(s);
+  }
   const matchOwner = (t) => {
     if (ownerFilter === "all") return true;
     const acc = t?.account_id ? accObjMap[t.account_id] : null;
@@ -1198,7 +1214,7 @@ function renderCashFlowSvg(fromD, toD, ownerFilter = "all") {
   };
   const buckets = new Map();
   const ensure = (ym) => {
-    if (!buckets.has(ym)) buckets.set(ym, { ym, inc: 0, exp: 0 });
+    if (!buckets.has(ym)) buckets.set(ym, { ym, inc: 0, exp: 0, unkInc: 0, unkExp: 0 });
     return buckets.get(ym);
   };
   for (const s of state.splits) {
@@ -1213,18 +1229,26 @@ function renderCashFlowSvg(fromD, toD, ownerFilter = "all") {
     }
   }
   for (const t of state.txns) {
-    if (!t.date || t.date < fromD || t.date > toD) continue;
-    if (t.direction === "credit" && t.type === "income" && matchOwner(t) && !state.splits.some((s) => s.txn_id === t.txn_id)) {
+    if (!t.date || t.date < fromD || t.date > toD || !matchOwner(t)) continue;
+    if (t.direction === "credit" && t.type === "income" && !splitsByTxn.has(t.txn_id)) {
       ensure(t.date.slice(0, 7)).inc += Number(t.amount || 0);
+      continue;
+    }
+    if (state.dashShowUnknown) {
+      const rem = getUncategorizedRemainder(t, splitsByTxn);
+      if (rem > 0.01) {
+        if (t.direction === "credit") ensure(t.date.slice(0, 7)).unkInc += rem;
+        else ensure(t.date.slice(0, 7)).unkExp += rem;
+      }
     }
   }
   const allRows = [...buckets.values()].sort((a, b) => a.ym.localeCompare(b.ym));
   const win = state.dashCfWindow === "all" ? allRows.length : Number(state.dashCfWindow || 24);
   const rows = allRows.slice(-Math.max(1, win));
-  if (!rows.length) return `<p class="muted">No categorized cash flow in this period yet.</p>`;
+  if (!rows.length) return `<p class="muted">No cash flow in this period yet.</p>`;
 
   const W = Math.max(960, rows.length * 44), H = 240, padL = 64, padR = 20, padT = 22, padB = 34;
-  const maxV = Math.max(1, ...rows.flatMap((r) => [r.inc, r.exp]));
+  const maxV = Math.max(1, ...rows.flatMap((r) => [r.inc + r.unkInc, r.exp + r.unkExp]));
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const slot = plotW / rows.length;
   const barW = Math.min(24, Math.max(5, slot * 0.34));
@@ -1239,15 +1263,20 @@ function renderCashFlowSvg(fromD, toD, ownerFilter = "all") {
 
   const bars = rows.map((r, i) => {
     const cx = padL + i * slot + slot / 2;
-    const hInc = (r.inc / maxV) * plotH, hExp = (r.exp / maxV) * plotH;
-    const net = r.inc - r.exp;
+    const hInc = (r.inc / maxV) * plotH, hUnkInc = (r.unkInc / maxV) * plotH;
+    const hExp = (r.exp / maxV) * plotH, hUnkExp = (r.unkExp / maxV) * plotH;
+    const totInc = r.inc + r.unkInc, totExp = r.exp + r.unkExp;
+    const net = totInc - totExp;
     const showLbl = i % xStep === 0 || i === rows.length - 1;
-    const showVal = rows.length <= 16 && r.inc > 0;
+    const showVal = rows.length <= 16 && totInc > 0;
+    const unkTip = (r.unkInc > 0 || r.unkExp > 0) ? ` (Unknown In: ${fmtINR(r.unkInc)} · Out: ${fmtINR(r.unkExp)})` : "";
     return `<g>
-      <title>${esc(r.ym)} · In: ${fmtINR(r.inc)} · Out: ${fmtINR(r.exp)} · Net: ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</title>
-      <rect x="${cx - barW - 1}" y="${yOf(r.inc)}" width="${barW}" height="${Math.max(0, hInc)}" rx="3" fill="var(--ok)" opacity="0.88" />
-      <rect x="${cx + 1}" y="${yOf(r.exp)}" width="${barW}" height="${Math.max(0, hExp)}" rx="3" fill="var(--over)" opacity="0.85" />
-      ${showVal ? `<text x="${cx - barW / 2 - 1}" y="${Math.max(11, yOf(r.inc) - 4)}" text-anchor="middle" fill="var(--ink-3)" font-size="8.5" font-family="IBM Plex Mono, monospace">${fmtShort(r.inc)}</text>` : ""}
+      <title>${esc(r.ym)} · In: ${fmtINR(totInc)} · Out: ${fmtINR(totExp)} · Net: ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}${unkTip}</title>
+      <rect x="${cx - barW - 1}" y="${yOf(r.inc)}" width="${barW}" height="${Math.max(0, hInc)}" rx="2" fill="var(--ok)" opacity="0.9" />
+      ${hUnkInc > 0 ? `<rect x="${cx - barW - 1}" y="${yOf(totInc)}" width="${barW}" height="${Math.max(0, hUnkInc)}" rx="2" fill="#94a3b8" opacity="0.55" />` : ""}
+      <rect x="${cx + 1}" y="${yOf(r.exp)}" width="${barW}" height="${Math.max(0, hExp)}" rx="2" fill="var(--over)" opacity="0.88" />
+      ${hUnkExp > 0 ? `<rect x="${cx + 1}" y="${yOf(totExp)}" width="${barW}" height="${Math.max(0, hUnkExp)}" rx="2" fill="#94a3b8" opacity="0.8" />` : ""}
+      ${showVal ? `<text x="${cx - barW / 2 - 1}" y="${Math.max(11, yOf(totInc) - 4)}" text-anchor="middle" fill="var(--ink-3)" font-size="8.5" font-family="IBM Plex Mono, monospace">${fmtShort(totInc)}</text>` : ""}
       ${showLbl ? `<text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--ink-3)" font-size="9.5" font-family="IBM Plex Mono, monospace">${esc(r.ym.slice(2))}</text>` : ""}
     </g>`;
   }).join("");
@@ -1264,14 +1293,31 @@ function renderFinanceDashboard(balances) {
     const acc = t?.account_id ? accObjMap[t.account_id] : null;
     return (acc?.owner_person || "Self") === state.dashOwner;
   };
+  const splitsByTxnDash = new Map();
+  for (const s of state.splits) {
+    if (!splitsByTxnDash.has(s.txn_id)) splitsByTxnDash.set(s.txn_id, []);
+    splitsByTxnDash.get(s.txn_id).push(s);
+  }
   const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && txnMap[s.txn_id]?.direction !== "credit" && (s.category || "").toLowerCase() !== "transfer" && s.date >= fromD && s.date <= toD && matchDashOwner(txnMap[s.txn_id]));
-  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && (t.type === "income" || state.splits.some((s) => s.txn_id === t.txn_id && s.owner === "self")) && matchDashOwner(t));
-  const pIncome = pIncomeTxns.reduce((sum, t) => {
-    const tSplits = state.splits.filter((s) => s.txn_id === t.txn_id);
+  const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && (t.type === "income" || (splitsByTxnDash.has(t.txn_id) && splitsByTxnDash.get(t.txn_id).some((s) => s.owner === "self"))) && matchDashOwner(t));
+  let unkIncome = 0, unkSpend = 0;
+  for (const t of state.txns) {
+    if (!t.date || t.date < fromD || t.date > toD || !matchDashOwner(t)) continue;
+    if (t.direction === "credit" && t.type === "income" && !splitsByTxnDash.has(t.txn_id)) continue;
+    const rem = getUncategorizedRemainder(t, splitsByTxnDash);
+    if (rem > 0.01) {
+      if (t.direction === "credit") unkIncome += rem;
+      else unkSpend += rem;
+    }
+  }
+  const catIncome = pIncomeTxns.reduce((sum, t) => {
+    const tSplits = splitsByTxnDash.get(t.txn_id) || [];
     if (tSplits.length > 0) return sum + tSplits.filter((s) => (s.owner || "self") === "self").reduce((a, b) => a + Number(b.amount || 0) + Number(b.tds_amount || 0), 0);
     return sum + Number(t.amount || 0);
   }, 0);
-  const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const catSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const pIncome = catIncome + (state.dashShowUnknown ? unkIncome : 0);
+  const pSpend = catSpend + (state.dashShowUnknown ? unkSpend : 0);
   const netFlow = pIncome - pSpend;
   const savRate = pIncome > 0 ? Math.round((netFlow / pIncome) * 100) : 0;
 
@@ -1305,14 +1351,38 @@ function renderFinanceDashboard(balances) {
   })();
   const owners = getAccountOwners();
 
-  // Fix: blank need_tier -> "Untiered" (never inflate "Essential")
+  // Fix: blank need_tier -> "Untiered" (never inflate "Essential"); optionally include unsplit/partial as "Unknown"
   const pieBuckets = {};
   pSplits.forEach((s) => {
     const k = state.dashPieMode === "need_tier" ? (s.need_tier || "Untiered") : (s.category || "Other");
     pieBuckets[k] = (pieBuckets[k] || 0) + Number(s.amount || 0);
   });
+  if (state.dashShowUnknown && unkSpend > 0.01) {
+    pieBuckets["Unknown"] = (pieBuckets["Unknown"] || 0) + unkSpend;
+  }
   const pieEntries = Object.entries(pieBuckets).sort((a, b) => b[1] - a[1]);
   const barColors = ["#234f43", "#7cb39f", "#8f6111", "#a02d24", "#4f6d7a", "#6b705c", "#9c6644", "#5c6b73"];
+  const colorForKey = (k, i) => k === "Unknown" ? "#94a3b8" : barColors[i % barColors.length];
+
+  // Income Breakdown buckets (gross = amount + TDS; includes unsplit credits as "Unknown" when enabled)
+  const incBuckets = {};
+  pIncomeTxns.forEach((t) => {
+    const tSplits = splitsByTxnDash.get(t.txn_id) || [];
+    if (tSplits.length > 0) {
+      tSplits.filter((s) => (s.owner || "self") === "self").forEach((s) => {
+        const k = s.category || "Other Income";
+        incBuckets[k] = (incBuckets[k] || 0) + Number(s.amount || 0) + Number(s.tds_amount || 0);
+      });
+    } else {
+      incBuckets["Unknown"] = (incBuckets["Unknown"] || 0) + Number(t.amount || 0);
+    }
+  });
+  if (state.dashShowUnknown && unkIncome > 0.01) {
+    incBuckets["Unknown"] = (incBuckets["Unknown"] || 0) + unkIncome;
+  }
+  const incEntries = Object.entries(incBuckets).sort((a, b) => b[1] - a[1]);
+  const incColors = ["#15803d", "#234f43", "#4d7c0f", "#0f766e", "#3f6212", "#65a30d", "#166534", "#5c6b73"];
+  const incColorForKey = (k, i) => k === "Unknown" ? "#94a3b8" : incColors[i % incColors.length];
 
   // Reconciliation progress per bank/cash account
   const reconAccs = state.accounts
@@ -1357,11 +1427,12 @@ function renderFinanceDashboard(balances) {
             `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
           ).join("")}
         </div>
-        ${owners.length > 1 ? `
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button class="chip ${state.dashShowUnknown ? "active" : ""}" data-dshowunk="1">${state.dashShowUnknown ? "Unknown: Shown" : "Unknown: Hidden"}</button>
+          ${owners.length > 1 ? `
             <button class="chip ${state.dashOwner === "all" ? "active" : ""}" data-downer="all">All Household</button>
-            ${owners.map((o) => `<button class="chip ${state.dashOwner === o ? "active" : ""}" data-downer="${esc(o)}">${esc(o)}</button>`).join("")}
-          </div>` : ""}
+            ${owners.map((o) => `<button class="chip ${state.dashOwner === o ? "active" : ""}" data-downer="${esc(o)}">${esc(o)}</button>`).join("")}` : ""}
+        </div>
       </div>
 
       <div class="dash-kpi-hero">
@@ -1437,6 +1508,7 @@ function renderFinanceDashboard(balances) {
             <div class="muted" style="display:flex;gap:12px;font-size:12px;">
               <span><span style="color:var(--ok);font-weight:700;">■</span> Income</span>
               <span><span style="color:var(--over);font-weight:700;">■</span> Expense</span>
+              ${state.dashShowUnknown ? `<span><span style="color:#94a3b8;font-weight:700;">■</span> Unknown</span>` : ""}
             </div>
           </div>
         </div>
@@ -1447,7 +1519,7 @@ function renderFinanceDashboard(balances) {
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h3>Spending Breakdown</h3>
-            ${periodUnsplit.length ? `<span class="partial-pill">Partial · ${periodUnsplit.length} unsplit excluded</span>` : ""}
+            ${periodUnsplit.length ? `<span class="partial-pill">${state.dashShowUnknown ? `Incl. Unknown (${periodUnsplit.length} unsplit)` : `Partial · ${periodUnsplit.length} unsplit excluded`}</span>` : ""}
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <div style="display:flex;gap:4px;">
@@ -1471,11 +1543,11 @@ function renderFinanceDashboard(balances) {
             if (rest > 0) slices.push(["Other", rest]);
             const segs = [];
             const labels = [];
-            slices.forEach(([, val], i) => {
+            slices.forEach(([k, val], i) => {
               const frac = pSpend > 0 ? val / pSpend : 0;
               const len = frac * C;
               const pct = Math.round(frac * 100);
-              const color = barColors[i % barColors.length];
+              const color = colorForKey(k, i);
               segs.push(`<circle cx="${CX}" cy="${CY}" r="${R}" fill="none" stroke="${color}" stroke-width="${SW}" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`);
               if (pct >= 6) {
                 const midFrac = (offset + len / 2) / C;
@@ -1494,11 +1566,11 @@ function renderFinanceDashboard(balances) {
                 <text x="${CX}" y="${CY + 14}" text-anchor="middle" font-size="17" font-weight="700" fill="var(--ink)" font-family="IBM Plex Mono, monospace">${fmtINR(Math.round(pSpend))}</text>
               </svg>
               <div class="stack" style="gap:6px;flex:1;min-width:260px;">
-                <div class="muted" style="font-size:11.5px;text-align:right;">Click any row to drill into Reports</div>
+                <div class="muted" style="font-size:11.5px;text-align:right;">Click any row to drill into Reports (or Ledger for Unknown)</div>
                 ${slices.map(([k, v], i) => {
                   const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
                   return `<div class="dash-share-row clickable" data-djump-rep="${esc(k)}">
-                    <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:11px;height:11px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                    <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:11px;height:11px;border-radius:3px;background:${colorForKey(k, i)};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
                     <span class="num">${fmtINR(v)}</span>
                     <span class="muted" style="text-align:right;font-size:12px;">${pct}%</span>
                   </div>`;
@@ -1508,21 +1580,98 @@ function renderFinanceDashboard(balances) {
           }
           return `<div class="stack" style="gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;" class="muted">
-              <span>Self Spend: <strong style="color:var(--ink);">${fmtCard(pSpend)}</strong> · bars scaled to largest</span>
-              <span>Click any row to drill into Reports</span>
+              <span>${state.dashShowUnknown ? "Total Spend (incl. Unknown)" : "Categorized Spend"}: <strong style="color:var(--ink);">${fmtCard(pSpend)}</strong> · bars scaled to largest</span>
+              <span>Click any row to drill in</span>
             </div>
             ${topEntries.map(([k, v], i) => {
               const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
               const relW = Math.max(v > 0 ? 2 : 0, Math.round((v / maxVal) * 100));
               return `<div class="dash-bar-row dash-bar-row-wide clickable" data-djump-rep="${esc(k)}">
-                <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:10px;height:10px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
-                <div class="bar-track-none"><div class="bar-fill-rel" style="width:${relW}%;background:${barColors[i % barColors.length]};"></div></div>
+                <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:10px;height:10px;border-radius:3px;background:${colorForKey(k, i)};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                <div class="bar-track-none"><div class="bar-fill-rel" style="width:${relW}%;background:${colorForKey(k, i)};"></div></div>
                 <span class="num">${fmtINR(v)}</span>
                 <span class="muted" style="text-align:right;font-size:12px;">${pct}%</span>
               </div>`;
             }).join("")}
           </div>`;
         })() : `<p class="muted">No categorized spend in this period yet.</p>`}
+      </div>
+
+      <div class="card stack" style="gap:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>Income Breakdown</h3>
+            ${unkIncome > 0.01 ? `<span class="partial-pill">${state.dashShowUnknown ? "Incl. Unknown credits" : "Unknown credits excluded"}</span>` : ""}
+          </div>
+          <div style="display:flex;gap:4px;">
+            <button class="chip ${state.dashSpendView === "bars" ? "active" : ""}" data-dspendview="bars">Bars</button>
+            <button class="chip ${state.dashSpendView === "donut" ? "active" : ""}" data-dspendview="donut">Donut</button>
+          </div>
+        </div>
+        ${incEntries.length ? (() => {
+          const topInc = incEntries.slice(0, 8);
+          const maxInc = Math.max(1, ...topInc.map(([, v]) => v));
+          const totInc = incEntries.reduce((s, [, v]) => s + v, 0);
+          if (state.dashSpendView === "donut") {
+            const SIZE = 280, CX = SIZE / 2, CY = SIZE / 2, R = 92, SW = 48, C = 2 * Math.PI * R;
+            let offset = 0;
+            const slices = incEntries.slice(0, 7);
+            const rest = incEntries.slice(7).reduce((s, [, v]) => s + v, 0);
+            if (rest > 0) slices.push(["Other Income", rest]);
+            const segs = [];
+            const labels = [];
+            slices.forEach(([k, val], i) => {
+              const frac = totInc > 0 ? val / totInc : 0;
+              const len = frac * C;
+              const pct = Math.round(frac * 100);
+              const color = incColorForKey(k, i);
+              segs.push(`<circle cx="${CX}" cy="${CY}" r="${R}" fill="none" stroke="${color}" stroke-width="${SW}" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`);
+              if (pct >= 6) {
+                const midFrac = (offset + len / 2) / C;
+                const ang = midFrac * 2 * Math.PI - Math.PI / 2;
+                const lx = CX + Math.cos(ang) * R;
+                const ly = CY + Math.sin(ang) * R;
+                labels.push(`<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff" font-family="IBM Plex Mono, monospace">${pct}%</text>`);
+              }
+              offset += len;
+            });
+            return `<div class="spend-donut-wrap">
+              <svg width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}" class="spend-donut-svg">
+                <g transform="rotate(-90 ${CX} ${CY})">${segs.join("")}</g>
+                ${labels.join("")}
+                <text x="${CX}" y="${CY - 8}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">Total Income</text>
+                <text x="${CX}" y="${CY + 14}" text-anchor="middle" font-size="17" font-weight="700" fill="var(--ok)" font-family="IBM Plex Mono, monospace">${fmtINR(Math.round(totInc))}</text>
+              </svg>
+              <div class="stack" style="gap:6px;flex:1;min-width:260px;">
+                <div class="muted" style="font-size:11.5px;text-align:right;">Gross income (incl. TDS) · Click Unknown to jump to Ledger</div>
+                ${slices.map(([k, v], i) => {
+                  const pct = totInc > 0 ? Math.round((v / totInc) * 100) : 0;
+                  return `<div class="dash-share-row ${k === "Unknown" ? "clickable" : ""}" ${k === "Unknown" ? 'data-djump-ledger=""' : ""}>
+                    <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:11px;height:11px;border-radius:3px;background:${incColorForKey(k, i)};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                    <span class="num">${fmtINR(v)}</span>
+                    <span class="muted" style="text-align:right;font-size:12px;">${pct}%</span>
+                  </div>`;
+                }).join("")}
+              </div>
+            </div>`;
+          }
+          return `<div class="stack" style="gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;" class="muted">
+              <span>${state.dashShowUnknown ? "Total Income (incl. Unknown)" : "Categorized Income"}: <strong style="color:var(--ok);">${fmtCard(totInc)}</strong> · bars scaled to largest</span>
+              <span>Gross (incl. TDS)</span>
+            </div>
+            ${topInc.map(([k, v], i) => {
+              const pct = totInc > 0 ? Math.round((v / totInc) * 100) : 0;
+              const relW = Math.max(v > 0 ? 2 : 0, Math.round((v / maxInc) * 100));
+              return `<div class="dash-bar-row dash-bar-row-wide ${k === "Unknown" ? "clickable" : ""}" ${k === "Unknown" ? 'data-djump-ledger=""' : ""}>
+                <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:10px;height:10px;border-radius:3px;background:${incColorForKey(k, i)};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                <div class="bar-track-none"><div class="bar-fill-rel" style="width:${relW}%;background:${incColorForKey(k, i)};"></div></div>
+                <span class="num">${fmtINR(v)}</span>
+                <span class="muted" style="text-align:right;font-size:12px;">${pct}%</span>
+              </div>`;
+            }).join("")}
+          </div>`;
+        })() : `<p class="muted">No income recorded in this period yet.</p>`}
       </div>
 
       <div class="card stack" style="gap:12px;">
@@ -3317,6 +3466,7 @@ function renderFinance(root) {
   root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
   root.querySelectorAll("[data-dspendview]").forEach((b) => { b.onclick = () => { state.dashSpendView = b.dataset.dspendview; render(); }; });
   root.querySelectorAll("[data-dcfwin]").forEach((b) => { b.onclick = () => { state.dashCfWindow = b.dataset.dcfwin; render(); }; });
+  root.querySelectorAll("[data-dshowunk]").forEach((b) => { b.onclick = () => { state.dashShowUnknown = !state.dashShowUnknown; render(); }; });
   root.querySelectorAll("[data-nw-expand]").forEach((b) => {
     b.onclick = () => {
       const [fromD, toD] = getPeriodBounds(state.dashPeriod);
@@ -3340,6 +3490,14 @@ function renderFinance(root) {
   });
   root.querySelectorAll("[data-djump-rep]").forEach((el) => {
     el.onclick = () => {
+      if (el.dataset.djumpRep === "Unknown") {
+        state.financeView = "ledger";
+        state.financeFilter = "unsplit";
+        state.ledgerAccount = "";
+        state.pages.ledger = 1;
+        render();
+        return;
+      }
       state.financeView = "reports";
       state.repPeriod = state.dashPeriod;
       if (state.dashPieMode === "need_tier") { state.repNeed = el.dataset.djumpRep; state.repCategory = ""; }
