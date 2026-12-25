@@ -2,6 +2,13 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v73` — 2026-12-25 (`?v=73`, Feat: On-Demand In-Browser OCR Fallback & Running-Balance Check Badges)
+- **Feature:** `parseSelectedPdf()` in `app.js` now automatically falls back to client-side `Tesseract.js` v5 OCR **only** when a PDF has zero extracted text items (e.g., flattened `Microsoft: Print To PDF` or scanned statements). Normal text-based PDFs stay instant with zero OCR overhead; a single worker is reused across multi-file batches and terminated cleanly afterward.
+- **Modular Helper:** Added pure `ocrWordsToPdfItems(words, pageHeight, scale)` in `domain/importers.js` converting top-down word bounding boxes to bottom-up `pdf.js` items with gentle cleanup for OCR split commas/dates and `.oo` decimals.
+- **Verification UX:** `parseBankPdfPages()` now attaches `balOk` (`true` / `false` / `null`) to each row; the PDF preview highlights any running-balance mismatch with a **`CHECK`** badge and displays an OCR summary banner.
+- **Security:** Updated CSP in `index.html` minimally for on-demand `Tesseract.js` (`'wasm-unsafe-eval'`, `https://cdn.jsdelivr.net`, `https://tessdata.projectnaptha.com`).
+- **Tests:** Added unit test for `ocrWordsToPdfItems()` + `parseBankPdfPages()` `balOk` verification in `tests/pbos.test.mjs`.
+
 ## `v72` — 2026-12-25 (`?v=72`, Fix: Negative Withdrawal Reversals, No-Balance Footer Skip & No-Text-Layer Warning)
 - **Fix:** `parseBankPdfPages()` in `domain/importers.js` now captures optional leading `-` signs on amounts and flips direction when a withdrawal/deposit is negative (e.g., `-10,000.00` ATM reversals or `-26.64` merchant reversals parsed as `credit` instead of `debit`).
 - **Fix:** Single-number rows that lack a running-balance column value (e.g., trailing non-transaction reward/summary tables) are now skipped cleanly when the balance column is rightmost.

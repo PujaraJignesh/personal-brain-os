@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=72";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=72";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=72";
+} from "./adapters/storage.js?v=73";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=73";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=73";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=72";
+} from "./domain/notices.js?v=73";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=72";
+} from "./domain/holdings.js?v=73";
 import {
-  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates,
-} from "./domain/importers.js?v=72";
+  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems,
+} from "./domain/importers.js?v=73";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -5982,43 +5982,85 @@ function openCsvImportDrawer() {
       pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
       let password = $("pdfPass").value || undefined;
       let rows = [];
-      const noTextFiles = [];
-      for (let fi = 0; fi < files.length; fi++) {
-        const f = files[fi];
-        $("pdfPreview").innerHTML = `<p class="muted">Parsing ${fi + 1} / ${files.length}: ${esc(f.name)}...</p>`;
-        const data = await f.arrayBuffer();
-        let doc;
-        try {
-          doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
-        } catch (err) {
-          if (err?.name === "PasswordException") {
-            password = prompt(`Enter password for ${f.name}:`);
-            if (!password) { $("pdfPreview").innerHTML = `<p class="muted">Cancelled (password required for ${esc(f.name)}).</p>`; return; }
-            $("pdfPass").value = password;
+      let ocrUsedCount = 0;
+      const ocrFailedFiles = [];
+      let ocrWorker = null;
+      const getOcrWorker = async () => {
+        if (ocrWorker) return ocrWorker;
+        const TesseractMod = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js");
+        const createWorker = TesseractMod.createWorker || TesseractMod.default?.createWorker;
+        if (!createWorker) throw new Error("OCR engine unavailable");
+        ocrWorker = await createWorker("eng");
+        return ocrWorker;
+      };
+      try {
+        for (let fi = 0; fi < files.length; fi++) {
+          const f = files[fi];
+          $("pdfPreview").innerHTML = `<p class="muted">Parsing ${fi + 1} / ${files.length}: ${esc(f.name)}...</p>`;
+          const data = await f.arrayBuffer();
+          let doc;
+          try {
             doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
-          } else throw err;
+          } catch (err) {
+            if (err?.name === "PasswordException") {
+              password = prompt(`Enter password for ${f.name}:`);
+              if (!password) { $("pdfPreview").innerHTML = `<p class="muted">Cancelled (password required for ${esc(f.name)}).</p>`; return; }
+              $("pdfPass").value = password;
+              doc = await pdfjsLib.getDocument({ data: data.slice(0), password }).promise;
+            } else throw err;
+          }
+          const pagesData = [];
+          for (let i = 1; i <= doc.numPages; i++) {
+            const page = await doc.getPage(i);
+            const [content, opList] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
+            pagesData.push({
+              items: content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })),
+              borders: extractHorizontalBorders(opList, pdfjsLib.OPS),
+            });
+          }
+          const hasAnyText = pagesData.some((p) => p.items.some((it) => (it.str || "").trim().length > 0));
+          if (!hasAnyText) {
+            // On-demand in-browser OCR fallback for flattened (Print-to-PDF / scanned) PDFs
+            try {
+              const worker = await getOcrWorker();
+              const ocrPagesData = [];
+              const ocrScale = 2.5;
+              for (let i = 1; i <= doc.numPages; i++) {
+                $("pdfPreview").innerHTML = `<p class="muted">OCR ${fi + 1} / ${files.length}: ${esc(f.name)} (page ${i} / ${doc.numPages})...</p>`;
+                const page = await doc.getPage(i);
+                const viewport = page.getViewport({ scale: ocrScale });
+                const canvas = document.createElement("canvas");
+                canvas.width = Math.ceil(viewport.width);
+                canvas.height = Math.ceil(viewport.height);
+                await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+                const { data: ocrRes } = await worker.recognize(canvas);
+                const words = ocrRes?.words || [];
+                ocrPagesData.push({
+                  items: ocrWordsToPdfItems(words, canvas.height, ocrScale),
+                  borders: pagesData[i - 1]?.borders || [],
+                });
+                canvas.width = 0;
+                canvas.height = 0;
+              }
+              const parsedOcr = parseBankPdfPages(ocrPagesData);
+              parsedOcr.forEach((r) => rows.push({ ...r, fileName: f.name, fromOcr: true }));
+              ocrUsedCount++;
+            } catch (ocrErr) {
+              console.warn("OCR fallback failed for", f.name, ocrErr);
+              ocrFailedFiles.push(f.name);
+            }
+            continue;
+          }
+          parseBankPdfPages(pagesData).forEach((r) => rows.push({ ...r, fileName: f.name }));
         }
-        const pagesData = [];
-        for (let i = 1; i <= doc.numPages; i++) {
-          const page = await doc.getPage(i);
-          const [content, opList] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
-          pagesData.push({
-            items: content.items.map((it) => ({ x: it.transform[4], y: it.transform[5], str: it.str })),
-            borders: extractHorizontalBorders(opList, pdfjsLib.OPS),
-          });
-        }
-        const hasAnyText = pagesData.some((p) => p.items.some((it) => (it.str || "").trim().length > 0));
-        if (!hasAnyText) {
-          noTextFiles.push(f.name);
-          continue;
-        }
-        parseBankPdfPages(pagesData).forEach((r) => rows.push({ ...r, fileName: f.name }));
+      } finally {
+        if (ocrWorker) { try { await ocrWorker.terminate(); } catch {} }
       }
-      const noTextNote = noTextFiles.length
-        ? `<div class="card" style="border-color:var(--warn, #d97706);background:var(--bg);box-shadow:none;padding:10px 14px;font-size:12.5px;"><strong>Skipped ${noTextFiles.length} PDF${noTextFiles.length === 1 ? "" : "s"} with no text layer</strong> (e.g. saved via Microsoft Print to PDF or scanned): ${esc(noTextFiles.slice(0, 6).join(", "))}${noTextFiles.length > 6 ? ` +${noTextFiles.length - 6} more` : ""}. Upload the original password-protected PDF or convert to CSV.</div>`
+      const ocrFailNote = ocrFailedFiles.length
+        ? `<div class="card" style="border-color:var(--warn, #d97706);background:var(--bg);box-shadow:none;padding:10px 14px;font-size:12.5px;"><strong>Could not OCR ${ocrFailedFiles.length} PDF${ocrFailedFiles.length === 1 ? "" : "s"}:</strong> ${esc(ocrFailedFiles.slice(0, 6).join(", "))}${ocrFailedFiles.length > 6 ? ` +${ocrFailedFiles.length - 6} more` : ""}. Check internet access for OCR model download or upload the original password-protected PDF.</div>`
         : "";
       if (!rows.length) {
-        $("pdfPreview").innerHTML = noTextNote || `<p class="muted">No transaction rows detected (PDF may be scanned/image-only or use an unsupported layout).</p>`;
+        $("pdfPreview").innerHTML = ocrFailNote || `<p class="muted">No transaction rows detected (PDF may be scanned/image-only or use an unsupported layout).</p>`;
         return;
       }
       const selectedAccId = $("csvAcc")?.value || "";
@@ -6031,8 +6073,13 @@ function openCsvImportDrawer() {
         const totDeb = selected.filter((r) => r.direction === "debit").reduce((s, r) => s + Number(r.amount || 0), 0);
         const totCred = selected.filter((r) => r.direction === "credit").reduce((s, r) => s + Number(r.amount || 0), 0);
         const visible = hideDups ? rows.map((r, i) => ({ r, i })).filter(({ r }) => !r.isDup) : rows.map((r, i) => ({ r, i }));
+        const balFailCount = rows.filter((r) => r.balOk === false).length;
+        const ocrNote = ocrUsedCount
+          ? `<div class="card" style="border-color:var(--warn, #d97706);background:var(--bg);box-shadow:none;padding:10px 14px;font-size:12.5px;">Used in-browser <strong>OCR</strong> on <strong>${ocrUsedCount}</strong> flattened/image PDF${ocrUsedCount === 1 ? "" : "s"}${balFailCount ? ` · <strong>${balFailCount}</strong> row${balFailCount === 1 ? "" : "s"} flagged <strong>CHECK</strong> (running balance mismatch)` : " · all running balances matched"}.</div>`
+          : "";
         $("pdfPreview").innerHTML = `
-          ${noTextNote}
+          ${ocrFailNote}
+          ${ocrNote}
           <div class="card" style="background:var(--bg);box-shadow:none;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;">
               <span>${files.length} file${files.length === 1 ? "" : "s"} · Selected: <strong>${selected.length} / ${rows.length}</strong>${dupCount ? ` (${dupCount} dup)` : ""}</span>
@@ -6057,6 +6104,7 @@ function openCsvImportDrawer() {
                       <div style="display:flex;align-items:center;gap:6px;">
                         <input type="text" data-pdesc="${i}" value="${esc(r.description)}" style="padding:4px 6px;font-size:12px;width:100%;" />
                         ${r.isDup ? `<span class="tag tag-partial" style="flex-shrink:0;">DUP</span>` : ""}
+                        ${r.balOk === false ? `<span class="tag tag-over" style="flex-shrink:0;" title="Running balance mismatch — verify amount/type">CHECK</span>` : ""}
                       </div>
                     </td>
                     <td><select data-pdir="${i}" style="padding:4px 6px;font-size:12px;"><option value="debit" ${r.direction === "debit" ? "selected" : ""}>Debit</option><option value="credit" ${r.direction === "credit" ? "selected" : ""}>Credit</option></select></td>

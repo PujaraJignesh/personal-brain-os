@@ -15,7 +15,7 @@ import {
   computeUpcomingNoticesFromData, buildIcsContent,
 } from "../domain/notices.js";
 import { computeHoldingStatsFromData } from "../domain/holdings.js";
-import { parseCSVText, normalizeStmtDate, assignStatementTimes, markPdfDuplicates, parseBankPdfPages } from "../domain/importers.js";
+import { parseCSVText, normalizeStmtDate, assignStatementTimes, markPdfDuplicates, parseBankPdfPages, ocrWordsToPdfItems } from "../domain/importers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -548,6 +548,39 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
   assert.equal(axisParsed[0].amount, 10000);
   assert.equal(axisParsed[1].direction, "credit");
   assert.equal(axisParsed[1].amount, 215);
+
+  // OCR word-box conversion (top-down -> bottom-up, split comma/date, .oo -> .00) + balOk flag
+  const ocrItems = ocrWordsToPdfItems([
+    { text: "Transaction", bbox: { x0: 100, y0: 100, x1: 200, y1: 120 } },
+    { text: "Date", bbox: { x0: 205, y0: 100, x1: 240, y1: 120 } },
+    { text: "Withdrawals", bbox: { x0: 800, y0: 100, x1: 900, y1: 120 } },
+    { text: "Deposits", bbox: { x0: 975, y0: 100, x1: 1050, y1: 120 } },
+    { text: "Running", bbox: { x0: 1150, y0: 100, x1: 1220, y1: 120 } },
+    { text: "Balance", bbox: { x0: 1225, y0: 100, x1: 1300, y1: 120 } },
+    { text: "01", bbox: { x0: 100, y0: 160, x1: 120, y1: 180 } },
+    { text: "/05/2020", bbox: { x0: 124, y0: 160, x1: 200, y1: 180 } },
+    { text: "B/F", bbox: { x0: 350, y0: 160, x1: 390, y1: 180 } },
+    { text: "10,000.oo", bbox: { x0: 1180, y0: 160, x1: 1290, y1: 180 } },
+    { text: "01105/2020", bbox: { x0: 100, y0: 220, x1: 200, y1: 240 } },
+    { text: "Sample", bbox: { x0: 350, y0: 220, x1: 420, y1: 240 } },
+    { text: "1", bbox: { x0: 820, y0: 220, x1: 830, y1: 240 } },
+    { text: ",500.oo", bbox: { x0: 835, y0: 220, x1: 900, y1: 240 } },
+    { text: "0.00", bbox: { x0: 1000, y0: 220, x1: 1040, y1: 240 } },
+    { text: "8,500.00", bbox: { x0: 1180, y0: 220, x1: 1290, y1: 240 } },
+    // Deliberately corrupted balance to verify balOk === false flag
+    { text: "02/05/2020", bbox: { x0: 100, y0: 280, x1: 200, y1: 300 } },
+    { text: "Sample", bbox: { x0: 350, y0: 280, x1: 420, y1: 300 } },
+    { text: "500.00", bbox: { x0: 820, y0: 280, x1: 880, y1: 300 } },
+    { text: "0.00", bbox: { x0: 1000, y0: 280, x1: 1040, y1: 300 } },
+    { text: "8,100.00", bbox: { x0: 1180, y0: 280, x1: 1290, y1: 300 } },
+  ], 1500, 2.5);
+  const ocrParsed = parseBankPdfPages([{ items: ocrItems, borders: [] }]);
+  assert.equal(ocrParsed.length, 2, "OCR items must parse cleanly via parseBankPdfPages");
+  assert.equal(ocrParsed[0].date, "2020-05-01");
+  assert.equal(ocrParsed[0].amount, 1500);
+  assert.equal(ocrParsed[0].direction, "debit");
+  assert.equal(ocrParsed[0].balOk, true, "Exact running balance must set balOk = true");
+  assert.equal(ocrParsed[1].balOk, false, "Mismatched OCR balance must set balOk = false");
 
   // P3-7: Demo attachment >45 KB rejects instead of silently truncating
   const origFR = globalThis.FileReader;

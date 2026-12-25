@@ -172,7 +172,7 @@ export function parseBankPdfPages(pagesData) {
       return "bf";
     }
 
-    let amount = 0, direction = "debit", curBal = null;
+    let amount = 0, direction = "debit", curBal = null, balOk = null;
     if (numTokens.length >= 1) {
       if (colX.debit !== null && colX.credit !== null) {
         const balanceIsRightmost = colX.balance !== null && colX.balance > colX.credit && colX.balance > colX.debit;
@@ -203,6 +203,10 @@ export function parseBankPdfPages(pagesData) {
             direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
             if (pick.isNeg) direction = direction === "debit" ? "credit" : "debit";
           }
+          if (curBal !== null && prevBal !== null) {
+            const expected = direction === "credit" ? prevBal + amount : prevBal - amount;
+            balOk = Math.abs(expected - curBal) < 0.05;
+          }
         }
       } else {
         if (numTokens.length >= 2) curBal = numTokens[numTokens.length - 1].val;
@@ -213,10 +217,14 @@ export function parseBankPdfPages(pagesData) {
         else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
         else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
         else if (/\b(cr|credit|salary|refund|interest|neft.*in|imps.*in)\b/i.test(fullText)) direction = "credit";
+        if (curBal !== null && prevBal !== null) {
+          const expected = direction === "credit" ? prevBal + amount : prevBal - amount;
+          balOk = Math.abs(expected - curBal) < 0.05;
+        }
       }
       if (curBal !== null) prevBal = curBal;
     }
-    return { date: dateVal, description: lineDesc, amount, direction };
+    return { date: dateVal, description: lineDesc, amount, direction, bal: curBal, balOk };
   };
 
   for (const { items, borders } of pagesData) {
@@ -312,4 +320,55 @@ export function markPdfDuplicates(rows, existingTxns = [], accountId = "") {
     }
     return { ...r, isDup: false, include: true };
   });
+}
+
+/**
+ * Converts Tesseract.js word bounding boxes (top-down image coordinates) into
+ * pdf.js-compatible { x, y, str } items (bottom-up coordinates) with gentle
+ * cleanup for common OCR splits in bank statements (split commas/dates, .oo).
+ */
+export function ocrWordsToPdfItems(words = [], pageHeight = 1000, scale = 1) {
+  const s = scale > 0 ? scale : 1;
+  const normTok = (raw) => {
+    let t = String(raw || "").trim();
+    if (!t) return "";
+    // Fix common OCR decimal zeros (e.g. 21,500.oo -> 21,500.00)
+    t = t.replace(/\.([oO]{2})$/, ".00").replace(/\.(\d)[oO]$/, ".$10").replace(/\.[oO](\d)$/, ".0$1");
+    // Fix merged first slash in DD/MM/YYYY (e.g. 01105/2020 -> 01/05/2020)
+    const mDate = t.match(/^(\d{2})1(\d{2})\/(\d{4})$/);
+    if (mDate) {
+      const dd = Number(mDate[1]), mm = Number(mDate[2]);
+      if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) t = `${mDate[1]}/${mDate[2]}/${mDate[3]}`;
+    }
+    return t;
+  };
+
+  const mapped = words
+    .map((w) => {
+      const str = normTok(w?.text);
+      const b = w?.bbox;
+      if (!str || !b) return null;
+      const x = b.x0 / s;
+      const x1 = b.x1 / s;
+      const y = (pageHeight - (b.y0 + b.y1) / 2) / s;
+      return { x, x1, y, str };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (Math.abs(a.y - b.y) > 4 ? b.y - a.y : a.x - b.x));
+
+  const out = [];
+  for (const it of mapped) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev.y - it.y) <= 4 && it.x - prev.x1 <= 10) {
+      const splitNum = /^[\d,]+$/.test(prev.str) && /^[,.]\d/.test(it.str);
+      const splitDate = /^\d{2}$/.test(prev.str) && /^\/\d{2}\/\d{4}$/.test(it.str);
+      if (splitNum || splitDate) {
+        prev.str = normTok(prev.str + it.str);
+        prev.x1 = it.x1;
+        continue;
+      }
+    }
+    out.push({ x: it.x, x1: it.x1, y: it.y, str: it.str });
+  }
+  return out.map(({ x, y, str }) => ({ x, y, str }));
 }
