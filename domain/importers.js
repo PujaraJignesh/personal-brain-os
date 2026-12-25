@@ -121,9 +121,9 @@ export function parseBankPdfPages(pagesData) {
   const dateRe = /^(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const amtRe = /(?:^|\s)(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
-  const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
+  const skipRe = /^(page\s+\d+|statement\s+of|(?:your\s+)?opening\s+balance|(?:your\s+)?closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
   const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
-  const endSectionRe = /\b(term\s+deposits?\s+details|current\s+fd\s+opening|fixed\s+deposit\s+details|recurring\s+deposit\s+details|loan\s+account\s+details|mutual\s+fund\s+details|yes\s+rewardz\s+program|important\s+message\s+for\s+you)\b/i;
+  const endSectionRe = /\b(transaction\s+overview|term\s+deposits?\s+details|current\s+fd\s+opening|fixed\s+deposit\s+details|recurring\s+deposit\s+details|loan\s+account\s+details|mutual\s+fund\s+details|yes\s+rewardz\s+program|important\s+message\s+for\s+you)\b/i;
 
   let colX = { debit: null, credit: null, balance: null };
   let sawHeader = false;
@@ -178,7 +178,7 @@ export function parseBankPdfPages(pagesData) {
       .replace(/\s+/g, " ")
       .trim();
 
-    if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
+    if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|(?:your\s+)?opening\s+balance|(?:your\s+)?closing\s+balance)\b/i.test(lineDesc)) {
       if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
       return "bf";
     }
@@ -210,6 +210,7 @@ export function parseBankPdfPages(pagesData) {
           else if (pick.tag === "dr") direction = "debit";
           else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
           else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
+          else if (/\b(interest\s+credit|cr\/|upi\/cr|neft\s+cr)\b/i.test(fullText) && !pick.isNeg) direction = "credit";
           else {
             direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
             if (pick.isNeg) direction = direction === "debit" ? "credit" : "debit";

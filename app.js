@@ -4,25 +4,25 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=79";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=79";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=79";
+} from "./adapters/storage.js?v=80";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=80";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=80";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=79";
+} from "./domain/notices.js?v=80";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=79";
+} from "./domain/holdings.js?v=80";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=79";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=79";
+} from "./domain/importers.js?v=80";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=80";
 import {
   SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
-} from "./domain/extras.js?v=79";
+} from "./domain/extras.js?v=80";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";

@@ -744,4 +744,22 @@ test("Sprint 5 domain modules: matchManualTransactions (P2-10) & projectSchedule
   assert.equal(coupons[0].reconciled, true);
   assert.equal(coupons[0].matchedTxnId, "t_cpn");
   assert.equal(coupons[1].reconciled, false);
+
+  // Regression: SBI OCR summary rows ("Your Opening/Closing Balance on", "TRANSACTION OVERVIEW") & INTEREST CREDIT
+  const { parseBankPdfPages } = await import("../domain/importers.js");
+  const sbiRows = parseBankPdfPages([{
+    borders: [],
+    items: [
+      { x: 10, y: 700, str: "Date" }, { x: 80, y: 700, str: "Transaction Reference" },
+      { x: 300, y: 700, str: "Credit" }, { x: 370, y: 700, str: "Debit" }, { x: 450, y: 700, str: "Balance" },
+      { x: 10, y: 680, str: "01-09-23" }, { x: 80, y: 680, str: "Your Opening Balance on : Z" }, { x: 450, y: 680, str: "2862.00" },
+      { x: 10, y: 660, str: "25-09-23" }, { x: 80, y: 660, str: "INTEREST CREDIT = =" }, { x: 300, y: 660, str: "20.00" }, { x: 450, y: 660, str: "2882.00" },
+      { x: 10, y: 640, str: "30-09-23" }, { x: 80, y: 640, str: "Your Closing Balance on : <" }, { x: 450, y: 640, str: "2882.00" },
+      { x: 10, y: 610, str: "TRANSACTION OVERVIEW" },
+      { x: 10, y: 590, str: "30-09-23" }, { x: 80, y: 590, str: "Your Closing Balance on 30-09-23:" }, { x: 450, y: 590, str: "2882.00" },
+    ],
+  }]);
+  assert.equal(sbiRows.length, 1);
+  assert.equal(sbiRows[0].direction, "credit");
+  assert.equal(sbiRows[0].amount, 20);
 });
