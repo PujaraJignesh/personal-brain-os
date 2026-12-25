@@ -673,8 +673,30 @@ test("Static security, duplicate-function, CSP & version-stamp checks", () => {
     ...appSrc.matchAll(/from "\.\/(?:adapters|domain)\/[^"]+\?v=(\d+)"/g),
   ].map((m) => m[1]);
   versions.push(swVer);
-  assert.equal(versions.length, 10, "Expected 10 version stamps (2 index.html, 7 app.js, 1 sw.js)");
+  assert.equal(versions.length, 11, "Expected 11 version stamps (2 index.html, 8 app.js, 1 sw.js)");
   assert.equal(new Set(versions).size, 1, `Mismatched ?v=N versions: ${versions.join(",")}`);
+});
+
+test("Sprint 6 helpers: currency (P2-5), recurring templates (P2-4) & legacy accounts (P2-7)", async () => {
+  const { SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts } = await import("../domain/extras.js");
+  assert.ok(SUPPORTED_CURRENCIES.includes("INR") && SUPPORTED_CURRENCIES.includes("USD"));
+  assert.equal(convertToINR(125.5, "INR", 90), 125.5);
+  assert.equal(convertToINR(10, "USD", 84.5), 845);
+  assert.throws(() => convertToINR(10, "USD", 0), /FX rate/);
+  assert.match(formatCurrencyNote(10, "USD", 84.5, "Cloud sub"), /\[FX: USD 10\.00 @ 84\.5\] Cloud sub/);
+
+  const draft = buildDraftFromTemplate({ account_id: "acc_a", amount: 5000, direction: "debit", title: "Monthly SIP", category: "Investment", tags: "sip" }, "2027-01-05");
+  assert.equal(draft.date, "2027-01-05");
+  assert.equal(draft.source, "manual");
+  assert.equal(draft.split.amount, 5000);
+
+  const legacy = findLegacyUnmappedAccounts([
+    { account_id: "a1", name: "Cash", type: "cash", status: "active" },
+    { account_id: "a2", name: "Mapped Bank", type: "bank", status: "active", blueprint_id: "bp_bank", relationship_id: "rel_1" },
+    { account_id: "a3", name: "Old Bank", type: "bank", status: "active" },
+    { account_id: "a4", name: "Closed Bank", type: "bank", status: "closed" },
+  ]);
+  assert.deepEqual(legacy.map((a) => a.account_id), ["a3"]);
 });
 
 test("Sprint 5 domain modules: matchManualTransactions (P2-10) & projectScheduledCashFlows (P2-11)", async () => {

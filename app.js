@@ -4,22 +4,25 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=78";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=78";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=78";
+} from "./adapters/storage.js?v=79";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=79";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=79";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=78";
+} from "./domain/notices.js?v=79";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=78";
+} from "./domain/holdings.js?v=79";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=78";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=78";
+} from "./domain/importers.js?v=79";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=79";
+import {
+  SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
+} from "./domain/extras.js?v=79";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -1254,6 +1257,7 @@ function renderFinanceDashboard(balances) {
     ["Tax Assets / TDS", invTax, "#6b705c"],
   ].filter((r) => r[1] > 0);
 
+  const legacyUnmapped = findLegacyUnmappedAccounts(state.accounts);
   // P2-11 Scheduled cash-flow prediction markers (next 90 days)
   const preds = projectScheduledCashFlows({
     accounts: balances,
@@ -1387,6 +1391,12 @@ function renderFinanceDashboard(balances) {
           ${holdMktInfo.hasNavDiff ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--rule);padding-top:8px;">Holdings cost ${fmtINR(holdMktInfo.cost)} · Market ${fmtINR(holdMktInfo.mkt)} · <strong style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</strong></div>` : ""}
         </div>
       </div>
+
+      ${legacyUnmapped.length ? `
+        <div class="card" style="padding:12px 16px;border-color:var(--soon);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;">
+          <span><strong>${legacyUnmapped.length} legacy account${legacyUnmapped.length === 1 ? "" : "s"} unmapped</strong> — missing Blueprint or Relationship link (${esc(legacyUnmapped.slice(0, 3).map((a) => a.name).join(", "))}${legacyUnmapped.length > 3 ? ` +${legacyUnmapped.length - 3}` : ""}).</span>
+          <button class="btn btn-outline btn-sm" data-djump-accounts="1">Review Accounts</button>
+        </div>` : ""}
 
       ${preds.length ? `
         <div class="card stack" style="gap:10px;padding:14px 18px;">
@@ -3167,6 +3177,9 @@ function renderFinance(root) {
   root.querySelectorAll("[data-djump-iou]").forEach((el) => {
     el.onclick = () => { state.financeView = "entries"; state.entryOwnerFilter = "receivable"; state.pages.entries = 1; render(); };
   });
+  root.querySelectorAll("[data-djump-accounts]").forEach((el) => {
+    el.onclick = () => { state.financeView = "accounts"; render(); };
+  });
   root.querySelectorAll("[data-djump-rep]").forEach((el) => {
     el.onclick = () => {
       state.financeView = "reports";
@@ -4218,11 +4231,28 @@ function openEditTxnDrawer(txnId) {
     openSplitDrawer(txnId);
   };
   $("etxDelete").onclick = async () => {
-    if (!confirm("Delete this transaction and all its splits?")) return;
+    const snapTxn = state.txns.find((t) => t.txn_id === txnId);
+    const snapSplits = state.splits.filter((s) => s.txn_id === txnId).map((s) => ({ ...s }));
+    const msg = snapSplits.length
+      ? `Delete this transaction and ${snapSplits.length} split${snapSplits.length === 1 ? "" : "s"}? (You can Undo for 8s)`
+      : "Delete this transaction? (You can Undo for 8s)";
+    if (!confirm(msg)) return;
     await state.adapter.deleteBankTransaction(txnId);
     closeDrawer();
-    toast("Transaction deleted");
     await loadAll();
+    toast("Transaction deleted", snapTxn ? {
+      undoLabel: "Undo",
+      duration: 8000,
+      onUndo: async () => {
+        const added = await state.adapter.addBankTransactionsBatch([{ ...snapTxn }]);
+        const restoredId = added?.[0]?.txn_id || snapTxn.txn_id;
+        if (snapSplits.length && typeof state.adapter.restoreSplitsBatch === "function") {
+          await state.adapter.restoreSplitsBatch(snapSplits.map((s) => ({ ...s, txn_id: restoredId })));
+        }
+        await loadAll();
+        toast("Transaction restored");
+      },
+    } : null);
   };
 }
 
@@ -6357,6 +6387,8 @@ function openCsvImportDrawer() {
                       <div style="display:flex;align-items:center;gap:6px;">
                         <input type="text" data-pdesc="${i}" value="${esc(r.description)}" style="padding:4px 6px;font-size:12px;width:100%;" />
                         ${r.isDup ? `<span class="tag tag-partial" style="flex-shrink:0;">DUP</span>` : ""}
+                        ${r.linkManual ? `<button type="button" class="btn btn-outline btn-sm" data-plink="${i}" style="flex-shrink:0;padding:2px 7px;font-size:11px;" title="Link bank details to manual entry (${esc(r.matchedManualDate)}, ${esc(r.matchedManualAmount)})">Link &amp; Verify</button>` : ""}
+                        ${r.linkedDone ? `<span class="tag tag-split" style="flex-shrink:0;">LINKED</span>` : ""}
                         ${r.balOk === false ? `<span class="tag tag-over" style="flex-shrink:0;" title="Running balance mismatch — verify amount/type">CHECK</span>` : ""}
                       </div>
                     </td>
@@ -6374,6 +6406,32 @@ function openCsvImportDrawer() {
         $("pdfPreview").querySelectorAll("[data-pdesc]").forEach((el) => { el.oninput = () => { rows[Number(el.dataset.pdesc)].description = el.value; }; });
         $("pdfPreview").querySelectorAll("[data-pdir]").forEach((el) => { el.onchange = () => { rows[Number(el.dataset.pdir)].direction = el.value; renderPdfPreview(); }; });
         $("pdfPreview").querySelectorAll("[data-pamt]").forEach((el) => { el.oninput = () => { rows[Number(el.dataset.pamt)].amount = Number(el.value || 0); }; });
+        $("pdfPreview").querySelectorAll("[data-plink]").forEach((btn) => {
+          btn.onclick = async () => {
+            const idx = Number(btn.dataset.plink);
+            const row = rows[idx];
+            if (!row?.matchedManualTxnId) return;
+            btn.disabled = true;
+            btn.textContent = "Linking...";
+            try {
+              await state.adapter.updateBankTransaction(row.matchedManualTxnId, {
+                date: row.date || row.matchedManualDate,
+                raw_description: row.description || row.matchedManualDesc,
+                source: "pdf",
+              });
+              row.linkManual = false;
+              row.linkedDone = true;
+              row.include = false;
+              await loadAll();
+              toast("Manual entry linked & verified");
+              renderPdfPreview();
+            } catch (err) {
+              btn.disabled = false;
+              btn.textContent = "Link & Verify";
+              toast("Link failed: " + (err?.message || err));
+            }
+          };
+        });
 
         $("pdfImportBtn").onclick = async () => {
           const picked = rows.filter((r) => r.include && Number(r.amount) > 0);
