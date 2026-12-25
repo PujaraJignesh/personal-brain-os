@@ -2,6 +2,10 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v70` — 2026-12-25 (`?v=70`, Fix: Bank PDF `B/F` & Running Balance Column Guard)
+- **Fix:** `parseBankPdfPages()` in `domain/importers.js` now strips **all** dates (not just the first) before checking `B/F`/`C/F`/opening-balance rows, guards single-number rows sitting in the rightmost `Running Balance` column, selects the rightmost token as balance when `balance` column is rightmost, and skips common bank statement footer/disclaimer text (e.g., `Mandatory disclaimer`, `Transaction codes in your account statement`).
+- **Tests:** Added synthetic multi-date `B/F` + `0.00` withdrawal + deposit + `Running Balance` regression test in `tests/pbos.test.mjs`.
+
 ## `v69` — 2026-12-24 (`?v=69`, Fix: Include FIFO Realized Gain in Holding Net Return)
 - **Fix:** `computeHoldingStatsFromData()` in `domain/holdings.js` now computes `netReturn = realizedReturn + fifoRealizedGain + unrealizedPnl - fees` so matured/sold holdings accurately reflect capital gain/loss alongside coupon/dividend income and fees.
 - **Tests:** Asserted `netReturn` includes `fifoRealizedGain` in `tests/pbos.test.mjs`.

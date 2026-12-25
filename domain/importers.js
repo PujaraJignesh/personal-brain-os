@@ -121,8 +121,8 @@ export function parseBankPdfPages(pagesData) {
   const dateRe = /^(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
-  const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|total\s+|brought\s+forward|carried\s+forward|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
-  const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account)\b/i;
+  const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
+  const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|statement\s+of\s+transactions|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
 
   let colX = { debit: null, credit: null, balance: null };
   let sawHeader = false;
@@ -159,11 +159,30 @@ export function parseBankPdfPages(pagesData) {
       }
     });
 
+    const lineDesc = fullText
+      .replace(new RegExp(dateAnyRe.source, "gi"), "")
+      .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
+      if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
+      return "bf";
+    }
+
     let amount = 0, direction = "debit", curBal = null;
     if (numTokens.length >= 1) {
       if (colX.debit !== null && colX.credit !== null) {
+        const balanceIsRightmost = colX.balance !== null && colX.balance > colX.credit && colX.balance > colX.debit;
+        // Guard single-number rows that sit in the Running Balance column (e.g. B/F or wrapped lines)
+        if (numTokens.length === 1 && balanceIsRightmost && !numTokens[0].tag && numTokens[0].x >= colX.balance - 12) {
+          prevBal = numTokens[0].val;
+          return "bf";
+        }
         const balTok = colX.balance !== null && numTokens.length >= 2
-          ? numTokens.reduce((best, t) => Math.abs(t.x - colX.balance) < Math.abs(best.x - colX.balance) ? t : best)
+          ? (balanceIsRightmost
+            ? numTokens.reduce((best, t) => (t.x > best.x ? t : best))
+            : numTokens.reduce((best, t) => Math.abs(t.x - colX.balance) < Math.abs(best.x - colX.balance) ? t : best))
           : null;
         if (balTok) curBal = balTok.val;
         const txnToks = numTokens.filter((t) => t !== balTok && t.val > 0);
@@ -172,6 +191,8 @@ export function parseBankPdfPages(pagesData) {
           amount = pick.val;
           if (pick.tag === "cr") direction = "credit";
           else if (pick.tag === "dr") direction = "debit";
+          else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
+          else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
           else direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
         }
       } else {
@@ -185,17 +206,6 @@ export function parseBankPdfPages(pagesData) {
         else if (/\b(cr|credit|salary|refund|interest|neft.*in|imps.*in)\b/i.test(fullText)) direction = "credit";
       }
       if (curBal !== null) prevBal = curBal;
-    }
-
-    const lineDesc = fullText
-      .replace(allowAnyDate ? dateAnyRe : dateRe, "")
-      .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    if (/^(?:b\/?f|c\/?f|brought\s+forward|carried\s+forward|opening\s+balance|closing\s+balance)\b/i.test(lineDesc)) {
-      if (numTokens.length) prevBal = numTokens[numTokens.length - 1].val;
-      return "bf";
     }
     return { date: dateVal, description: lineDesc, amount, direction };
   };

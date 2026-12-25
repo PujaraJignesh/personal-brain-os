@@ -15,7 +15,7 @@ import {
   computeUpcomingNoticesFromData, buildIcsContent,
 } from "../domain/notices.js";
 import { computeHoldingStatsFromData } from "../domain/holdings.js";
-import { parseCSVText, normalizeStmtDate, assignStatementTimes, markPdfDuplicates } from "../domain/importers.js";
+import { parseCSVText, normalizeStmtDate, assignStatementTimes, markPdfDuplicates, parseBankPdfPages } from "../domain/importers.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -423,6 +423,36 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
     date: "2026-02-13", account_id: "acc_axis", direction: "debit", amount: 10000, raw_description: "ATM-CASH/BOPAL",
   })), "acc_axis");
   assert.equal(reimp.filter((r) => r.isDup).length, 4, "Re-import of exact same 4 marks all 4 DUP");
+
+  // Multi-date B/F + 0.00 withdrawal + deposit + Running Balance column guard (Yes Bank layout)
+  const samplePages = [{
+    borders: [500, 470, 440, 410],
+    items: [
+      { x: 40, y: 485, str: "Transaction Date" },
+      { x: 105, y: 485, str: "Value Date" },
+      { x: 170, y: 485, str: "Description" },
+      { x: 320, y: 485, str: "Withdrawals" },
+      { x: 390, y: 485, str: "Deposits" },
+      { x: 460, y: 485, str: "Running Balance" },
+      // B/F row with two dates and only running balance
+      { x: 40, y: 455, str: "01/06/2026" },
+      { x: 105, y: 455, str: "01/06/2026" },
+      { x: 170, y: 455, str: "B/F ..." },
+      { x: 495, y: 455, str: "10,962.91" },
+      // Real deposit row with 0.00 withdrawal, 68.00 deposit, 11,030.91 running balance
+      { x: 40, y: 425, str: "01/07/2026" },
+      { x: 105, y: 425, str: "30/06/2026" },
+      { x: 170, y: 425, str: "Credit Interest Capitalised on SB A/c" },
+      { x: 350, y: 425, str: "0.00" },
+      { x: 420, y: 425, str: "68.00" },
+      { x: 495, y: 425, str: "11,030.91" },
+    ],
+  }];
+  const parsedPdf = parseBankPdfPages(samplePages);
+  assert.equal(parsedPdf.length, 1, "B/F row with two dates must be skipped");
+  assert.equal(parsedPdf[0].date, "2026-07-01");
+  assert.equal(parsedPdf[0].amount, 68, "Must pick Deposit 68.00, not Running Balance 11,030.91");
+  assert.equal(parsedPdf[0].direction, "credit");
 
   // P3-7: Demo attachment >45 KB rejects instead of silently truncating
   const origFR = globalThis.FileReader;
