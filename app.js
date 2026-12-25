@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=71";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=71";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=71";
+} from "./adapters/storage.js?v=72";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=72";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=72";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=71";
+} from "./domain/notices.js?v=72";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=71";
+} from "./domain/holdings.js?v=72";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates,
-} from "./domain/importers.js?v=71";
+} from "./domain/importers.js?v=72";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -5982,6 +5982,7 @@ function openCsvImportDrawer() {
       pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
       let password = $("pdfPass").value || undefined;
       let rows = [];
+      const noTextFiles = [];
       for (let fi = 0; fi < files.length; fi++) {
         const f = files[fi];
         $("pdfPreview").innerHTML = `<p class="muted">Parsing ${fi + 1} / ${files.length}: ${esc(f.name)}...</p>`;
@@ -6006,10 +6007,18 @@ function openCsvImportDrawer() {
             borders: extractHorizontalBorders(opList, pdfjsLib.OPS),
           });
         }
+        const hasAnyText = pagesData.some((p) => p.items.some((it) => (it.str || "").trim().length > 0));
+        if (!hasAnyText) {
+          noTextFiles.push(f.name);
+          continue;
+        }
         parseBankPdfPages(pagesData).forEach((r) => rows.push({ ...r, fileName: f.name }));
       }
+      const noTextNote = noTextFiles.length
+        ? `<div class="card" style="border-color:var(--warn, #d97706);background:var(--bg);box-shadow:none;padding:10px 14px;font-size:12.5px;"><strong>Skipped ${noTextFiles.length} PDF${noTextFiles.length === 1 ? "" : "s"} with no text layer</strong> (e.g. saved via Microsoft Print to PDF or scanned): ${esc(noTextFiles.slice(0, 6).join(", "))}${noTextFiles.length > 6 ? ` +${noTextFiles.length - 6} more` : ""}. Upload the original password-protected PDF or convert to CSV.</div>`
+        : "";
       if (!rows.length) {
-        $("pdfPreview").innerHTML = `<p class="muted">No transaction rows detected (PDF may be scanned/image-only or use an unsupported layout).</p>`;
+        $("pdfPreview").innerHTML = noTextNote || `<p class="muted">No transaction rows detected (PDF may be scanned/image-only or use an unsupported layout).</p>`;
         return;
       }
       const selectedAccId = $("csvAcc")?.value || "";
@@ -6023,6 +6032,7 @@ function openCsvImportDrawer() {
         const totCred = selected.filter((r) => r.direction === "credit").reduce((s, r) => s + Number(r.amount || 0), 0);
         const visible = hideDups ? rows.map((r, i) => ({ r, i })).filter(({ r }) => !r.isDup) : rows.map((r, i) => ({ r, i }));
         $("pdfPreview").innerHTML = `
+          ${noTextNote}
           <div class="card" style="background:var(--bg);box-shadow:none;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;">
               <span>${files.length} file${files.length === 1 ? "" : "s"} · Selected: <strong>${selected.length} / ${rows.length}</strong>${dupCount ? ` (${dupCount} dup)` : ""}</span>

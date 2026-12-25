@@ -488,6 +488,67 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
   assert.equal(fb[1].amount, 34800);
   assert.equal(fb[1].direction, "credit");
 
+  // Reversal (negative withdrawal -> credit), Deposits-before-Withdrawals (DD-Mon-YYYY), & trailing no-balance footer skip
+  const revAndOrderPages = [{
+    borders: [600, 570, 540, 510, 480, 450],
+    items: [
+      { x: 40, y: 585, str: "Transaction Date" },
+      { x: 110, y: 585, str: "Description" },
+      { x: 310, y: 585, str: "Deposits" },
+      { x: 385, y: 585, str: "Withdrawals" },
+      { x: 465, y: 585, str: "Running Balance" },
+      { x: 40, y: 555, str: "01-Jan-2023" },
+      { x: 110, y: 555, str: "B/F ..." },
+      { x: 495, y: 555, str: "50,000.00" },
+      { x: 40, y: 525, str: "02-Jan-2023" },
+      { x: 110, y: 525, str: "ATM Cash Withdrawal" },
+      { x: 340, y: 525, str: "0.00" },
+      { x: 410, y: 525, str: "10,000.00" },
+      { x: 495, y: 525, str: "40,000.00" },
+      { x: 40, y: 495, str: "02-Jan-2023" },
+      { x: 110, y: 495, str: "ATM Cash Reversal" },
+      { x: 340, y: 495, str: "0.00" },
+      { x: 410, y: 495, str: "-10,000.00" },
+      { x: 495, y: 495, str: "50,000.00" },
+      // Trailing non-transaction row with date + single amount, no running balance
+      { x: 40, y: 465, str: "02-Jan-2023" },
+      { x: 410, y: 465, str: "7.40" },
+    ],
+  }];
+  const revParsed = parseBankPdfPages(revAndOrderPages);
+  assert.equal(revParsed.length, 2, "Must skip B/F and no-balance trailing row");
+  assert.equal(revParsed[0].date, "2023-01-02");
+  assert.equal(revParsed[0].amount, 10000);
+  assert.equal(revParsed[0].direction, "debit");
+  assert.equal(revParsed[1].amount, 10000);
+  assert.equal(revParsed[1].direction, "credit", "Negative withdrawal must parse as credit reversal");
+
+  // Axis-style regression (Particulars | Debit | Credit | Balance, blank opposite column)
+  const axisPages = [{
+    borders: [500, 470, 440, 410],
+    items: [
+      { x: 40, y: 485, str: "Tran Date" },
+      { x: 110, y: 485, str: "Particulars" },
+      { x: 310, y: 485, str: "Debit" },
+      { x: 385, y: 485, str: "Credit" },
+      { x: 465, y: 485, str: "Balance" },
+      { x: 40, y: 455, str: "15-03-2025" },
+      { x: 110, y: 455, str: "ATM-CASH/SAMPLE" },
+      { x: 330, y: 455, str: "10,000.00" },
+      { x: 490, y: 455, str: "25,000.00" },
+      { x: 40, y: 425, str: "31-03-2025" },
+      { x: 110, y: 425, str: "Int.Pd" },
+      { x: 405, y: 425, str: "215.00" },
+      { x: 490, y: 425, str: "25,215.00" },
+    ],
+  }];
+  const axisParsed = parseBankPdfPages(axisPages);
+  assert.equal(axisParsed.length, 2, "Axis-style layout must remain unaffected");
+  assert.equal(axisParsed[0].direction, "debit");
+  assert.equal(axisParsed[0].amount, 10000);
+  assert.equal(axisParsed[1].direction, "credit");
+  assert.equal(axisParsed[1].amount, 215);
+
   // P3-7: Demo attachment >45 KB rejects instead of silently truncating
   const origFR = globalThis.FileReader;
   globalThis.FileReader = class {

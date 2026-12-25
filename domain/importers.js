@@ -120,7 +120,7 @@ export function extractHorizontalBorders(opList, OPS) {
 export function parseBankPdfPages(pagesData) {
   const dateRe = /^(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const dateAnyRe = /\b(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{1,2}[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/]\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
-  const amtRe = /(?:^|\s)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
+  const amtRe = /(?:^|\s)(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
   const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
   const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
 
@@ -154,14 +154,16 @@ export function parseBankPdfPages(pagesData) {
       let m;
       const re = new RegExp(amtRe.source, "gi");
       while ((m = re.exec(c.str)) !== null) {
-        const val = Number(m[1].replace(/,/g, ""));
-        if (!Number.isNaN(val)) numTokens.push({ x: c.x, val, tag: (m[2] || "").toLowerCase() });
+        const rawNum = Number(m[1].replace(/,/g, ""));
+        if (!Number.isNaN(rawNum)) {
+          numTokens.push({ x: c.x, val: Math.abs(rawNum), isNeg: rawNum < 0, tag: (m[2] || "").toLowerCase() });
+        }
       }
     });
 
     const lineDesc = fullText
       .replace(new RegExp(dateAnyRe.source, "gi"), "")
-      .replace(/(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
+      .replace(/-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
       .replace(/\s+/g, " ")
       .trim();
 
@@ -175,9 +177,13 @@ export function parseBankPdfPages(pagesData) {
       if (colX.debit !== null && colX.credit !== null) {
         const balanceIsRightmost = colX.balance !== null && colX.balance > colX.credit && colX.balance > colX.debit;
         // Guard single-number rows that sit in the Running Balance column (e.g. B/F or wrapped lines)
-        if (numTokens.length === 1 && balanceIsRightmost && !numTokens[0].tag && numTokens[0].x >= colX.balance - 12) {
-          prevBal = numTokens[0].val;
-          return "bf";
+        if (numTokens.length === 1 && balanceIsRightmost && !numTokens[0].tag) {
+          if (numTokens[0].x >= colX.balance - 12) {
+            prevBal = numTokens[0].val;
+            return "bf";
+          }
+          // Non-transaction footer/reward rows lack a running balance column value
+          return "skip";
         }
         const balTok = colX.balance !== null && numTokens.length >= 2
           ? (balanceIsRightmost
@@ -193,7 +199,10 @@ export function parseBankPdfPages(pagesData) {
           else if (pick.tag === "dr") direction = "debit";
           else if (curBal !== null && prevBal !== null && Math.abs((prevBal + amount) - curBal) < 0.05) direction = "credit";
           else if (curBal !== null && prevBal !== null && Math.abs((prevBal - amount) - curBal) < 0.05) direction = "debit";
-          else direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
+          else {
+            direction = Math.abs(pick.x - colX.credit) < Math.abs(pick.x - colX.debit) ? "credit" : "debit";
+            if (pick.isNeg) direction = direction === "debit" ? "credit" : "debit";
+          }
         }
       } else {
         if (numTokens.length >= 2) curBal = numTokens[numTokens.length - 1].val;

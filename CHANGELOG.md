@@ -2,6 +2,12 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v72` — 2026-12-25 (`?v=72`, Fix: Negative Withdrawal Reversals, No-Balance Footer Skip & No-Text-Layer Warning)
+- **Fix:** `parseBankPdfPages()` in `domain/importers.js` now captures optional leading `-` signs on amounts and flips direction when a withdrawal/deposit is negative (e.g., `-10,000.00` ATM reversals or `-26.64` merchant reversals parsed as `credit` instead of `debit`).
+- **Fix:** Single-number rows that lack a running-balance column value (e.g., trailing non-transaction reward/summary tables) are now skipped cleanly when the balance column is rightmost.
+- **UX:** `parseSelectedPdf()` in `app.js` now detects PDFs with zero extracted text items (e.g., flattened `Microsoft: Print To PDF` or scanned PDFs) and shows a clear warning listing skipped files instead of a generic unsupported-layout message.
+- **Tests:** Added regression tests in `tests/pbos.test.mjs` covering negative withdrawal reversals, `Deposits`-before-`Withdrawals` (`DD-Mon-YYYY`), trailing no-balance row skip, and Axis-style (`Particulars | Debit | Credit | Balance`) layout.
+
 ## `v71` — 2026-12-25 (`?v=71`, Fix: PDF Border-Box Fallback When Frame Misses Row Lines)
 - **Fix:** `parseBankPdfPages()` in `domain/importers.js` now falls back cleanly to the line-based parser when border-box extraction yields `0` rows (e.g., PDFs where only outer frame lines were detected), restoring `colX`/`sawHeader`/`prevBal` first; removed overly broad `statement of transactions` from `metaRe`.
 - **Tests:** Added outer-frame-only fallback regression test covering multi-date `B/F`, debit, and credit rows in `tests/pbos.test.mjs`.
