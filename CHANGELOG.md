@@ -2,6 +2,12 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v74` — 2026-12-25 (`?v=74`, Fix: Stop PDF Parsing at `TERM DEPOSITS` Summary, Split `B/F`-Merged Box & CSV `direction` Auto-Map)
+- **Fix (PDF — `₹71.5 L` Debit inflation):** `parseBankPdfPages()` in `domain/importers.js` now tracks `inEndSection` and stops parsing after statement-end summary rows (`Opening Balance ... Closing Balance`) or post-statement sections (`TERM DEPOSITS DETAILS`, `Current FD Opening`, `Loan Account Details`, etc.) so FD principal rows are never imported as bank debits. Verified `7/7` real Yes Bank statement layouts (2018–2026) match exact `₹0.00`.
+- **Fix (PDF — `B/F` merged box):** When a single border box contains both `B/F` and a date-led transaction row (missing horizontal border between them), `parseBankPdfPages()` splits the box by y-line so the first transaction is preserved.
+- **Fix (CSV auto-map):** Added `"direction"` and `"dr/cr"` to `findCol()` in `app.js` CSV importer and displayed the detected direction in the 3-row preview so CSVs with a `direction` column no longer default to `"Assume Debit"`.
+- **Tests:** Added anonymized regression test covering `B/F` merged box + `TERM DEPOSITS DETAILS` end-section stop in `tests/pbos.test.mjs`.
+
 ## `v73` — 2026-12-25 (`?v=73`, Feat: On-Demand In-Browser OCR Fallback & Running-Balance Check Badges)
 - **Feature:** `parseSelectedPdf()` in `app.js` now automatically falls back to client-side `Tesseract.js` v5 OCR **only** when a PDF has zero extracted text items (e.g., flattened `Microsoft: Print To PDF` or scanned statements). Normal text-based PDFs stay instant with zero OCR overhead; a single worker is reused across multi-file batches and terminated cleanly afterward.
 - **Modular Helper:** Added pure `ocrWordsToPdfItems(words, pageHeight, scale)` in `domain/importers.js` converting top-down word bounding boxes to bottom-up `pdf.js` items with gentle cleanup for OCR split commas/dates and `.oo` decimals.

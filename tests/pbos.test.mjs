@@ -582,6 +582,40 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
   assert.equal(ocrParsed[0].balOk, true, "Exact running balance must set balOk = true");
   assert.equal(ocrParsed[1].balOk, false, "Mismatched OCR balance must set balOk = false");
 
+  // B/F merged with first real txn in same border box + TERM DEPOSITS DETAILS end-section stop
+  const endSectionPages = [{
+    borders: [600, 520, 480, 440, 400],
+    items: [
+      { x: 40, y: 580, str: "Transaction Date" },
+      { x: 110, y: 580, str: "Description" },
+      { x: 320, y: 580, str: "Withdrawals" },
+      { x: 390, y: 580, str: "Deposits" },
+      { x: 465, y: 580, str: "Running Balance" },
+      // B/F and first transaction inside ONE box (no border between y=555 and y=540)
+      { x: 40, y: 555, str: "01/12/2018" },
+      { x: 110, y: 555, str: "B/F ..." },
+      { x: 410, y: 555, str: "0.00" },
+      { x: 495, y: 555, str: "12,914.37" },
+      { x: 40, y: 540, str: "04/12/2018" },
+      { x: 110, y: 540, str: "SAMPLE STORE" },
+      { x: 340, y: 540, str: "113.30" },
+      { x: 410, y: 540, str: "0.00" },
+      { x: 495, y: 540, str: "12,801.07" },
+      // Summary end marker followed by Term Deposits table (must NOT leak FD principals as debits)
+      { x: 40, y: 500, str: "Opening Balance: 12,914.37 Total Withdrawals: 113.30 Closing Balance: 12,801.07" },
+      { x: 40, y: 460, str: "TERM DEPOSITS DETAILS AS ON" },
+      { x: 40, y: 420, str: "31/12/2018" },
+      { x: 110, y: 420, str: "FD Principal" },
+      { x: 340, y: 420, str: "50,000.00" },
+      { x: 495, y: 420, str: "50,000.00" },
+    ],
+  }];
+  const esParsed = parseBankPdfPages(endSectionPages);
+  assert.equal(esParsed.length, 1, "Must recover txn merged with B/F and stop before TERM DEPOSITS DETAILS");
+  assert.equal(esParsed[0].date, "2018-12-04");
+  assert.equal(esParsed[0].amount, 113.3);
+  assert.equal(esParsed[0].direction, "debit");
+
   // P3-7: Demo attachment >45 KB rejects instead of silently truncating
   const origFR = globalThis.FileReader;
   globalThis.FileReader = class {

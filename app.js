@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=73";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=73";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=73";
+} from "./adapters/storage.js?v=74";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=74";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=74";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=73";
+} from "./domain/notices.js?v=74";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=73";
+} from "./domain/holdings.js?v=74";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems,
-} from "./domain/importers.js?v=73";
+} from "./domain/importers.js?v=74";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -6173,7 +6173,7 @@ function openCsvImportDrawer() {
     const dIdx = Math.max(0, findCol(["date"]));
     const descIdx = Math.max(0, findCol(["title", "desc", "narration", "particular", "note"]));
     const amtIdx = Math.max(0, findCol(["amount", "debit", "withdrawal"]));
-    const dirIdx = findCol(["income", "type", "cr/dr"]);
+    const dirIdx = findCol(["direction", "income", "type", "cr/dr", "dr/cr"]);
     const opts = (sel) => headers.map((h, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(h || `Col ${i + 1}`)}</option>`).join("");
 
     $("csvMapper").innerHTML = `
@@ -6185,7 +6185,7 @@ function openCsvImportDrawer() {
       <div class="form-row"><label>Direction / Income Col (optional)</label><select id="mDir"><option value="-1">Assume Debit (-)</option>${opts(dirIdx)}</select></div>
       <div class="muted">Found ${body.length} rows. Preview first 3:</div>
       <div class="card" style="padding:8px;font-size:12px;">
-        ${body.slice(0, 3).map((r) => `<div>${esc(r[dIdx] || "")} · ${esc(r[descIdx] || "")} · <strong>${esc(r[amtIdx] || "")}</strong></div>`).join("")}
+        ${body.slice(0, 3).map((r) => `<div>${esc(r[dIdx] || "")} · ${esc(r[descIdx] || "")} · ${dirIdx >= 0 ? `<span>${esc(r[dirIdx] || "")}</span> · ` : ""}<strong>${esc(r[amtIdx] || "")}</strong></div>`).join("")}
       </div>
       <button class="btn btn-primary" id="csvRun">Import ${body.length} Rows</button>
     `;

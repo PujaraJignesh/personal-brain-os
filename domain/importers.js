@@ -123,9 +123,11 @@ export function parseBankPdfPages(pagesData) {
   const amtRe = /(?:^|\s)(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*(Cr|Dr))?(?=\s|$)/gi;
   const skipRe = /^(page\s+\d+|statement\s+of|opening\s+balance|closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
   const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
+  const endSectionRe = /\b(term\s+deposits?\s+details|current\s+fd\s+opening|fixed\s+deposit\s+details|recurring\s+deposit\s+details|loan\s+account\s+details|mutual\s+fund\s+details|yes\s+rewardz\s+program|important\s+message\s+for\s+you)\b/i;
 
   let colX = { debit: null, credit: null, balance: null };
   let sawHeader = false;
+  let inEndSection = false;
   const txns = [];
   let prevBal = null;
 
@@ -141,8 +143,17 @@ export function parseBankPdfPages(pagesData) {
         if (cl.includes("balance")) colX.balance = c.x;
       });
       sawHeader = true;
+      inEndSection = false;
       return "header";
     }
+    if (endSectionRe.test(fullText) || (/opening\s+balance/i.test(fullText) && /closing\s+balance/i.test(fullText))) {
+      sawHeader = false;
+      inEndSection = true;
+      colX = { debit: null, credit: null, balance: null };
+      prevBal = null;
+      return "end";
+    }
+    if (inEndSection) return "end";
     if (skipRe.test(fullText) || metaRe.test(fullText)) return "skip";
     const dm = fullText.match(allowAnyDate && sawHeader ? dateAnyRe : dateRe);
     if (!dm) return null;
@@ -243,6 +254,23 @@ export function parseBankPdfPages(pagesData) {
       for (const boxItems of boxes) {
         if (!boxItems.length) continue;
         boxItems.sort((a, b) => (Math.abs(a.y - b.y) > 3 ? b.y - a.y : a.x - b.x));
+        // If a single border box contains multiple date-led rows (e.g. B/F merged with first txn), split by y-line
+        const subLinesMap = new Map();
+        for (const it of boxItems) {
+          const yk = Math.round(it.y / 3) * 3;
+          if (!subLinesMap.has(yk)) subLinesMap.set(yk, []);
+          subLinesMap.get(yk).push(it);
+        }
+        const subLines = [...subLinesMap.entries()].sort((a, b) => b[0] - a[0]).map(([, cs]) => cs.sort((a, b) => a.x - b.x));
+        const dateLedCount = subLines.filter((cs) => dateRe.test(cs.map((c) => c.str).join(" ").trim())).length;
+        const hasBfInBox = boxItems.some((c) => /\bb\/?f\b/i.test(c.str));
+        if (hasBfInBox && dateLedCount >= 2) {
+          for (const sl of subLines) {
+            const sres = parseCellsRow(sl, true);
+            if (sres && typeof sres === "object" && sres.amount > 0) txns.push({ ...sres, include: true });
+          }
+          continue;
+        }
         const res = parseCellsRow(boxItems, true);
         if (res && typeof res === "object" && res.amount > 0) {
           txns.push({ ...res, include: true });
@@ -276,7 +304,7 @@ export function parseBankPdfPages(pagesData) {
       if (!fullText) continue;
 
       const res = parseCellsRow(cells, false);
-      if (res === "header" || res === "skip" || res === "bf") {
+      if (res === "header" || res === "skip" || res === "bf" || res === "end") {
         pendingPreDesc = "";
         afterSkip = true;
         continue;
