@@ -254,7 +254,24 @@ tr.clickable:hover { background: var(--surface-2); cursor: pointer; }
   display: grid; grid-template-columns: minmax(100px, 145px) 1fr 86px 42px; gap: 8px; align-items: center;
   font-size: 12.5px; padding: 4px 6px; border-radius: 6px;
 }
-.dash-bar-row.clickable:hover { background: var(--surface-2); cursor: pointer; }
+.dash-bar-row.clickable:hover, .dash-share-row.clickable:hover { background: var(--surface-2); cursor: pointer; }
+.bar-track-none { height: 10px; display: flex; align-items: center; }
+.bar-fill-rel { height: 100%; border-radius: 999px; transition: width 0.2s ease; }
+.dash-share-row {
+  display: grid; grid-template-columns: 1fr auto 40px; gap: 10px; align-items: center;
+  font-size: 12.5px; padding: 5px 6px; border-radius: 6px;
+}
+.spend-donut-wrap { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+.nw-modal-backdrop {
+  position: fixed; inset: 0; background: rgba(15, 23, 20, 0.56); z-index: 80;
+  display: flex; align-items: center; justify-content: center; padding: 18px;
+}
+.nw-modal {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 14px;
+  width: min(1180px, 96vw); max-height: 92vh; overflow: auto;
+  padding: 20px 22px; display: flex; flex-direction: column; gap: 14px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.28);
+}
 .partial-pill {
   font-family: "IBM Plex Mono", monospace; font-size: 11px; padding: 2px 8px; border-radius: 999px;
   background: var(--soon-bg); color: var(--soon); font-weight: 600;
