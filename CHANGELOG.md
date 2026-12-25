@@ -2,6 +2,9 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v75` — 2026-12-25 (`?v=75`, Fix: CSV Importer Occurrence-Aware Dedup & Direction-Scoped Matching)
+- **Fix:** CSV importer in `app.js` now reuses `markPdfDuplicates()` instead of a naive `Set` keyed only on `(date, amount, description)`. Same-day repeat transactions (e.g., 2× transit fares) and debit/credit reversals sharing the same date/amount/description are no longer dropped, and dedup is scoped to the selected `account_id`. Also sets `type: "income" | "expense"` consistently with the PDF importer.
+
 ## `v74` — 2026-12-25 (`?v=74`, Fix: Stop PDF Parsing at `TERM DEPOSITS` Summary, Split `B/F`-Merged Box & CSV `direction` Auto-Map)
 - **Fix (PDF — `₹71.5 L` Debit inflation):** `parseBankPdfPages()` in `domain/importers.js` now tracks `inEndSection` and stops parsing after statement-end summary rows (`Opening Balance ... Closing Balance`) or post-statement sections (`TERM DEPOSITS DETAILS`, `Current FD Opening`, `Loan Account Details`, etc.) so FD principal rows are never imported as bank debits. Verified `7/7` real Yes Bank statement layouts (2018–2026) match exact `₹0.00`.
 - **Fix (PDF — `B/F` merged box):** When a single border box contains both `B/F` and a date-led transaction row (missing horizontal border between them), `parseBankPdfPages()` splits the box by y-line so the first transaction is preserved.

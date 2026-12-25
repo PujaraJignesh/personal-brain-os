@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=74";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=74";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=74";
+} from "./adapters/storage.js?v=75";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=75";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=75";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=74";
+} from "./domain/notices.js?v=75";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=74";
+} from "./domain/holdings.js?v=75";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems,
-} from "./domain/importers.js?v=74";
+} from "./domain/importers.js?v=75";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -6197,8 +6197,7 @@ function openCsvImportDrawer() {
       try {
         const iD = Number($("mDate").value), iN = Number($("mDesc").value), iA = Number($("mAmt").value), iT = Number($("mDir").value);
         const accId = $("csvAcc").value;
-        const existing = new Set(state.txns.map((t) => `${t.date}|${Number(t.amount)}|${t.raw_description.toLowerCase()}`));
-        const toAdd = [];
+        const parsedCsvRows = [];
         for (const r of body) {
           const rawAmt = Number(String(r[iA] || "0").replace(/[^0-9.-]/g, ""));
           if (!rawAmt) continue;
@@ -6207,11 +6206,22 @@ function openCsvImportDrawer() {
           const descVal = String(r[iN] || "Imported transaction").trim();
           const dirRaw = iT >= 0 ? String(r[iT] || "").toLowerCase() : "";
           const direction = (rawAmt > 0 && dirRaw === "true") || dirRaw.includes("credit") || dirRaw === "cr" ? "credit" : "debit";
-          const key = `${dateVal}|${absAmt}|${descVal.toLowerCase()}`;
-          if (existing.has(key)) continue;
-          existing.add(key);
-          toAdd.push({ date: dateVal, account_id: accId, amount: absAmt, direction, raw_description: descVal, source: "csv", reconcile_status: "unsplit" });
+          parsedCsvRows.push({ date: dateVal, amount: absAmt, direction, description: descVal });
         }
+        // Use occurrence-aware dedup scoped by (date, account_id, direction, amount, description)
+        // so same-day repeat debits and debit/credit reversals are never dropped.
+        const toAdd = markPdfDuplicates(parsedCsvRows, state.txns, accId)
+          .filter((r) => !r.isDup)
+          .map((r) => ({
+            date: r.date,
+            account_id: accId,
+            amount: r.amount,
+            direction: r.direction,
+            raw_description: r.description,
+            source: "csv",
+            reconcile_status: "unsplit",
+            type: r.direction === "credit" ? "income" : "expense",
+          }));
         // Batch in chunks of 200 for Sheets API safety
         const timed = assignStatementTimes(toAdd);
         for (let k = 0; k < timed.length; k += 200) {
