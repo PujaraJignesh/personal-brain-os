@@ -4,21 +4,22 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=77";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=77";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=77";
+} from "./adapters/storage.js?v=78";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=78";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=78";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=77";
+} from "./domain/notices.js?v=78";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=77";
+} from "./domain/holdings.js?v=78";
 import {
-  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems,
-} from "./domain/importers.js?v=77";
+  parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
+} from "./domain/importers.js?v=78";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=78";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -124,11 +125,22 @@ function fmtINR(n) {
   return "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 }
 
-function toast(msg) {
+function toast(msg, opts = null) {
   const el = $("toast");
+  clearTimeout(toast._t);
+  if (opts && typeof opts.onUndo === "function") {
+    el.innerHTML = `<span>${esc(msg)}</span><button type="button" class="toast-undo" id="toastUndoBtn">${esc(opts.undoLabel || "Undo")}</button>`;
+    const btn = $("toastUndoBtn");
+    if (btn) btn.onclick = async () => {
+      el.classList.add("hidden");
+      try { await opts.onUndo(); } catch (err) { toast("Undo failed: " + (err?.message || err)); }
+    };
+    el.classList.remove("hidden");
+    toast._t = setTimeout(() => el.classList.add("hidden"), opts.duration || 8000);
+    return;
+  }
   el.textContent = msg;
   el.classList.remove("hidden");
-  clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.add("hidden"), 2600);
 }
 
@@ -934,6 +946,14 @@ function getPeriodBounds(period, customFrom = "", customTo = "") {
   }
   if (period === "year") return [`${y}-01-01`, today];
   if (period === "last_year") return [`${y - 1}-01-01`, `${y - 1}-12-31`];
+  if (period === "fy") {
+    const fyStart = m >= 3 ? y : y - 1;
+    return [`${fyStart}-04-01`, today];
+  }
+  if (period === "last_fy") {
+    const fyStart = (m >= 3 ? y : y - 1) - 1;
+    return [`${fyStart}-04-01`, `${fyStart + 1}-03-31`];
+  }
   if (period === "3m") {
     const m3 = new Date(y, m - 2, 1);
     return [fmtYM(m3.getFullYear(), m3.getMonth()) + "-01", today];
@@ -1092,6 +1112,67 @@ function renderDonutSvg(entries, centerLabel, centerVal) {
     </div>`;
 }
 
+function renderCashFlowSvg(fromD, toD, ownerFilter = "all") {
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
+  const matchOwner = (t) => {
+    if (ownerFilter === "all") return true;
+    const acc = t?.account_id ? accObjMap[t.account_id] : null;
+    return (acc?.owner_person || "Self") === ownerFilter;
+  };
+  const buckets = new Map();
+  const ensure = (ym) => {
+    if (!buckets.has(ym)) buckets.set(ym, { ym, inc: 0, exp: 0 });
+    return buckets.get(ym);
+  };
+  for (const s of state.splits) {
+    if (s.owner !== "self" || !s.date || s.date < fromD || s.date > toD) continue;
+    const t = txnMap[s.txn_id];
+    if (!matchOwner(t)) continue;
+    if ((s.category || "").toLowerCase() === "transfer") continue;
+    if (t?.type === "income" || t?.direction === "credit") {
+      ensure(s.date.slice(0, 7)).inc += Number(s.amount || 0) + Number(s.tds_amount || 0);
+    } else {
+      ensure(s.date.slice(0, 7)).exp += Number(s.amount || 0);
+    }
+  }
+  for (const t of state.txns) {
+    if (!t.date || t.date < fromD || t.date > toD) continue;
+    if (t.direction === "credit" && t.type === "income" && matchOwner(t) && !state.splits.some((s) => s.txn_id === t.txn_id)) {
+      ensure(t.date.slice(0, 7)).inc += Number(t.amount || 0);
+    }
+  }
+  const rows = [...buckets.values()].sort((a, b) => a.ym.localeCompare(b.ym)).slice(-12);
+  if (!rows.length) return `<p class="muted">No categorized cash flow in this period yet.</p>`;
+
+  const W = 560, H = 210, padL = 54, padR = 14, padT = 18, padB = 30;
+  const maxV = Math.max(1, ...rows.flatMap((r) => [r.inc, r.exp]));
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const slot = plotW / rows.length;
+  const barW = Math.min(18, Math.max(5, slot * 0.34));
+  const yOf = (v) => padT + plotH - (v / maxV) * plotH;
+  const fmtShort = (v) => v >= 100000 ? `${(v / 100000).toFixed(1)}L` : v >= 1000 ? `${Math.round(v / 1000)}k` : `${Math.round(v)}`;
+
+  const grid = [0, 0.5, 1].map((f) => {
+    const y = padT + plotH * (1 - f);
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--rule)" stroke-dasharray="3 3" /><text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="var(--ink-3)" font-size="10" font-family="IBM Plex Mono, monospace">${fmtShort(maxV * f)}</text>`;
+  }).join("");
+
+  const bars = rows.map((r, i) => {
+    const cx = padL + i * slot + slot / 2;
+    const hInc = (r.inc / maxV) * plotH, hExp = (r.exp / maxV) * plotH;
+    const net = r.inc - r.exp;
+    return `<g>
+      <title>${esc(r.ym)} · In: ${fmtINR(r.inc)} · Out: ${fmtINR(r.exp)} · Net: ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</title>
+      <rect x="${cx - barW - 1}" y="${yOf(r.inc)}" width="${barW}" height="${Math.max(0, hInc)}" rx="3" fill="var(--ok)" opacity="0.88" />
+      <rect x="${cx + 1}" y="${yOf(r.exp)}" width="${barW}" height="${Math.max(0, hExp)}" rx="3" fill="var(--over)" opacity="0.85" />
+      <text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--ink-3)" font-size="9.5" font-family="IBM Plex Mono, monospace">${esc(r.ym.slice(2))}</text>
+    </g>`;
+  }).join("");
+
+  return `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly cash flow">${grid}${bars}</svg>`;
+}
+
 function renderFinanceDashboard(balances) {
   const [fromD, toD] = getPeriodBounds(state.dashPeriod);
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
@@ -1109,11 +1190,24 @@ function renderFinanceDashboard(balances) {
     return sum + Number(t.amount || 0);
   }, 0);
   const pSpend = pSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
-  const savRate = pIncome > 0 ? Math.round(((pIncome - pSpend) / pIncome) * 100) : 0;
+  const netFlow = pIncome - pSpend;
+  const savRate = pIncome > 0 ? Math.round((netFlow / pIncome) * 100) : 0;
+
+  const periodUnsplit = state.txns.filter((t) => t.date >= fromD && t.date <= toD && (t.reconcile_status || "unsplit") === "unsplit" && matchDashOwner(t));
+  const periodUnsplitAmt = periodUnsplit.reduce((s, t) => s + Number(t.amount || 0), 0);
 
   const bankCash = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["bank", "current", "cash", "wallet", "platform"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
-  const invTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["investment", "demat", "fd", "rd", "tax_asset"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  const invEquityMf = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["investment", "demat"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  const invFdRd = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["fd", "rd"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
+  const invTax = balances.filter((a) => accountIncluded(a, state.dashOwner) && a.type === "tax_asset").reduce((s, a) => s + a.balance, 0);
+  const invTotal = invEquityMf + invFdRd + invTax;
   const debtTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
+  const netWorth = bankCash + invTotal - debtTotal;
+
+  const openRec = state.splits.filter((s) => s.owner === "receivable" && (s.settled_status || "open") === "open").reduce((s, x) => s + Number(x.amount || 0), 0);
+  const openPay = state.splits.filter((s) => s.owner === "payable" && (s.settled_status || "open") === "open").reduce((s, x) => s + Number(x.amount || 0), 0);
+  const netIou = openRec - openPay;
+
   const holdMktInfo = (() => {
     const holdings = state.people.filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p));
     let cost = 0, mkt = 0, hasNavDiff = false;
@@ -1127,23 +1221,53 @@ function renderFinanceDashboard(balances) {
   })();
   const owners = getAccountOwners();
 
+  // Fix: blank need_tier -> "Untiered" (never inflate "Essential")
   const pieBuckets = {};
   pSplits.forEach((s) => {
-    const k = state.dashPieMode === "need_tier" ? (s.need_tier || "Essential") : (s.category || "Other");
+    const k = state.dashPieMode === "need_tier" ? (s.need_tier || "Untiered") : (s.category || "Other");
     pieBuckets[k] = (pieBuckets[k] || 0) + Number(s.amount || 0);
   });
   const pieEntries = Object.entries(pieBuckets).sort((a, b) => b[1] - a[1]);
+  const barColors = ["#234f43", "#7cb39f", "#8f6111", "#a02d24", "#4f6d7a", "#6b705c", "#9c6644", "#5c6b73"];
 
-  const incVsExpEntries = [];
-  if (pSpend > 0) incVsExpEntries.push(["Self Spend", pSpend]);
-  if (pIncome > pSpend) incVsExpEntries.push(["Net Saved", pIncome - pSpend]);
-  else if (pIncome > 0) incVsExpEntries.push(["Income", pIncome]);
+  // Reconciliation progress per bank/cash account
+  const reconAccs = state.accounts
+    .filter((a) => (a.status || "active") !== "closed" && ["bank", "current", "credit_card"].includes(a.type) && accountIncluded(a, state.dashOwner))
+    .map((a) => {
+      const list = state.txns.filter((t) => t.account_id === a.account_id);
+      const total = list.length;
+      const unsplit = list.filter((t) => (t.reconcile_status || "unsplit") === "unsplit").length;
+      const done = total - unsplit;
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      return { id: a.account_id, name: a.name, total, unsplit, pct };
+    })
+    .filter((x) => x.total > 0)
+    .sort((a, b) => b.unsplit - a.unsplit)
+    .slice(0, 6);
+
+  // Asset allocation segments
+  const allocTotal = Math.max(1, bankCash + invTotal);
+  const allocRows = [
+    ["Liquid Cash & Bank", bankCash, "#234f43"],
+    ["Equity, Demat & MF", invEquityMf, "#4f6d7a"],
+    ["FDs & RDs", invFdRd, "#8f6111"],
+    ["Tax Assets / TDS", invTax, "#6b705c"],
+  ].filter((r) => r[1] > 0);
+
+  // P2-11 Scheduled cash-flow prediction markers (next 90 days)
+  const preds = projectScheduledCashFlows({
+    accounts: balances,
+    people: state.people,
+    txns: state.txns,
+    today: todayISO(),
+    horizonDays: 90,
+  }).slice(0, 6);
 
   return `
     <div class="stack">
       <div class="toolbar" style="margin-bottom:0;justify-content:space-between;">
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${[["lifetime", "Lifetime"], ["month", "This Month"], ["last_month", "Last Month"], ["quarter", "This Quarter"], ["last_quarter", "Last Quarter"], ["year", "This Year"], ["last_year", "Last Year"]].map(([v, l]) =>
+          ${[["month", "This Month"], ["last_month", "Last Month"], ["fy", "This FY"], ["last_fy", "Last FY"], ["year", "This Year"], ["lifetime", "Lifetime"]].map(([v, l]) =>
             `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
           ).join("")}
         </div>
@@ -1154,47 +1278,130 @@ function renderFinanceDashboard(balances) {
           </div>` : ""}
       </div>
 
-      <div class="grid-3">
-        <div class="card"><div class="muted">Bank &amp; Cash (Live)</div><strong style="font-size:20px;">${fmtINR(bankCash)}</strong></div>
-        <div class="card">
-          <div class="muted">Investments &amp; Tax Assets</div>
-          <strong style="font-size:20px;">${fmtINR(invTotal)}</strong>
-          ${holdMktInfo.hasNavDiff ? `<div class="muted" style="font-size:11.5px;margin-top:2px;">Mkt: ${fmtINR(holdMktInfo.mkt)} · <span style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</span></div>` : ""}
+      <div class="dash-kpi-hero">
+        <div class="kpi-card hero">
+          <span class="kpi-label">Net Worth (Live)</span>
+          <strong class="kpi-val">${fmtINR(netWorth)}</strong>
+          <span class="kpi-sub">Cash ${fmtINR(bankCash)} · Inv ${fmtINR(invTotal)} · Debt −${fmtINR(debtTotal)}${holdMktInfo.hasNavDiff ? ` · <span style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</span>` : ""}</span>
         </div>
-        <div class="card"><div class="muted">Credit Cards &amp; Loans</div><strong style="font-size:20px;color:var(--over);">${fmtINR(debtTotal)}</strong></div>
+        <div class="kpi-card">
+          <span class="kpi-label">Net Cash Flow</span>
+          <strong class="kpi-val" style="color:${netFlow >= 0 ? "var(--ok)" : "var(--over)"};">${netFlow >= 0 ? "+" : "-"}${fmtINR(Math.abs(netFlow))}</strong>
+          <span class="kpi-sub">In ${fmtINR(pIncome)} · Out ${fmtINR(pSpend)} · ${savRate}% saved</span>
+        </div>
+        <div class="kpi-card clickable" data-djump-iou="1">
+          <span class="kpi-label">Open IOUs (Net)</span>
+          <strong class="kpi-val" style="color:${netIou >= 0 ? "var(--accent)" : "var(--over)"};">${netIou >= 0 ? "+" : "-"}${fmtINR(Math.abs(netIou))}</strong>
+          <span class="kpi-sub">Rec ${fmtINR(openRec)} · Pay ${fmtINR(openPay)}</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Liquid Cash</span>
+          <strong class="kpi-val">${fmtINR(bankCash)}</strong>
+          <span class="kpi-sub">Bank, Cash &amp; Wallets</span>
+        </div>
+        <div class="kpi-card clickable" data-djump-ledger="">
+          <span class="kpi-label">Uncategorized</span>
+          <strong class="kpi-val" style="color:${periodUnsplit.length ? "var(--soon)" : "var(--ok)"};">${periodUnsplit.length}</strong>
+          <span class="kpi-sub">${periodUnsplit.length ? `${fmtINR(periodUnsplitAmt)} in period` : "All caught up"}</span>
+        </div>
       </div>
 
-      <div class="card stack" style="gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h3>Net Worth Trend (${esc(fromD)} → ${esc(toD)})</h3>
-          <div class="muted" style="display:flex;gap:12px;font-size:12px;">
-            <span><span style="color:var(--accent);font-weight:700;">━━</span> Checkpoint-Anchored</span>
-            <span><span style="color:var(--soon);font-weight:700;">┈</span> Ledger-Calculated</span>
+      ${reconAccs.length ? `
+        <div class="card stack" style="gap:10px;padding:14px 18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h3>Reconciliation Progress</h3>
+            <span class="muted">Click an account to review unsplit rows</span>
           </div>
+          <div class="recon-strip">
+            ${reconAccs.map((a) => `
+              <div class="recon-item" data-djump-ledger="${esc(a.id)}">
+                <div class="recon-head"><strong>${esc(a.name)}</strong><span class="muted">${a.pct}%</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${a.pct}%;background:${a.unsplit === 0 ? "var(--ok)" : "var(--accent)"};"></div></div>
+                <div class="muted" style="font-size:11.5px;">${a.unsplit} unsplit of ${a.total}</div>
+              </div>`).join("")}
+          </div>
+        </div>` : ""}
+
+      <div class="dash-grid-trend">
+        <div class="card stack" style="gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h3>Monthly Cash Flow</h3>
+            <div class="muted" style="display:flex;gap:12px;font-size:12px;">
+              <span><span style="color:var(--ok);font-weight:700;">■</span> Income</span>
+              <span><span style="color:var(--over);font-weight:700;">■</span> Expense</span>
+            </div>
+          </div>
+          ${renderCashFlowSvg(fromD, toD, state.dashOwner)}
         </div>
-        ${renderNetWorthSvg(fromD, toD, state.dashOwner)}
+
+        <div class="card stack" style="gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h3>Net Worth Trend</h3>
+            <div class="muted" style="display:flex;gap:10px;font-size:11.5px;">
+              <span><span style="color:var(--accent);font-weight:700;">━━</span> Checkpoint</span>
+              <span><span style="color:var(--soon);font-weight:700;">┈</span> Ledger</span>
+            </div>
+          </div>
+          ${renderNetWorthSvg(fromD, toD, state.dashOwner)}
+        </div>
       </div>
 
       <div class="grid-2">
         <div class="card stack" style="gap:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <h3>Expense Pie</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3>Spending Breakdown</h3>
+              ${periodUnsplit.length ? `<span class="partial-pill">Partial · ${periodUnsplit.length} unsplit excluded</span>` : ""}
+            </div>
             <div style="display:flex;gap:4px;">
               <button class="chip ${state.dashPieMode === "category" ? "active" : ""}" data-dpiemode="category">Category</button>
               <button class="chip ${state.dashPieMode === "need_tier" ? "active" : ""}" data-dpiemode="need_tier">Need Tier</button>
             </div>
           </div>
           ${renderDonutSvg(pieEntries, "Self Spend", pSpend)}
+          ${pieEntries.length ? `<div class="stack" style="gap:4px;">${pieEntries.slice(0, 7).map(([k, v], i) => {
+            const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
+            return `<div class="dash-bar-row clickable" data-djump-rep="${esc(k)}">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(k)}</span>
+              <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${barColors[i % barColors.length]};"></div></div>
+              <span class="num">${fmtINR(v)}</span>
+              <span class="muted" style="text-align:right;font-size:11.5px;">${pct}%</span>
+            </div>`;
+          }).join("")}</div>` : ""}
         </div>
 
-        <div class="card stack" style="gap:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <h3>Income vs. Expense</h3>
-            <span class="muted">Saving Rate: <strong>${savRate}%</strong></span>
+        <div class="card stack" style="gap:12px;">
+          <h3>Asset Allocation</h3>
+          <div class="alloc-bar">
+            ${allocRows.map(([, v, c]) => `<div style="width:${(v / allocTotal) * 100}%;background:${c};height:100%;"></div>`).join("")}
           </div>
-          ${renderDonutSvg(incVsExpEntries, "Income", pIncome)}
+          <div class="stack" style="gap:6px;">
+            ${allocRows.length ? allocRows.map(([lbl, v, c]) => `
+              <div class="dash-bar-row">
+                <span style="display:flex;align-items:center;gap:6px;"><span style="width:9px;height:9px;border-radius:3px;background:${c};display:inline-block;"></span>${esc(lbl)}</span>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / allocTotal) * 100)}%;background:${c};"></div></div>
+                <span class="num">${fmtINR(v)}</span>
+                <span class="muted" style="text-align:right;font-size:11.5px;">${Math.round((v / allocTotal) * 100)}%</span>
+              </div>`).join("") : `<p class="muted">No positive asset balances yet.</p>`}
+          </div>
+          ${holdMktInfo.hasNavDiff ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--rule);padding-top:8px;">Holdings cost ${fmtINR(holdMktInfo.cost)} · Market ${fmtINR(holdMktInfo.mkt)} · <strong style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</strong></div>` : ""}
         </div>
       </div>
+
+      ${preds.length ? `
+        <div class="card stack" style="gap:10px;padding:14px 18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3>Upcoming 90d Predicted Cash Flow</h3>
+            <span class="muted">Overlay only — does not affect balances</span>
+          </div>
+          <div class="pred-list">
+            ${preds.map((m) => `
+              <div class="pred-card ${m.reconciled ? "done" : ""}">
+                <div><strong>${esc(m.title)}</strong><div class="muted" style="font-size:11.5px;">${esc(m.date)} · ${esc(m.kind)}${m.reconciled ? " · Matched" : ""}</div></div>
+                <strong class="num" style="color:${m.direction === "credit" ? "var(--ok)" : "var(--over)"};">${m.direction === "credit" ? "+" : "-"}${fmtINR(m.amount)}</strong>
+              </div>`).join("")}
+          </div>
+        </div>` : ""}
     </div>`;
 }
 
@@ -1208,10 +1415,11 @@ function getFilteredReportSplits() {
   const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
   return state.splits.filter((s) => {
     if (s.owner !== "self") return false;
-    if (txnMap[s.txn_id]?.type === "income") return false;
+    if (txnMap[s.txn_id]?.type === "income" || txnMap[s.txn_id]?.direction === "credit") return false;
+    if ((s.category || "").toLowerCase() === "transfer") return false;
     if (s.date < fromD || s.date > toD) return false;
     if (state.repGroup && s.group_id !== state.repGroup) return false;
-    if (state.repNeed && (s.need_tier || "Essential") !== state.repNeed) return false;
+    if (state.repNeed && (s.need_tier || "Untiered") !== state.repNeed) return false;
     if (state.repCategory && (s.category || "Other") !== state.repCategory) return false;
     if (state.repSubcategory && (s.subcategory || "") !== state.repSubcategory) return false;
     if (state.repTag) {
@@ -2947,6 +3155,28 @@ function renderFinance(root) {
   root.querySelectorAll("[data-dper]").forEach((b) => { b.onclick = () => { state.dashPeriod = b.dataset.dper; render(); }; });
   root.querySelectorAll("[data-downer]").forEach((b) => { b.onclick = () => { state.dashOwner = b.dataset.downer; render(); }; });
   root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
+  root.querySelectorAll("[data-djump-ledger]").forEach((el) => {
+    el.onclick = () => {
+      state.financeView = "ledger";
+      state.financeFilter = "unsplit";
+      state.ledgerAccount = el.dataset.djumpLedger || "";
+      state.pages.ledger = 1;
+      render();
+    };
+  });
+  root.querySelectorAll("[data-djump-iou]").forEach((el) => {
+    el.onclick = () => { state.financeView = "entries"; state.entryOwnerFilter = "receivable"; state.pages.entries = 1; render(); };
+  });
+  root.querySelectorAll("[data-djump-rep]").forEach((el) => {
+    el.onclick = () => {
+      state.financeView = "reports";
+      state.repPeriod = state.dashPeriod;
+      if (state.dashPieMode === "need_tier") { state.repNeed = el.dataset.djumpRep; state.repCategory = ""; }
+      else { state.repCategory = el.dataset.djumpRep; state.repNeed = ""; }
+      state.repDrillKey = null;
+      render();
+    };
+  });
   root.querySelectorAll("[data-rper]").forEach((b) => { b.onclick = () => { state.repPeriod = b.dataset.rper; state.repDrillKey = null; render(); }; });
   if ($("repFrom")) $("repFrom").onchange = (e) => { state.repFrom = e.target.value; render(); };
   if ($("repTo")) $("repTo").onchange = (e) => { state.repTo = e.target.value; render(); };
@@ -5984,14 +6214,27 @@ function openCsvImportDrawer() {
       let rows = [];
       let ocrUsedCount = 0;
       const ocrFailedFiles = [];
-      let ocrWorker = null;
-      const getOcrWorker = async () => {
-        if (ocrWorker) return ocrWorker;
+      let ocrScheduler = null;
+      const getOcrScheduler = async () => {
+        if (ocrScheduler) return ocrScheduler;
         const TesseractMod = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.esm.min.js");
         const createWorker = TesseractMod.createWorker || TesseractMod.default?.createWorker;
+        const createScheduler = TesseractMod.createScheduler || TesseractMod.default?.createScheduler;
         if (!createWorker) throw new Error("OCR engine unavailable");
-        ocrWorker = await createWorker("eng");
-        return ocrWorker;
+        if (createScheduler) {
+          const poolSize = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+          const sched = createScheduler();
+          const workers = await Promise.all(Array.from({ length: poolSize }, () => createWorker("eng")));
+          workers.forEach((w) => sched.addWorker(w));
+          ocrScheduler = sched;
+          return sched;
+        }
+        const single = await createWorker("eng");
+        ocrScheduler = {
+          addJob: (_kind, img) => single.recognize(img),
+          terminate: () => single.terminate(),
+        };
+        return ocrScheduler;
       };
       try {
         for (let fi = 0; fi < files.length; fi++) {
@@ -6020,28 +6263,31 @@ function openCsvImportDrawer() {
           }
           const hasAnyText = pagesData.some((p) => p.items.some((it) => (it.str || "").trim().length > 0));
           if (!hasAnyText) {
-            // On-demand in-browser OCR fallback for flattened (Print-to-PDF / scanned) PDFs
+            // On-demand parallel in-browser OCR fallback (P2-12) for flattened/scanned PDFs
             try {
-              const worker = await getOcrWorker();
-              const ocrPagesData = [];
+              const sched = await getOcrScheduler();
               const ocrScale = 2.5;
-              for (let i = 1; i <= doc.numPages; i++) {
-                $("pdfPreview").innerHTML = `<p class="muted">OCR ${fi + 1} / ${files.length}: ${esc(f.name)} (page ${i} / ${doc.numPages})...</p>`;
-                const page = await doc.getPage(i);
-                const viewport = page.getViewport({ scale: ocrScale });
-                const canvas = document.createElement("canvas");
-                canvas.width = Math.ceil(viewport.width);
-                canvas.height = Math.ceil(viewport.height);
-                await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
-                const { data: ocrRes } = await worker.recognize(canvas);
-                const words = ocrRes?.words || [];
-                ocrPagesData.push({
-                  items: ocrWordsToPdfItems(words, canvas.height, ocrScale),
-                  borders: pagesData[i - 1]?.borders || [],
-                });
-                canvas.width = 0;
-                canvas.height = 0;
-              }
+              $("pdfPreview").innerHTML = `<p class="muted">OCR ${fi + 1} / ${files.length}: ${esc(f.name)} (${doc.numPages} pages, parallel pool)...</p>`;
+              const ocrPagesData = await Promise.all(
+                Array.from({ length: doc.numPages }, async (_, idx) => {
+                  const i = idx + 1;
+                  const page = await doc.getPage(i);
+                  const viewport = page.getViewport({ scale: ocrScale });
+                  const canvas = document.createElement("canvas");
+                  canvas.width = Math.ceil(viewport.width);
+                  canvas.height = Math.ceil(viewport.height);
+                  await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
+                  const { data: ocrRes } = await sched.addJob("recognize", canvas);
+                  const words = ocrRes?.words || [];
+                  const ch = canvas.height;
+                  canvas.width = 0;
+                  canvas.height = 0;
+                  return {
+                    items: ocrWordsToPdfItems(words, ch, ocrScale),
+                    borders: pagesData[i - 1]?.borders || [],
+                  };
+                })
+              );
               const parsedOcr = parseBankPdfPages(ocrPagesData);
               parsedOcr.forEach((r) => rows.push({ ...r, fileName: f.name, fromOcr: true }));
               ocrUsedCount++;
@@ -6054,7 +6300,7 @@ function openCsvImportDrawer() {
           parseBankPdfPages(pagesData).forEach((r) => rows.push({ ...r, fileName: f.name }));
         }
       } finally {
-        if (ocrWorker) { try { await ocrWorker.terminate(); } catch {} }
+        if (ocrScheduler) { try { await ocrScheduler.terminate(); } catch {} }
       }
       const ocrFailNote = ocrFailedFiles.length
         ? `<div class="card" style="border-color:var(--warn, #d97706);background:var(--bg);box-shadow:none;padding:10px 14px;font-size:12.5px;"><strong>Could not OCR ${ocrFailedFiles.length} PDF${ocrFailedFiles.length === 1 ? "" : "s"}:</strong> ${esc(ocrFailedFiles.slice(0, 6).join(", "))}${ocrFailedFiles.length > 6 ? ` +${ocrFailedFiles.length - 6} more` : ""}. Check internet access for OCR model download or upload the original password-protected PDF.</div>`
@@ -6065,6 +6311,12 @@ function openCsvImportDrawer() {
       }
       const selectedAccId = $("csvAcc")?.value || "";
       rows = markPdfDuplicates(rows, state.txns, selectedAccId);
+      const manualMatch = matchManualTransactions(rows, state.txns, selectedAccId);
+      rows = manualMatch.rows;
+      const manualMatchedCount = rows.filter((r) => r.linkManual).length;
+      const manualNote = (manualMatchedCount || manualMatch.unmatchedManualIds.length)
+        ? `<div class="card" style="border-color:var(--accent);background:var(--bg);box-shadow:none;padding:10px 14px;font-size:12.5px;">Manual match (P2-10): <strong>${manualMatchedCount}</strong> matched to existing manual entries (unchecked to prevent duplicates)${manualMatch.unmatchedManualIds.length ? ` · <strong>${manualMatch.unmatchedManualIds.length}</strong> manual entr${manualMatch.unmatchedManualIds.length === 1 ? "y" : "ies"} still pending bank confirmation` : ""}.</div>`
+        : "";
 
       let hideDups = false;
       const renderPdfPreview = () => {
@@ -6080,6 +6332,7 @@ function openCsvImportDrawer() {
         $("pdfPreview").innerHTML = `
           ${ocrFailNote}
           ${ocrNote}
+          ${manualNote}
           <div class="card" style="background:var(--bg);box-shadow:none;padding:10px 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
             <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;">
               <span>${files.length} file${files.length === 1 ? "" : "s"} · Selected: <strong>${selected.length} / ${rows.length}</strong>${dupCount ? ` (${dupCount} dup)` : ""}</span>

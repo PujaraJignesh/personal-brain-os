@@ -673,6 +673,53 @@ test("Static security, duplicate-function, CSP & version-stamp checks", () => {
     ...appSrc.matchAll(/from "\.\/(?:adapters|domain)\/[^"]+\?v=(\d+)"/g),
   ].map((m) => m[1]);
   versions.push(swVer);
-  assert.equal(versions.length, 9, "Expected 9 version stamps (2 index.html, 6 app.js, 1 sw.js)");
+  assert.equal(versions.length, 10, "Expected 10 version stamps (2 index.html, 7 app.js, 1 sw.js)");
   assert.equal(new Set(versions).size, 1, `Mismatched ?v=N versions: ${versions.join(",")}`);
+});
+
+test("Sprint 5 domain modules: matchManualTransactions (P2-10) & projectScheduledCashFlows (P2-11)", async () => {
+  const { matchManualTransactions } = await import("../domain/importers.js");
+  const { projectScheduledCashFlows } = await import("../domain/predictions.js");
+
+  // P2-10: fuzzy match manual txn by (account_id, direction, amount ±1, date ±3d)
+  const existing = [
+    { txn_id: "m1", account_id: "acc_a", direction: "debit", amount: 500, date: "2026-12-10", source: "manual", raw_description: "Store purchase" },
+    { txn_id: "m2", account_id: "acc_a", direction: "debit", amount: 1200, date: "2026-12-15", source: "manual", raw_description: "Unmatched manual" },
+    { txn_id: "b1", account_id: "acc_a", direction: "debit", amount: 500, date: "2026-12-10", source: "csv", raw_description: "Already imported" },
+  ];
+  const incoming = [
+    { date: "2026-12-12", direction: "debit", amount: 500.5, description: "UPI/123/STORE", include: true },
+    { date: "2026-12-18", direction: "debit", amount: 250, description: "UPI/456/OTHER", include: true },
+  ];
+  const res = matchManualTransactions(incoming, existing, "acc_a");
+  assert.equal(res.rows[0].linkManual, true);
+  assert.equal(res.rows[0].include, false);
+  assert.equal(res.rows[0].matchedManualTxnId, "m1");
+  assert.equal(res.rows[0].matchDeltaDays, 2);
+  assert.equal(res.rows[1].linkManual, undefined);
+  assert.equal(res.rows[1].include, true);
+  assert.deepEqual(res.unmatchedManualIds, ["m2"]);
+
+  // P2-11: project FD maturity, Notice bill, and Bond coupon + auto-match actual txn
+  const markers = projectScheduledCashFlows({
+    today: "2026-12-01",
+    horizonDays: 90,
+    accounts: [
+      { account_id: "fd1", name: "Sample FD", type: "fd", balance: 50000, status: "active", properties: JSON.stringify({ maturity_date: "2027-01-15" }) },
+    ],
+    people: [
+      { person_id: "n1", name: "Annual Renewal", kind: "notice", status: "active", properties: JSON.stringify({ due_date: "2026-12-20", amount: 1500, direction: "debit" }) },
+      { person_id: "b1", name: "Demo Bond", status: "active", properties: JSON.stringify({ coupon_rate: 12, face_value: 10000, payout_freq: "monthly", next_coupon_date: "2026-12-10" }) },
+    ],
+    txns: [
+      { txn_id: "t_cpn", date: "2026-12-11", direction: "credit", amount: 100 },
+    ],
+  });
+  assert.equal(markers.filter((m) => m.kind === "maturity").length, 1);
+  assert.equal(markers.filter((m) => m.kind === "notice").length, 1);
+  const coupons = markers.filter((m) => m.kind === "coupon");
+  assert.equal(coupons.length, 3);
+  assert.equal(coupons[0].reconciled, true);
+  assert.equal(coupons[0].matchedTxnId, "t_cpn");
+  assert.equal(coupons[1].reconciled, false);
 });

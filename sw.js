@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v77";
+const CACHE_VERSION = "v78";
 const CACHE_NAME = `pbos-shell-${CACHE_VERSION}`;
 const SHELL_ASSETS = [
   "./",
@@ -12,6 +12,7 @@ const SHELL_ASSETS = [
   `./domain/notices.js?v=${CACHE_VERSION.slice(1)}`,
   `./domain/holdings.js?v=${CACHE_VERSION.slice(1)}`,
   `./domain/importers.js?v=${CACHE_VERSION.slice(1)}`,
+  `./domain/predictions.js?v=${CACHE_VERSION.slice(1)}`,
   "./manifest.json",
   "./icon.svg",
 ];

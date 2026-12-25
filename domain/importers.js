@@ -400,3 +400,65 @@ export function ocrWordsToPdfItems(words = [], pageHeight = 1000, scale = 1) {
   }
   return out.map(({ x, y, str }) => ({ x, y, str }));
 }
+
+/**
+ * Fuzzy-matches incoming PDF/CSV statement rows against existing unverified
+ * `manual` transactions on (account_id, direction, amount ±amountTol, date ±dateTol).
+ * Prevents double-imports and enables 1-click "Link & Verify" preserving splits.
+ */
+export function matchManualTransactions(importRows = [], existingTxns = [], accountId = "", opts = {}) {
+  const amountTol = opts.amountTol ?? 1;
+  const dateTolDays = opts.dateTolDays ?? 3;
+  const dayMs = 86400000;
+  const toMs = (iso) => {
+    const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : NaN;
+  };
+  const manualPool = existingTxns.filter(
+    (t) => t && t.source === "manual" && (!accountId || t.account_id === accountId)
+  );
+  const usedManual = new Set();
+
+  const rows = importRows.map((r) => {
+    if (r.isDup) return r;
+    const rAmt = Number(r.amount || 0);
+    const rMs = toMs(r.date);
+    if (!rAmt || Number.isNaN(rMs)) return r;
+
+    let best = null;
+    let bestScore = Infinity;
+    for (const m of manualPool) {
+      if (usedManual.has(m.txn_id)) continue;
+      if (m.direction && r.direction && m.direction !== r.direction) continue;
+      const mAmt = Number(m.amount || 0);
+      const aDiff = Math.abs(mAmt - rAmt);
+      if (aDiff > amountTol) continue;
+      const mMs = toMs(m.date);
+      if (Number.isNaN(mMs)) continue;
+      const dDiff = Math.abs(mMs - rMs) / dayMs;
+      if (dDiff > dateTolDays) continue;
+      const score = aDiff * 10 + dDiff;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { m, aDiff, dDiff };
+      }
+    }
+    if (!best) return r;
+    usedManual.add(best.m.txn_id);
+    return {
+      ...r,
+      include: false,
+      linkManual: true,
+      matchedManualTxnId: best.m.txn_id,
+      matchedManualDate: best.m.date,
+      matchedManualAmount: Number(best.m.amount || 0),
+      matchedManualDesc: best.m.raw_description || "",
+      matchDeltaDays: Math.round(best.dDiff),
+    };
+  });
+
+  const unmatchedManualIds = manualPool
+    .filter((m) => !usedManual.has(m.txn_id))
+    .map((m) => m.txn_id);
+  return { rows, unmatchedManualIds };
+}

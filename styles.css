@@ -207,6 +207,60 @@ tr.clickable:hover { background: var(--surface-2); cursor: pointer; }
 .toast {
   position: fixed; bottom: 72px; right: 20px; background: var(--ink); color: var(--bg);
   padding: 10px 16px; border-radius: 8px; font-size: 13px; z-index: 60;
+  display: inline-flex; align-items: center; gap: 10px;
+}
+.toast-undo {
+  border: 1px solid currentColor; background: transparent; color: inherit;
+  border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+
+/* Finance Dashboard V2 (P2-13) */
+.dash-kpi-hero {
+  display: grid; grid-template-columns: 1.45fr repeat(4, 1fr); gap: 12px;
+}
+.kpi-card {
+  background: var(--surface); border: 1px solid var(--rule); border-radius: var(--radius);
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; box-shadow: var(--shadow);
+  transition: border-color 0.12s ease, transform 0.12s ease;
+}
+.kpi-card.clickable { cursor: pointer; }
+.kpi-card.clickable:hover { border-color: var(--accent); transform: translateY(-1px); }
+.kpi-card.hero {
+  background: linear-gradient(135deg, var(--surface) 0%, var(--surface-2) 100%);
+  border-color: var(--accent); padding: 16px 18px;
+}
+.kpi-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3); font-family: "IBM Plex Mono", monospace; }
+.kpi-val { font-family: "IBM Plex Mono", monospace; font-size: 20px; font-weight: 600; line-height: 1.15; }
+.kpi-card.hero .kpi-val { font-size: 28px; color: var(--accent); }
+.kpi-sub { font-size: 11.5px; color: var(--ink-3); }
+.dash-grid-trend { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+.recon-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.recon-item {
+  border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--bg);
+  cursor: pointer; display: flex; flex-direction: column; gap: 6px;
+}
+.recon-item:hover { border-color: var(--accent); }
+.recon-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; }
+.pred-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+.pred-card {
+  border: 1px dashed var(--rule); border-radius: 10px; padding: 10px 12px; background: var(--bg);
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px;
+}
+.pred-card.done { opacity: 0.55; border-style: solid; }
+.alloc-bar { height: 14px; border-radius: 999px; overflow: hidden; display: flex; background: var(--surface-2); gap: 1px; }
+.dash-bar-row {
+  display: grid; grid-template-columns: minmax(100px, 145px) 1fr 86px 42px; gap: 8px; align-items: center;
+  font-size: 12.5px; padding: 4px 6px; border-radius: 6px;
+}
+.dash-bar-row.clickable:hover { background: var(--surface-2); cursor: pointer; }
+.partial-pill {
+  font-family: "IBM Plex Mono", monospace; font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: var(--soon-bg); color: var(--soon); font-weight: 600;
+}
+@media (max-width: 1020px) {
+  .dash-kpi-hero { grid-template-columns: repeat(2, 1fr); }
+  .dash-kpi-hero .kpi-card.hero { grid-column: 1 / -1; }
+  .dash-grid-trend { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 780px) {
