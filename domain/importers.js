@@ -146,7 +146,7 @@ export function parseBankPdfPages(pagesData) {
       inEndSection = false;
       return "header";
     }
-    if (endSectionRe.test(fullText) || (/opening\s+balance/i.test(fullText) && /closing\s+balance/i.test(fullText))) {
+    if (sawHeader && (endSectionRe.test(fullText) || (/opening\s+balance/i.test(fullText) && /closing\s+balance/i.test(fullText)))) {
       sawHeader = false;
       inEndSection = true;
       colX = { debit: null, credit: null, balance: null };
