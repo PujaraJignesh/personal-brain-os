@@ -251,6 +251,7 @@ export function parseBankPdfPages(pagesData) {
       const startLen = txns.length;
       const savedColX = { ...colX };
       const savedSawHeader = sawHeader;
+      const savedInEndSection = inEndSection;
       const savedPrevBal = prevBal;
       for (const boxItems of boxes) {
         if (!boxItems.length) continue;
@@ -281,6 +282,7 @@ export function parseBankPdfPages(pagesData) {
       if (txns.length > startLen) continue;
       colX = savedColX;
       sawHeader = savedSawHeader;
+      inEndSection = savedInEndSection;
       prevBal = savedPrevBal;
     }
 
