@@ -4,25 +4,25 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=83";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=83";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=83";
+} from "./adapters/storage.js?v=84";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=84";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=84";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=83";
+} from "./domain/notices.js?v=84";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=83";
+} from "./domain/holdings.js?v=84";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=83";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=83";
+} from "./domain/importers.js?v=84";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=84";
 import {
   SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
-} from "./domain/extras.js?v=83";
+} from "./domain/extras.js?v=84";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -1196,7 +1196,7 @@ function renderFinanceDashboard(balances) {
   const netFlow = pIncome - pSpend;
   const savRate = pIncome > 0 ? Math.round((netFlow / pIncome) * 100) : 0;
 
-  const periodUnsplit = state.txns.filter((t) => t.date >= fromD && t.date <= toD && (t.reconcile_status || "unsplit") === "unsplit" && matchDashOwner(t));
+  const periodUnsplit = state.txns.filter((t) => t.date >= fromD && t.date <= toD && (t.reconcile_status === "unsplit" || t.reconcile_status === "partial" || !t.reconcile_status) && matchDashOwner(t));
   const periodUnsplitAmt = periodUnsplit.reduce((s, t) => s + Number(t.amount || 0), 0);
 
   const bankCash = balances.filter((a) => accountIncluded(a, state.dashOwner) && ["bank", "current", "cash", "wallet", "platform"].includes(a.type)).reduce((s, a) => s + a.balance, 0);
@@ -1207,9 +1207,11 @@ function renderFinanceDashboard(balances) {
   const debtTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
   const netWorth = bankCash + invTotal - debtTotal;
 
-  const openRec = state.splits.filter((s) => s.owner === "receivable" && (s.settled_status || "open") === "open").reduce((s, x) => s + Number(x.amount || 0), 0);
-  const openPay = state.splits.filter((s) => s.owner === "payable" && (s.settled_status || "open") === "open").reduce((s, x) => s + Number(x.amount || 0), 0);
-  const netIou = openRec - openPay;
+  // Match header IOU math exactly (includes reimbursement & any non-settled status via shared helpers)
+  const openIOURows = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner));
+  const netIou = openIOURows.reduce((sum, x) => sum + iouSignedAmount(x), 0);
+  const openRec = openIOURows.filter((x) => iouSignedAmount(x) > 0).reduce((s, x) => s + iouSignedAmount(x), 0);
+  const openPay = openIOURows.filter((x) => iouSignedAmount(x) < 0).reduce((s, x) => s + Math.abs(iouSignedAmount(x)), 0);
 
   const holdMktInfo = (() => {
     const holdings = state.people.filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p));
@@ -1239,7 +1241,7 @@ function renderFinanceDashboard(balances) {
     .map((a) => {
       const list = state.txns.filter((t) => t.account_id === a.account_id);
       const total = list.length;
-      const unsplit = list.filter((t) => (t.reconcile_status || "unsplit") === "unsplit").length;
+      const unsplit = list.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial" || !t.reconcile_status).length;
       const done = total - unsplit;
       const pct = total ? Math.round((done / total) * 100) : 0;
       return { id: a.account_id, name: a.name, total, unsplit, pct };
@@ -1267,6 +1269,7 @@ function renderFinanceDashboard(balances) {
     horizonDays: 90,
   }).slice(0, 6);
 
+  const fmtCard = (v) => "₹" + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   return `
     <div class="stack">
       <div class="toolbar" style="margin-bottom:0;justify-content:space-between;">
@@ -1285,28 +1288,28 @@ function renderFinanceDashboard(balances) {
       <div class="dash-kpi-hero">
         <div class="kpi-card hero">
           <span class="kpi-label">Net Worth (Live)</span>
-          <strong class="kpi-val">${fmtINR(netWorth)}</strong>
+          <strong class="kpi-val">${fmtCard(netWorth)}</strong>
           <span class="kpi-sub">Cash ${fmtINR(bankCash)} · Inv ${fmtINR(invTotal)} · Debt −${fmtINR(debtTotal)}${holdMktInfo.hasNavDiff ? ` · <span style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</span>` : ""}</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Net Cash Flow</span>
-          <strong class="kpi-val" style="color:${netFlow >= 0 ? "var(--ok)" : "var(--over)"};">${netFlow >= 0 ? "+" : "-"}${fmtINR(Math.abs(netFlow))}</strong>
-          <span class="kpi-sub">In ${fmtINR(pIncome)} · Out ${fmtINR(pSpend)} · ${savRate}% saved</span>
+          <span class="kpi-label">Net Cash Flow${periodUnsplit.length ? " *" : ""}</span>
+          <strong class="kpi-val" style="color:${netFlow >= 0 ? "var(--ok)" : "var(--over)"};">${netFlow >= 0 ? "+" : "-"}${fmtCard(Math.abs(netFlow))}</strong>
+          <span class="kpi-sub">In ${fmtINR(pIncome)}<br/>Out ${fmtINR(pSpend)} · ${savRate}% saved</span>
         </div>
         <div class="kpi-card clickable" data-djump-iou="1">
           <span class="kpi-label">Open IOUs (Net)</span>
-          <strong class="kpi-val" style="color:${netIou >= 0 ? "var(--accent)" : "var(--over)"};">${netIou >= 0 ? "+" : "-"}${fmtINR(Math.abs(netIou))}</strong>
-          <span class="kpi-sub">Rec ${fmtINR(openRec)} · Pay ${fmtINR(openPay)}</span>
+          <strong class="kpi-val" style="color:${netIou >= 0 ? "var(--accent)" : "var(--over)"};">${netIou >= 0 ? "+" : "-"}${fmtCard(Math.abs(netIou))}</strong>
+          <span class="kpi-sub">Rec ${fmtINR(openRec)}<br/>Pay ${fmtINR(openPay)}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Liquid Cash</span>
-          <strong class="kpi-val">${fmtINR(bankCash)}</strong>
+          <strong class="kpi-val">${fmtCard(bankCash)}</strong>
           <span class="kpi-sub">Bank, Cash &amp; Wallets</span>
         </div>
         <div class="kpi-card clickable" data-djump-ledger="">
-          <span class="kpi-label">Uncategorized</span>
+          <span class="kpi-label">Need Categorizing</span>
           <strong class="kpi-val" style="color:${periodUnsplit.length ? "var(--soon)" : "var(--ok)"};">${periodUnsplit.length}</strong>
-          <span class="kpi-sub">${periodUnsplit.length ? `${fmtINR(periodUnsplitAmt)} in period` : "All caught up"}</span>
+          <span class="kpi-sub">${periodUnsplit.length ? `${fmtINR(periodUnsplitAmt)} unsplit/partial` : "All caught up"}</span>
         </div>
       </div>
 
@@ -1329,7 +1332,10 @@ function renderFinanceDashboard(balances) {
       <div class="dash-grid-trend">
         <div class="card stack" style="gap:10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <h3>Monthly Cash Flow</h3>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h3>Monthly Cash Flow</h3>
+              ${periodUnsplit.length ? `<span class="partial-pill">* Partial</span>` : ""}
+            </div>
             <div class="muted" style="display:flex;gap:12px;font-size:12px;">
               <span><span style="color:var(--ok);font-weight:700;">■</span> Income</span>
               <span><span style="color:var(--over);font-weight:700;">■</span> Expense</span>
@@ -1362,16 +1368,21 @@ function renderFinanceDashboard(balances) {
               <button class="chip ${state.dashPieMode === "need_tier" ? "active" : ""}" data-dpiemode="need_tier">Need Tier</button>
             </div>
           </div>
-          ${renderDonutSvg(pieEntries, "Self Spend", pSpend)}
-          ${pieEntries.length ? `<div class="stack" style="gap:4px;">${pieEntries.slice(0, 7).map(([k, v], i) => {
-            const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
-            return `<div class="dash-bar-row clickable" data-djump-rep="${esc(k)}">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(k)}</span>
-              <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${barColors[i % barColors.length]};"></div></div>
-              <span class="num">${fmtINR(v)}</span>
-              <span class="muted" style="text-align:right;font-size:11.5px;">${pct}%</span>
-            </div>`;
-          }).join("")}</div>` : ""}
+          ${pieEntries.length ? `<div class="stack" style="gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;" class="muted">
+              <span>Self Spend: <strong style="color:var(--ink);">${fmtCard(pSpend)}</strong></span>
+              <span>Click any row to drill into Reports</span>
+            </div>
+            ${pieEntries.slice(0, 8).map(([k, v], i) => {
+              const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
+              return `<div class="dash-bar-row clickable" data-djump-rep="${esc(k)}">
+                <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:9px;height:9px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${barColors[i % barColors.length]};"></div></div>
+                <span class="num">${fmtINR(v)}</span>
+                <span class="muted" style="text-align:right;font-size:11.5px;">${pct}%</span>
+              </div>`;
+            }).join("")}
+          </div>` : `<p class="muted">No categorized spend in this period yet.</p>`}
         </div>
 
         <div class="card stack" style="gap:12px;">
@@ -2977,12 +2988,13 @@ function renderFinance(root) {
         <div class="awareness-banner warn">
           <strong>Checkpoints Needing Entries / Review:</strong> ${driftAlerts.map((d) => `${esc(d.acc.name)} (${d.bad.length} window${d.bad.length > 1 ? "s" : ""})`).join(" · ")}
         </div>` : ""}
+      ${state.financeView !== "dashboard" ? `
       <div class="strip">
         <div class="stat-card"><b>${fmtINR(netWorth)}</b><span>Total Across Accounts</span></div>
         <div class="stat-card"><b>${unsplitCount}</b><span>Need Categorizing</span></div>
         <div class="stat-card"><b>${fmtINR(selfTotal)}</b><span>True Self Spend</span></div>
         <div class="stat-card"><b>${netIOU >= 0 ? "+" : "-"}${fmtINR(Math.abs(netIOU))}</b><span>Net IOUs (${netIOU >= 0 ? "Owed to You" : "You Owe"})</span></div>
-      </div>
+      </div>` : ""}
 
       <div class="toolbar">
         <button class="chip ${state.financeView === "dashboard" ? "active" : ""}" data-fview="dashboard">Dashboard</button>
