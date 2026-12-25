@@ -4,25 +4,25 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=85";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=85";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=85";
+} from "./adapters/storage.js?v=86";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=86";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=86";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=85";
+} from "./domain/notices.js?v=86";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=85";
+} from "./domain/holdings.js?v=86";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=85";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=85";
+} from "./domain/importers.js?v=86";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=86";
 import {
   SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
-} from "./domain/extras.js?v=85";
+} from "./domain/extras.js?v=86";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -63,6 +63,7 @@ const state = {
   dashOwner: "all", // all | Self | <owner_person>
   dashPieMode: "category", // category | need_tier
   dashSpendView: "bars", // bars | donut
+  dashCfWindow: "24", // 12 | 24 | all
   repPeriod: "month", // month | last_month | 3m | year | custom | all
   repFrom: "",
   repTo: "",
@@ -1117,14 +1118,14 @@ function openNetWorthModal(fromD, toD, ownerFilter = "all") {
       <div class="card" style="padding:16px 18px;">
         ${renderNetWorthSvg(fromD, toD, ownerFilter, { full: true, pts })}
       </div>
-      <div class="table-wrap" style="max-height:36vh;overflow:auto;">
-        <table class="data-table">
+      <div class="table-wrap" style="max-height:34vh;overflow:auto;">
+        <table class="data-table nw-modal-table">
           <thead>
             <tr>
               <th>Period</th>
               <th>As Of</th>
-              <th style="text-align:right;">Checkpoint Net Worth</th>
-              <th style="text-align:right;">Ledger Net Worth</th>
+              <th style="text-align:right;">Checkpoint</th>
+              <th style="text-align:right;">Ledger</th>
               <th style="text-align:right;">Diff</th>
             </tr>
           </thead>
@@ -1217,31 +1218,37 @@ function renderCashFlowSvg(fromD, toD, ownerFilter = "all") {
       ensure(t.date.slice(0, 7)).inc += Number(t.amount || 0);
     }
   }
-  const rows = [...buckets.values()].sort((a, b) => a.ym.localeCompare(b.ym)).slice(-12);
+  const allRows = [...buckets.values()].sort((a, b) => a.ym.localeCompare(b.ym));
+  const win = state.dashCfWindow === "all" ? allRows.length : Number(state.dashCfWindow || 24);
+  const rows = allRows.slice(-Math.max(1, win));
   if (!rows.length) return `<p class="muted">No categorized cash flow in this period yet.</p>`;
 
-  const W = 960, H = 220, padL = 64, padR = 20, padT = 18, padB = 30;
+  const W = Math.max(960, rows.length * 44), H = 240, padL = 64, padR = 20, padT = 22, padB = 34;
   const maxV = Math.max(1, ...rows.flatMap((r) => [r.inc, r.exp]));
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const slot = plotW / rows.length;
-  const barW = Math.min(24, Math.max(6, slot * 0.32));
+  const barW = Math.min(24, Math.max(5, slot * 0.34));
   const yOf = (v) => padT + plotH - (v / maxV) * plotH;
   const fmtShort = (v) => v >= 100000 ? `${(v / 100000).toFixed(1)}L` : v >= 1000 ? `${Math.round(v / 1000)}k` : `${Math.round(v)}`;
+  const xStep = rows.length > 28 ? 3 : rows.length > 16 ? 2 : 1;
 
   const grid = [0, 0.5, 1].map((f) => {
     const y = padT + plotH * (1 - f);
-    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--rule)" stroke-dasharray="3 3" /><text x="${padL - 6}" y="${y + 4}" text-anchor="end" fill="var(--ink-3)" font-size="10" font-family="IBM Plex Mono, monospace">${fmtShort(maxV * f)}</text>`;
+    return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--rule)" stroke-dasharray="3 3" /><text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--ink-3)" font-size="10.5" font-family="IBM Plex Mono, monospace">${fmtShort(maxV * f)}</text>`;
   }).join("");
 
   const bars = rows.map((r, i) => {
     const cx = padL + i * slot + slot / 2;
     const hInc = (r.inc / maxV) * plotH, hExp = (r.exp / maxV) * plotH;
     const net = r.inc - r.exp;
+    const showLbl = i % xStep === 0 || i === rows.length - 1;
+    const showVal = rows.length <= 16 && r.inc > 0;
     return `<g>
       <title>${esc(r.ym)} · In: ${fmtINR(r.inc)} · Out: ${fmtINR(r.exp)} · Net: ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</title>
       <rect x="${cx - barW - 1}" y="${yOf(r.inc)}" width="${barW}" height="${Math.max(0, hInc)}" rx="3" fill="var(--ok)" opacity="0.88" />
       <rect x="${cx + 1}" y="${yOf(r.exp)}" width="${barW}" height="${Math.max(0, hExp)}" rx="3" fill="var(--over)" opacity="0.85" />
-      <text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--ink-3)" font-size="9.5" font-family="IBM Plex Mono, monospace">${esc(r.ym.slice(2))}</text>
+      ${showVal ? `<text x="${cx - barW / 2 - 1}" y="${Math.max(11, yOf(r.inc) - 4)}" text-anchor="middle" fill="var(--ink-3)" font-size="8.5" font-family="IBM Plex Mono, monospace">${fmtShort(r.inc)}</text>` : ""}
+      ${showLbl ? `<text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--ink-3)" font-size="9.5" font-family="IBM Plex Mono, monospace">${esc(r.ym.slice(2))}</text>` : ""}
     </g>`;
   }).join("");
 
@@ -1421,101 +1428,117 @@ function renderFinanceDashboard(balances) {
             <h3>Monthly Cash Flow</h3>
             ${periodUnsplit.length ? `<span class="partial-pill">* Partial</span>` : ""}
           </div>
-          <div class="muted" style="display:flex;gap:12px;font-size:12px;">
-            <span><span style="color:var(--ok);font-weight:700;">■</span> Income</span>
-            <span><span style="color:var(--over);font-weight:700;">■</span> Expense</span>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <div style="display:flex;gap:4px;">
+              ${[["12", "12M"], ["24", "24M"], ["all", "All"]].map(([v, l]) =>
+                `<button class="chip ${state.dashCfWindow === v ? "active" : ""}" data-dcfwin="${v}">${l}</button>`
+              ).join("")}
+            </div>
+            <div class="muted" style="display:flex;gap:12px;font-size:12px;">
+              <span><span style="color:var(--ok);font-weight:700;">■</span> Income</span>
+              <span><span style="color:var(--over);font-weight:700;">■</span> Expense</span>
+            </div>
           </div>
         </div>
         ${renderCashFlowSvg(fromD, toD, state.dashOwner)}
       </div>
 
-      <div class="grid-2">
-        <div class="card stack" style="gap:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <h3>Spending Breakdown</h3>
-              ${periodUnsplit.length ? `<span class="partial-pill">Partial · ${periodUnsplit.length} unsplit excluded</span>` : ""}
+      <div class="card stack" style="gap:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>Spending Breakdown</h3>
+            ${periodUnsplit.length ? `<span class="partial-pill">Partial · ${periodUnsplit.length} unsplit excluded</span>` : ""}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;gap:4px;">
+              <button class="chip ${state.dashPieMode === "category" ? "active" : ""}" data-dpiemode="category">Category</button>
+              <button class="chip ${state.dashPieMode === "need_tier" ? "active" : ""}" data-dpiemode="need_tier">Need Tier</button>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <div style="display:flex;gap:4px;">
-                <button class="chip ${state.dashPieMode === "category" ? "active" : ""}" data-dpiemode="category">Category</button>
-                <button class="chip ${state.dashPieMode === "need_tier" ? "active" : ""}" data-dpiemode="need_tier">Need Tier</button>
-              </div>
-              <div style="display:flex;gap:4px;">
-                <button class="chip ${state.dashSpendView === "bars" ? "active" : ""}" data-dspendview="bars">Bars</button>
-                <button class="chip ${state.dashSpendView === "donut" ? "active" : ""}" data-dspendview="donut">Donut</button>
-              </div>
+            <div style="display:flex;gap:4px;">
+              <button class="chip ${state.dashSpendView === "bars" ? "active" : ""}" data-dspendview="bars">Bars</button>
+              <button class="chip ${state.dashSpendView === "donut" ? "active" : ""}" data-dspendview="donut">Donut</button>
             </div>
           </div>
-          ${pieEntries.length ? (() => {
-            const topEntries = pieEntries.slice(0, 8);
-            const maxVal = Math.max(1, ...topEntries.map(([, v]) => v));
-            if (state.dashSpendView === "donut") {
-              const R = 54, C = 2 * Math.PI * R;
-              let offset = 0;
-              const slices = pieEntries.slice(0, 7);
-              const rest = pieEntries.slice(7).reduce((s, [, v]) => s + v, 0);
-              if (rest > 0) slices.push(["Other", rest]);
-              return `<div class="spend-donut-wrap">
-                <svg width="152" height="152" viewBox="0 0 152 152" style="flex-shrink:0;">
-                  <g transform="rotate(-90 76 76)">
-                    ${slices.map(([, val], i) => {
-                      const len = pSpend > 0 ? (val / pSpend) * C : 0;
-                      const seg = `<circle cx="76" cy="76" r="${R}" fill="none" stroke="${barColors[i % barColors.length]}" stroke-width="22" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`;
-                      offset += len;
-                      return seg;
-                    }).join("")}
-                  </g>
-                  <text x="76" y="71" text-anchor="middle" font-size="10.5" fill="var(--ink-3)">Self Spend</text>
-                  <text x="76" y="88" text-anchor="middle" font-size="12.5" font-weight="700" fill="var(--ink)" font-family="IBM Plex Mono, monospace">${fmtINR(Math.round(pSpend))}</text>
-                </svg>
-                <div class="stack" style="gap:4px;flex:1;min-width:200px;">
-                  <div class="muted" style="font-size:11.5px;text-align:right;">Click any row to drill into Reports</div>
-                  ${slices.map(([k, v], i) => {
-                    const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
-                    return `<div class="dash-share-row clickable" data-djump-rep="${esc(k)}">
-                      <span style="display:flex;align-items:center;gap:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:9px;height:9px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
-                      <span class="num">${fmtINR(v)}</span>
-                      <span class="muted" style="text-align:right;font-size:11.5px;">${pct}%</span>
-                    </div>`;
-                  }).join("")}
-                </div>
-              </div>`;
-            }
-            return `<div class="stack" style="gap:6px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;" class="muted">
-                <span>Self Spend: <strong style="color:var(--ink);">${fmtCard(pSpend)}</strong> · bars scaled to largest</span>
-                <span>Click any row to drill into Reports</span>
+        </div>
+        ${pieEntries.length ? (() => {
+          const topEntries = pieEntries.slice(0, 8);
+          const maxVal = Math.max(1, ...topEntries.map(([, v]) => v));
+          if (state.dashSpendView === "donut") {
+            const SIZE = 280, CX = SIZE / 2, CY = SIZE / 2, R = 92, SW = 48, C = 2 * Math.PI * R;
+            let offset = 0;
+            const slices = pieEntries.slice(0, 7);
+            const rest = pieEntries.slice(7).reduce((s, [, v]) => s + v, 0);
+            if (rest > 0) slices.push(["Other", rest]);
+            const segs = [];
+            const labels = [];
+            slices.forEach(([, val], i) => {
+              const frac = pSpend > 0 ? val / pSpend : 0;
+              const len = frac * C;
+              const pct = Math.round(frac * 100);
+              const color = barColors[i % barColors.length];
+              segs.push(`<circle cx="${CX}" cy="${CY}" r="${R}" fill="none" stroke="${color}" stroke-width="${SW}" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" />`);
+              if (pct >= 6) {
+                const midFrac = (offset + len / 2) / C;
+                const ang = midFrac * 2 * Math.PI - Math.PI / 2;
+                const lx = CX + Math.cos(ang) * R;
+                const ly = CY + Math.sin(ang) * R;
+                labels.push(`<text x="${lx.toFixed(1)}" y="${(ly + 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#ffffff" font-family="IBM Plex Mono, monospace">${pct}%</text>`);
+              }
+              offset += len;
+            });
+            return `<div class="spend-donut-wrap">
+              <svg width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}" class="spend-donut-svg">
+                <g transform="rotate(-90 ${CX} ${CY})">${segs.join("")}</g>
+                ${labels.join("")}
+                <text x="${CX}" y="${CY - 8}" text-anchor="middle" font-size="12.5" fill="var(--ink-3)">Self Spend</text>
+                <text x="${CX}" y="${CY + 14}" text-anchor="middle" font-size="17" font-weight="700" fill="var(--ink)" font-family="IBM Plex Mono, monospace">${fmtINR(Math.round(pSpend))}</text>
+              </svg>
+              <div class="stack" style="gap:6px;flex:1;min-width:260px;">
+                <div class="muted" style="font-size:11.5px;text-align:right;">Click any row to drill into Reports</div>
+                ${slices.map(([k, v], i) => {
+                  const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
+                  return `<div class="dash-share-row clickable" data-djump-rep="${esc(k)}">
+                    <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:11px;height:11px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                    <span class="num">${fmtINR(v)}</span>
+                    <span class="muted" style="text-align:right;font-size:12px;">${pct}%</span>
+                  </div>`;
+                }).join("")}
               </div>
-              ${topEntries.map(([k, v], i) => {
-                const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
-                const relW = Math.max(v > 0 ? 2 : 0, Math.round((v / maxVal) * 100));
-                return `<div class="dash-bar-row clickable" data-djump-rep="${esc(k)}">
-                  <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:9px;height:9px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
-                  <div class="bar-track-none"><div class="bar-fill-rel" style="width:${relW}%;background:${barColors[i % barColors.length]};"></div></div>
-                  <span class="num">${fmtINR(v)}</span>
-                  <span class="muted" style="text-align:right;font-size:11.5px;">${pct}%</span>
-                </div>`;
-              }).join("")}
             </div>`;
-          })() : `<p class="muted">No categorized spend in this period yet.</p>`}
-        </div>
-
-        <div class="card stack" style="gap:12px;">
-          <h3>Asset Allocation</h3>
-          <div class="alloc-bar">
-            ${allocRows.map(([, v, c]) => `<div style="width:${(v / allocTotal) * 100}%;background:${c};height:100%;"></div>`).join("")}
-          </div>
-          <div class="stack" style="gap:4px;">
-            ${allocRows.length ? allocRows.map(([lbl, v, c]) => `
-              <div class="dash-share-row">
-                <span style="display:flex;align-items:center;gap:7px;"><span style="width:9px;height:9px;border-radius:3px;background:${c};display:inline-block;"></span>${esc(lbl)}</span>
+          }
+          return `<div class="stack" style="gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:12px;" class="muted">
+              <span>Self Spend: <strong style="color:var(--ink);">${fmtCard(pSpend)}</strong> · bars scaled to largest</span>
+              <span>Click any row to drill into Reports</span>
+            </div>
+            ${topEntries.map(([k, v], i) => {
+              const pct = pSpend > 0 ? Math.round((v / pSpend) * 100) : 0;
+              const relW = Math.max(v > 0 ? 2 : 0, Math.round((v / maxVal) * 100));
+              return `<div class="dash-bar-row dash-bar-row-wide clickable" data-djump-rep="${esc(k)}">
+                <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><span style="width:10px;height:10px;border-radius:3px;background:${barColors[i % barColors.length]};display:inline-block;flex-shrink:0;"></span>${esc(k)}</span>
+                <div class="bar-track-none"><div class="bar-fill-rel" style="width:${relW}%;background:${barColors[i % barColors.length]};"></div></div>
                 <span class="num">${fmtINR(v)}</span>
-                <span class="muted" style="text-align:right;font-size:11.5px;">${Math.round((v / allocTotal) * 100)}%</span>
-              </div>`).join("") : `<p class="muted">No positive asset balances yet.</p>`}
-          </div>
-          ${holdMktInfo.hasNavDiff ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--rule);padding-top:8px;">Holdings cost ${fmtINR(holdMktInfo.cost)} · Market ${fmtINR(holdMktInfo.mkt)} · <strong style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</strong></div>` : ""}
+                <span class="muted" style="text-align:right;font-size:12px;">${pct}%</span>
+              </div>`;
+            }).join("")}
+          </div>`;
+        })() : `<p class="muted">No categorized spend in this period yet.</p>`}
+      </div>
+
+      <div class="card stack" style="gap:12px;">
+        <h3>Asset Allocation</h3>
+        <div class="alloc-bar">
+          ${allocRows.map(([, v, c]) => `<div style="width:${(v / allocTotal) * 100}%;background:${c};height:100%;"></div>`).join("")}
         </div>
+        <div class="stack" style="gap:6px;">
+          ${allocRows.length ? allocRows.map(([lbl, v, c]) => `
+            <div class="dash-share-row">
+              <span style="display:flex;align-items:center;gap:8px;"><span style="width:10px;height:10px;border-radius:3px;background:${c};display:inline-block;"></span>${esc(lbl)}</span>
+              <span class="num">${fmtINR(v)}</span>
+              <span class="muted" style="text-align:right;font-size:12px;">${Math.round((v / allocTotal) * 100)}%</span>
+            </div>`).join("") : `<p class="muted">No positive asset balances yet.</p>`}
+        </div>
+        ${holdMktInfo.hasNavDiff ? `<div class="muted" style="font-size:12px;border-top:1px solid var(--rule);padding-top:8px;">Holdings cost ${fmtINR(holdMktInfo.cost)} · Market ${fmtINR(holdMktInfo.mkt)} · <strong style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</strong></div>` : ""}
       </div>
 
       ${legacyUnmapped.length ? `
@@ -3293,6 +3316,7 @@ function renderFinance(root) {
   root.querySelectorAll("[data-downer]").forEach((b) => { b.onclick = () => { state.dashOwner = b.dataset.downer; render(); }; });
   root.querySelectorAll("[data-dpiemode]").forEach((b) => { b.onclick = () => { state.dashPieMode = b.dataset.dpiemode; render(); }; });
   root.querySelectorAll("[data-dspendview]").forEach((b) => { b.onclick = () => { state.dashSpendView = b.dataset.dspendview; render(); }; });
+  root.querySelectorAll("[data-dcfwin]").forEach((b) => { b.onclick = () => { state.dashCfWindow = b.dataset.dcfwin; render(); }; });
   root.querySelectorAll("[data-nw-expand]").forEach((b) => {
     b.onclick = () => {
       const [fromD, toD] = getPeriodBounds(state.dashPeriod);
