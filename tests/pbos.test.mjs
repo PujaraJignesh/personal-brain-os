@@ -475,7 +475,7 @@ test("Domain modules: FIFO tax lots, notices/ICS, importers, sync & rename propa
       { x: 495, y: 490, str: "10,275.10" },
       { x: 40, y: 460, str: "05/02/2024" },
       { x: 105, y: 460, str: "05/02/2024" },
-      { x: 170, y: 460, str: "NEFT Cr-TECH EXTENSOR" },
+      { x: 170, y: 460, str: "NEFT Cr-SAMPLE EMPLOYER" },
       { x: 350, y: 460, str: "0.00" },
       { x: 420, y: 460, str: "34,800.00" },
       { x: 495, y: 460, str: "44,063.10" },
