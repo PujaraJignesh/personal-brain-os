@@ -2,6 +2,9 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v76` — 2026-12-25 (`?v=76`, Fix: Exclude `Transfer` Splits from `True Self Spend` & `Expense Pie`)
+- **Fix:** Both `selfTotal` (`True Self Spend` KPI card) and `pSplits` (`Expense Pie` & `Income vs. Expense` spend) in `app.js` now exclude splits with `category === "Transfer"` (case-insensitive) so bond/demat custody transfers and IPO allotment transfers no longer inflate real spending.
+
 ## `v75` — 2026-12-25 (`?v=75`, Fix: CSV Importer Occurrence-Aware Dedup & Direction-Scoped Matching)
 - **Fix:** CSV importer in `app.js` now reuses `markPdfDuplicates()` instead of a naive `Set` keyed only on `(date, amount, description)`. Same-day repeat transactions (e.g., 2× transit fares) and debit/credit reversals sharing the same date/amount/description are no longer dropped, and dedup is scoped to the selected `account_id`. Also sets `type: "income" | "expense"` consistently with the PDF importer.
 
