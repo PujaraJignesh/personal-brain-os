@@ -4,21 +4,21 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=76";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=76";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=76";
+} from "./adapters/storage.js?v=77";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=77";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=77";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=76";
+} from "./domain/notices.js?v=77";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=76";
+} from "./domain/holdings.js?v=77";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems,
-} from "./domain/importers.js?v=76";
+} from "./domain/importers.js?v=77";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -1101,7 +1101,7 @@ function renderFinanceDashboard(balances) {
     const acc = t?.account_id ? accObjMap[t.account_id] : null;
     return (acc?.owner_person || "Self") === state.dashOwner;
   };
-  const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && (s.category || "").toLowerCase() !== "transfer" && s.date >= fromD && s.date <= toD && matchDashOwner(txnMap[s.txn_id]));
+  const pSplits = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && txnMap[s.txn_id]?.direction !== "credit" && (s.category || "").toLowerCase() !== "transfer" && s.date >= fromD && s.date <= toD && matchDashOwner(txnMap[s.txn_id]));
   const pIncomeTxns = state.txns.filter((t) => t.date >= fromD && t.date <= toD && t.direction === "credit" && (t.type === "income" || state.splits.some((s) => s.txn_id === t.txn_id && s.owner === "self")) && matchDashOwner(t));
   const pIncome = pIncomeTxns.reduce((sum, t) => {
     const tSplits = state.splits.filter((s) => s.txn_id === t.txn_id);
@@ -2284,7 +2284,7 @@ function renderFinance(root) {
   const balances = computeAccountBalances();
   const netWorth = balances.filter((a) => accountIncluded(a, "all")).reduce((s, a) => s + a.balance, 0);
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-  const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && (s.category || "").toLowerCase() !== "transfer").reduce((a, b) => a + b.amount, 0);
+  const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && txnMap[s.txn_id]?.direction !== "credit" && (s.category || "").toLowerCase() !== "transfer").reduce((a, b) => a + b.amount, 0);
   const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner));
   const netIOU = openIOUs.reduce((s, x) => s + iouSignedAmount(x), 0);
   const unsplitCount = state.txns.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial").length;

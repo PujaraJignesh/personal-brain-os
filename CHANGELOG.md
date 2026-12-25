@@ -2,6 +2,9 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v77` — 2026-12-25 (`?v=77`, Fix: Exclude `credit` Transactions from `True Self Spend` & `Expense Pie`)
+- **Fix:** Added `txnMap[s.txn_id]?.direction !== "credit"` guard to both `selfTotal` and `pSplits` in `app.js` so credit entries (Interest, Dividends, Refunds, Cashback) can never leak into **Expense Pie** or **True Self Spend** even if `type` is blank or not yet updated.
+
 ## `v76` — 2026-12-25 (`?v=76`, Fix: Exclude `Transfer` Splits from `True Self Spend` & `Expense Pie`)
 - **Fix:** Both `selfTotal` (`True Self Spend` KPI card) and `pSplits` (`Expense Pie` & `Income vs. Expense` spend) in `app.js` now exclude splits with `category === "Transfer"` (case-insensitive) so bond/demat custody transfers and IPO allotment transfers no longer inflate real spending.
 
