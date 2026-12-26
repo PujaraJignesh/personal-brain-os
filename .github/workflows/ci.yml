@@ -22,6 +22,7 @@ jobs:
           node --check domain/notices.js
           node --check domain/holdings.js
           node --check domain/importers.js
+          node --check domain/ux.js
           node --check sw.js
           node --check scripts/bump-version.mjs
           node --check app.js

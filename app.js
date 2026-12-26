@@ -4,25 +4,32 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=88";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=88";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=88";
+} from "./adapters/storage.js?v=93";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=93";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=93";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=88";
+} from "./domain/notices.js?v=93";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=88";
+} from "./domain/holdings.js?v=93";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=88";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=88";
+} from "./domain/importers.js?v=93";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=93";
 import {
   SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
-} from "./domain/extras.js?v=88";
+} from "./domain/extras.js?v=93";
+import {
+  uiStatusLabel, uiOwnerLabel, resolveSelfFirstName, shortOwnerName,
+  formatAccountWithOwner, parseCheckpointProvenance, computeMissingStatementMonths,
+  buildViewIndexes, isAtmWithdrawalDesc, detectTransferChains,
+  buildReferenceHintMap, findReferenceHint, buildEntityStatementRowsPure,
+  buildSplitPresetRows, computeCategoryUsage,
+} from "./domain/ux.js?v=93";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -42,22 +49,39 @@ const state = {
   taskFilterPriority: "All",
   taskSearch: "",
   showSnoozed: false,
-  financeView: "dashboard", // dashboard | ledger | entries | reports | accounts | receivables
-  financeFilter: "all", // all | unsplit | partial | split | ignored
+  overviewShowFullBreakdown: false,
+  stmtDetail: null, // null | { kind: "account"|"person"|"trip", id, name }
+  stmtOpts: { iouOnly: true, includeSettled: true, newestFirst: true, fromDate: "", toDate: "", search: "" },
+  financeView: "overview", // overview | review | statements | insights | accounts | setup (legacy aliases auto-mapped)
+  statementsTab: "accounts", // accounts | people | trips
+  statementsSearch: "",
+  showAllHistory: false,
+  insightsTab: "spend", // spend | matrix | forecast
+  reviewMode: "grouped", // grouped | table
+  matrixOwnerFilter: "",
+  matrixMode: "amount", // amount | pct
+  refHintMap: null,
+  refHintName: "",
+  refHintCount: 0,
+  financeFilter: "unsplit", // all | unsplit | partial | split | ignored
   ledgerSort: "newest", // newest | oldest | amount_desc | amount_asc
   ledgerAccount: "",
   ledgerDir: "", // "" | debit | credit
   ledgerFrom: "",
   ledgerTo: "",
   ledgerSearch: "",
-  ledgerGroupBy: "", // "" | date | month | account | status | direction
+  ledgerGroupBy: "desc_amt", // "" | desc | desc_amt | date | month | account | status | direction
   collapsedLedgerGroups: new Set(),
   showAllXferSuggestions: false,
   expandedTxns: new Set(),
   selectedTxns: new Set(),
-  entryOwnerFilter: "all", // all | expense | income | iou
+  entryOwnerFilter: "all", // all | expense | income | iou | transfer
   entryCatFilter: "",
   entryPersonFilter: "",
+  entryAccountFilter: "",
+  entryGroupFilter: "",
+  entryFrom: "",
+  entryTo: "",
   entrySearch: "",
   dashPeriod: "lifetime", // lifetime | month | last_month | quarter | last_quarter | year | last_year
   dashOwner: "all", // all | Self | <owner_person>
@@ -1331,6 +1355,9 @@ function renderFinanceDashboard(balances) {
   const invTotal = invEquityMf + invFdRd + invTax;
   const debtTotal = balances.filter((a) => accountIncluded(a, state.dashOwner) && (a.type === "credit_card" || a.type === "loan")).reduce((s, a) => s + a.balance, 0);
   const netWorth = bankCash + invTotal - debtTotal;
+  // Balance sheet includes net receivables/payables separately for Kubera-style clarity
+  const bsTotalAssets = bankCash + invTotal;
+  const bsTotalLiab = debtTotal;
 
   // Match header IOU math exactly (includes reimbursement & any non-settled status via shared helpers)
   const openIOURows = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner));
@@ -1384,7 +1411,7 @@ function renderFinanceDashboard(balances) {
   const incColors = ["#15803d", "#234f43", "#4d7c0f", "#0f766e", "#3f6212", "#65a30d", "#166534", "#5c6b73"];
   const incColorForKey = (k, i) => k === "Unknown" ? "#94a3b8" : incColors[i % incColors.length];
 
-  // Reconciliation progress per bank/cash account
+  // Reconciliation progress per bank/cash account (owner-aware + provenance + missing months)
   const reconAccs = state.accounts
     .filter((a) => (a.status || "active") !== "closed" && ["bank", "current", "credit_card"].includes(a.type) && accountIncluded(a, state.dashOwner))
     .map((a) => {
@@ -1393,11 +1420,25 @@ function renderFinanceDashboard(balances) {
       const unsplit = list.filter((t) => t.reconcile_status === "unsplit" || t.reconcile_status === "partial" || !t.reconcile_status).length;
       const done = total - unsplit;
       const pct = total ? Math.round((done / total) * 100) : 0;
-      return { id: a.account_id, name: a.name, total, unsplit, pct };
+      const gaps = computeMissingStatementMonths(list.filter((t) => t.source !== "split_xfer"));
+      const wins = getAccountCheckpointWindows(a.account_id);
+      const ver = wins.filter((w) => parseCheckpointProvenance(w.note).kind === "verified").length;
+      return { id: a.account_id, name: formatAccountWithOwner(a, state.people), total, unsplit, pct, missingMo: gaps.missing.length, ver };
     })
     .filter((x) => x.total > 0)
     .sort((a, b) => b.unsplit - a.unsplit)
     .slice(0, 6);
+
+  // Top open balances leaderboard (People & Companies)
+  const topPartiesMap = new Map();
+  openIOURows.forEach((s) => {
+    const nm = (s.person || "Unspecified").trim();
+    const cur = topPartiesMap.get(nm) || { name: nm, net: 0, count: 0 };
+    cur.net = Math.round((cur.net + iouSignedAmount(s)) * 100) / 100;
+    cur.count++;
+    topPartiesMap.set(nm, cur);
+  });
+  const topParties = [...topPartiesMap.values()].filter((p) => Math.abs(p.net) >= 1).sort((a, b) => Math.abs(b.net) - Math.abs(a.net)).slice(0, 5);
 
   // Asset allocation segments
   const allocTotal = Math.max(1, bankCash + invTotal);
@@ -1418,20 +1459,24 @@ function renderFinanceDashboard(balances) {
     horizonDays: 90,
   }).slice(0, 6);
 
-  const fmtCard = (v) => "₹" + Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmtSigned = (v) => {
+    const n = Number(v || 0);
+    const absStr = "₹" + Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return n < 0 ? `−${absStr}` : absStr;
+  };
+  const fmtCard = fmtSigned;
   return `
-    <div class="stack">
+    <div class="stack" style="gap:12px;">
       <div class="toolbar" style="margin-bottom:0;justify-content:space-between;">
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
           ${[["month", "This Month"], ["last_month", "Last Month"], ["fy", "This FY"], ["last_fy", "Last FY"], ["year", "This Year"], ["lifetime", "Lifetime"]].map(([v, l]) =>
             `<button class="chip ${state.dashPeriod === v ? "active" : ""}" data-dper="${v}">${l}</button>`
           ).join("")}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <button class="chip ${state.dashShowUnknown ? "active" : ""}" data-dshowunk="1">${state.dashShowUnknown ? "Unknown: Shown" : "Unknown: Hidden"}</button>
-          ${owners.length > 1 ? `
-            <button class="chip ${state.dashOwner === "all" ? "active" : ""}" data-downer="all">All Household</button>
-            ${owners.map((o) => `<button class="chip ${state.dashOwner === o ? "active" : ""}" data-downer="${esc(o)}">${esc(o)}</button>`).join("")}` : ""}
+          <button class="btn btn-outline btn-sm" data-fview="statements">Statements →</button>
+          <button class="btn btn-outline btn-sm" id="ovJumpMatrix">Portfolio Matrix →</button>
         </div>
       </div>
 
@@ -1439,81 +1484,138 @@ function renderFinanceDashboard(balances) {
         <div class="kpi-card hero">
           <span class="kpi-label">Net Worth (Live)</span>
           <strong class="kpi-val">${fmtCard(netWorth)}</strong>
-          <span class="kpi-sub">Cash ${fmtINR(bankCash)} · Inv ${fmtINR(invTotal)} · Debt −${fmtINR(debtTotal)}${holdMktInfo.hasNavDiff ? ` · <span style="color:${holdMktInfo.pnl >= 0 ? "var(--ok)" : "var(--over)"};">P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "-"}${fmtINR(Math.abs(holdMktInfo.pnl))}</span>` : ""}</span>
+          <span class="kpi-sub">Cash ${fmtINR(bankCash)} · Inv ${fmtINR(invTotal)}${debtTotal ? ` · Debt −${fmtINR(debtTotal)}` : ""}${holdMktInfo.hasNavDiff ? ` · P&amp;L ${holdMktInfo.pnl >= 0 ? "+" : "−"}${fmtINR(Math.abs(holdMktInfo.pnl))}` : ""}</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Net Cash Flow${periodUnsplit.length ? " *" : ""}</span>
-          <strong class="kpi-val" style="color:${netFlow >= 0 ? "var(--ok)" : "var(--over)"};">${netFlow >= 0 ? "+" : "-"}${fmtCard(Math.abs(netFlow))}</strong>
-          <span class="kpi-sub">In ${fmtINR(pIncome)}<br/>Out ${fmtINR(pSpend)} · ${savRate}% saved</span>
+          <strong class="kpi-val">${netFlow >= 0 ? "+" : "−"}${fmtCard(Math.abs(netFlow))}</strong>
+          <span class="kpi-sub">In ${fmtINR(pIncome)} · Out ${fmtINR(pSpend)} · ${savRate}% saved</span>
         </div>
-        <div class="kpi-card clickable" data-djump-iou="1">
-          <span class="kpi-label">Open IOUs (Net)</span>
-          <strong class="kpi-val" style="color:${netIou >= 0 ? "var(--accent)" : "var(--over)"};">${netIou >= 0 ? "+" : "-"}${fmtCard(Math.abs(netIou))}</strong>
-          <span class="kpi-sub">Rec ${fmtINR(openRec)}<br/>Pay ${fmtINR(openPay)}</span>
+        <div class="kpi-card clickable" data-ov-jump-people="1">
+          <span class="kpi-label">Open Balances (Net)</span>
+          <strong class="kpi-val">${netIou >= 0 ? "+" : "−"}${fmtCard(Math.abs(netIou))}</strong>
+          <span class="kpi-sub">Owed to us ${fmtINR(openRec)} · Owe ${fmtINR(openPay)}</span>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-card clickable" data-djump-accounts="1">
           <span class="kpi-label">Liquid Cash</span>
           <strong class="kpi-val">${fmtCard(bankCash)}</strong>
           <span class="kpi-sub">Bank, Cash &amp; Wallets</span>
         </div>
         <div class="kpi-card clickable" data-djump-ledger="">
-          <span class="kpi-label">Need Categorizing</span>
-          <strong class="kpi-val" style="color:${periodUnsplit.length ? "var(--soon)" : "var(--ok)"};">${periodUnsplit.length}</strong>
-          <span class="kpi-sub">${periodUnsplit.length ? `${fmtINR(periodUnsplitAmt)} unsplit/partial` : "All caught up"}</span>
+          <span class="kpi-label">Needs Sorting</span>
+          <strong class="kpi-val" style="color:${periodUnsplit.length ? "var(--soon)" : "var(--ink)"};">${periodUnsplit.length}</strong>
+          <span class="kpi-sub">${periodUnsplit.length ? `${fmtINR(periodUnsplitAmt)} to sort` : "All caught up"}</span>
         </div>
       </div>
 
-      ${reconAccs.length ? `
-        <div class="card stack" style="gap:10px;padding:14px 18px;">
+      <div class="dash-bento-main">
+        <div class="card stack" style="gap:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <h3>Reconciliation Progress</h3>
-            <span class="muted">Click an account to review unsplit rows</span>
-          </div>
-          <div class="recon-strip">
-            ${reconAccs.map((a) => `
-              <div class="recon-item" data-djump-ledger="${esc(a.id)}">
-                <div class="recon-head"><strong>${esc(a.name)}</strong><span class="muted">${a.pct}%</span></div>
-                <div class="bar-track"><div class="bar-fill" style="width:${a.pct}%;background:${a.unsplit === 0 ? "var(--ok)" : "var(--accent)"};"></div></div>
-                <div class="muted" style="font-size:11.5px;">${a.unsplit} unsplit of ${a.total}</div>
-              </div>`).join("")}
-          </div>
-        </div>` : ""}
-
-      <div class="card stack" style="gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h3>Net Worth Trend</h3>
-          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-            <div class="muted" style="display:flex;gap:10px;font-size:11.5px;">
-              <span><span style="color:var(--accent);font-weight:700;">━━</span> Checkpoint</span>
-              <span><span style="color:var(--soon);font-weight:700;">┈</span> Ledger</span>
+            <h3 style="font-size:14.5px;">Net Worth Trend</h3>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <div class="muted" style="display:flex;gap:8px;font-size:11px;margin:0;">
+                <span><span style="color:var(--accent);font-weight:700;">━━</span> Checkpoint</span>
+                <span><span style="color:var(--soon);font-weight:700;">┈</span> Ledger</span>
+              </div>
+              <button class="btn btn-outline btn-sm" data-nw-expand="1">Expand</button>
             </div>
-            <button class="btn btn-outline btn-sm" data-nw-expand="1">Expand</button>
+          </div>
+          ${renderNetWorthSvg(fromD, toD, state.dashOwner)}
+        </div>
+
+        <div class="card stack" style="gap:10px;padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3 style="font-size:14.5px;">Needs Your Eye &amp; Open Balances</h3>
+            <button class="btn btn-ghost btn-sm" data-ov-jump-people="1" style="padding:2px 6px;font-size:11.5px;">All →</button>
+          </div>
+          <div class="stack" style="gap:5px;">
+            ${periodUnsplit.length ? `<div class="ov-eye-row warn clickable" data-djump-ledger=""><span>${periodUnsplit.length} transaction${periodUnsplit.length === 1 ? "" : "s"} need sorting</span><strong class="mono-num">${fmtINR(periodUnsplitAmt)}</strong></div>` : `<div class="ov-eye-row"><span>Review queue</span><span class="prov-badge verified">All sorted</span></div>`}
+            ${legacyUnmapped.length ? `<div class="ov-eye-row warn clickable" data-djump-accounts="1"><span>${legacyUnmapped.length} legacy account${legacyUnmapped.length === 1 ? "" : "s"} unmapped</span><span>Review →</span></div>` : ""}
+            ${preds.filter((m) => !m.reconciled).slice(0, 1).map((m) => `<div class="ov-eye-row"><span>Next: ${esc(m.title)} (${esc(m.date)})</span><strong class="mono-num">${fmtINR(m.amount)}</strong></div>`).join("")}
+          </div>
+          <div style="border-top:1px solid var(--rule);padding-top:8px;" class="stack">
+            <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.04em;margin:0;">Top Open Balances</div>
+            ${topParties.length === 0
+              ? `<p class="muted" style="margin:0;font-size:12px;">All settled — no open person or company balances.</p>`
+              : topParties.map((p) => `
+                  <div class="ov-party-row clickable" data-ov-stmt="${esc(p.name)}">
+                    <span><strong>${esc(p.name)}</strong> <span class="muted" style="font-size:11px;">(${p.count})</span></span>
+                    <strong class="mono-num" style="font-size:12.5px;">${p.net >= 0 ? `Owes ${fmtINR(p.net)}` : `Owe ${fmtINR(-p.net)}`}</strong>
+                  </div>`).join("")}
           </div>
         </div>
-        ${renderNetWorthSvg(fromD, toD, state.dashOwner)}
       </div>
 
-      <div class="card stack" style="gap:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h3>Monthly Cash Flow</h3>
-            ${periodUnsplit.length ? `<span class="partial-pill">* Partial</span>` : ""}
+      <div class="dash-bento-bottom">
+        <div class="card stack" style="gap:8px;padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3 style="font-size:14.5px;">Balance Sheet</h3>
+            <button class="btn btn-ghost btn-sm" id="ovJumpMatrix2" style="padding:2px 6px;font-size:11.5px;">Matrix →</button>
           </div>
-          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <table class="bs-table">
+            <tbody>
+              <tr class="bs-sec"><td colspan="2">Assets</td></tr>
+              <tr><td>Liquid Cash &amp; Bank</td><td class="num">${fmtINR(bankCash)}</td></tr>
+              ${invEquityMf ? `<tr><td>Equity, Demat &amp; MF</td><td class="num">${fmtINR(invEquityMf)}</td></tr>` : ""}
+              ${invFdRd ? `<tr><td>FDs &amp; RDs</td><td class="num">${fmtINR(invFdRd)}</td></tr>` : ""}
+              ${invTax ? `<tr><td>Tax Assets / TDS</td><td class="num">${fmtINR(invTax)}</td></tr>` : ""}
+              <tr class="bs-sub"><td>Total Assets</td><td class="num">${fmtINR(bsTotalAssets)}</td></tr>
+              <tr class="bs-sec"><td colspan="2">Liabilities &amp; Tracked Balances</td></tr>
+              ${bsTotalLiab ? `<tr><td>Cards &amp; Loans</td><td class="num">−${fmtINR(bsTotalLiab)}</td></tr>` : `<tr><td class="muted">Cards &amp; Loans</td><td class="num muted">₹0</td></tr>`}
+              <tr class="bs-net"><td><strong>Net Worth (Accounts)</strong></td><td class="num"><strong>${fmtCard(netWorth)}</strong></td></tr>
+              ${(openRec || openPay) ? `
+                <tr><td class="muted">Owed to us (IOUs)</td><td class="num muted">+${fmtINR(openRec)}</td></tr>
+                <tr><td class="muted">We owe (Payables)</td><td class="num muted">−${fmtINR(openPay)}</td></tr>
+                <tr class="bs-net"><td><strong>Net Worth (incl. IOUs)</strong></td><td class="num"><strong>${fmtCard(netWorth + netIou)}</strong></td></tr>` : ""}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card stack" style="gap:8px;padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <h3 style="font-size:14.5px;">Monthly Cash Flow</h3>
+              ${periodUnsplit.length ? `<span class="partial-pill">* Partial</span>` : ""}
+            </div>
             <div style="display:flex;gap:4px;">
               ${[["12", "12M"], ["24", "24M"], ["all", "All"]].map(([v, l]) =>
                 `<button class="chip ${state.dashCfWindow === v ? "active" : ""}" data-dcfwin="${v}">${l}</button>`
               ).join("")}
             </div>
-            <div class="muted" style="display:flex;gap:12px;font-size:12px;">
-              <span><span style="color:var(--ok);font-weight:700;">■</span> Income</span>
-              <span><span style="color:var(--over);font-weight:700;">■</span> Expense</span>
-              ${state.dashShowUnknown ? `<span><span style="color:#94a3b8;font-weight:700;">■</span> Unknown</span>` : ""}
-            </div>
           </div>
+          ${renderCashFlowSvg(fromD, toD, state.dashOwner)}
         </div>
-        ${renderCashFlowSvg(fromD, toD, state.dashOwner)}
       </div>
+
+      <div style="display:flex;justify-content:center;">
+        <button type="button" class="btn btn-outline btn-sm" id="ovToggleBreakdown">
+          ${state.overviewShowFullBreakdown ? "Hide Full Breakdown ↑" : "Show Full Breakdown (Spending, Income, Allocation, Progress &amp; Predictions) ↓"}
+        </button>
+      </div>
+
+      ${state.overviewShowFullBreakdown ? `
+      <div class="stack" style="gap:12px;">
+      ${reconAccs.length ? `
+        <div class="card stack" style="gap:8px;padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <h3 style="font-size:14px;">Account Progress &amp; Gaps</h3>
+            <span class="muted" style="font-size:11.5px;margin:0;">Click to sort</span>
+          </div>
+          <div class="recon-strip-compact">
+            ${reconAccs.map((a) => `
+              <div class="recon-item" data-djump-ledger="${esc(a.id)}">
+                <div class="recon-head"><strong>${esc(a.name)}</strong><span class="mono-num muted">${a.pct}%</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${a.pct}%;background:${a.unsplit === 0 ? "var(--ok)" : "var(--accent)"};"></div></div>
+                <div style="display:flex;justify-content:space-between;gap:4px;align-items:center;font-size:11px;">
+                  <span class="muted" style="margin:0;">${a.unsplit} to sort / ${a.total}</span>
+                  <span style="display:flex;gap:3px;">
+                    ${a.ver ? `<span class="prov-badge verified">PDF ${a.ver}</span>` : ""}
+                    ${a.missingMo ? `<span class="prov-badge gap">${a.missingMo}m gap</span>` : ""}
+                  </span>
+                </div>
+              </div>`).join("")}
+          </div>
+        </div>` : ""}
 
       <div class="card stack" style="gap:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -1706,10 +1808,11 @@ function renderFinanceDashboard(balances) {
             ${preds.map((m) => `
               <div class="pred-card ${m.reconciled ? "done" : ""}">
                 <div><strong>${esc(m.title)}</strong><div class="muted" style="font-size:11.5px;">${esc(m.date)} · ${esc(m.kind)}${m.reconciled ? " · Matched" : ""}</div></div>
-                <strong class="num" style="color:${m.direction === "credit" ? "var(--ok)" : "var(--over)"};">${m.direction === "credit" ? "+" : "-"}${fmtINR(m.amount)}</strong>
+                <strong class="num">${m.direction === "credit" ? "+" : "−"}${fmtINR(m.amount)}</strong>
               </div>`).join("")}
           </div>
         </div>` : ""}
+      </div>` : ""}
     </div>`;
 }
 
@@ -1768,7 +1871,7 @@ function renderFinanceReports() {
     const t = txnMap[r.txn_id] || {};
     if (state.repBy === "category") addBucket(r.category || "Other", r);
     else if (state.repBy === "subcategory") addBucket(`${r.category || "Other"} → ${r.subcategory || "—"}`, r);
-    else if (state.repBy === "need_tier") addBucket(r.need_tier || "Essential", r);
+    else if (state.repBy === "need_tier") addBucket(r.need_tier || "Untiered", r);
     else if (state.repBy === "merchant") addBucket(t.merchant || "No Merchant", r);
     else if (state.repBy === "person") addBucket(r.person || "Unspecified", r);
     else if (state.repBy === "account") addBucket(accMap[t.account_id] || "Paid by Other / Unknown", r);
@@ -1924,17 +2027,43 @@ function renderFinanceReports() {
 }
 
 function fmtStatusLabel(s, type = "") {
-  if (s === "unsplit") return "Pending";
-  if (s === "partial") return "Partial";
-  if (s === "split") return "Categorized";
   if (s === "ignored") {
     if (type === "investment_purchase") return "Investment";
-    if (type === "cc_payment") return "CC Payment";
-    if (type === "transfer") return "Transfer";
-    if (type === "settlement") return "Settlement";
-    return "Ignored";
+    if (type === "cc_payment") return "Card payment";
+    if (type === "transfer") return "Moved";
+    if (type === "settlement") return "Settled";
+    return "Moved / Ignored";
   }
-  return s || "Pending";
+  return uiStatusLabel(s || "unsplit");
+}
+
+function normalizeFinanceView(v) {
+  const m = {
+    dashboard: "overview",
+    goals: "overview",
+    ledger: "review",
+    entries: "statements",
+    receivables: "statements",
+    reports: "insights",
+    cashflow: "insights",
+    accounts: "accounts",
+    setup: "setup",
+    overview: "overview",
+    review: "review",
+    statements: "statements",
+    insights: "insights",
+  };
+  return m[v] || "overview";
+}
+
+function getOwnerDisplayLabel(ownerPerson) {
+  if (!ownerPerson || ownerPerson === "all") return "All";
+  return shortOwnerName(ownerPerson, resolveSelfFirstName(state.people));
+}
+
+function accLabel(accOrId) {
+  const a = typeof accOrId === "string" ? state.accounts.find((x) => x.account_id === accOrId) : accOrId;
+  return a ? formatAccountWithOwner(a, state.people) : (accOrId || "—");
 }
 
 function normTxnDesc(t) {
@@ -1953,11 +2082,16 @@ function normTxnDesc(t) {
 function getFilteredLedgerTxns() {
   const lq = state.ledgerSearch.trim().toLowerCase();
   const lqNum = lq.replace(/[₹,\s]/g, "");
+  const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
   const signedAmt = (t) => (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
   return state.txns
     .filter((t) => {
       if (state.financeFilter !== "all" && t.reconcile_status !== state.financeFilter) return false;
       if (state.ledgerAccount && t.account_id !== state.ledgerAccount) return false;
+      if (state.dashOwner && state.dashOwner !== "all") {
+        const acc = t.account_id ? accObjMap[t.account_id] : null;
+        if ((acc?.owner_person || "Self") !== state.dashOwner) return false;
+      }
       if (state.ledgerDir && t.direction !== state.ledgerDir) return false;
       if (state.ledgerFrom && (t.date || "") < state.ledgerFrom) return false;
       if (state.ledgerTo && (t.date || "") > state.ledgerTo) return false;
@@ -2539,6 +2673,9 @@ function getAccountDimValue(a, dim) {
 function renderAccountCardHtml(a) {
   const wins = getAccountCheckpointWindows(a.account_id);
   const bad = wins.filter((w) => w.mismatch);
+  const provCounts = { verified: 0, unverified: 0, manual: 0 };
+  wins.forEach((w) => { provCounts[parseCheckpointProvenance(w.note).kind]++; });
+  const gapInfo = computeMissingStatementMonths(state.txns.filter((t) => t.account_id === a.account_id && t.source !== "split_xfer"));
   const bpId = inferAccountBlueprintId(a);
   const bp = getBlueprintObj(bpId);
   const rel = a.relationship_id ? state.people.find((p) => p.person_id === a.relationship_id) : null;
@@ -2548,28 +2685,221 @@ function renderAccountCardHtml(a) {
   const dueD = a.due_day || ap.due_day;
   const lim = Number(a.credit_limit || ap.credit_limit || 0);
   const refVal = a.account_ref || ap.account_no || ap.last4 || ap.bo_id || "";
+  const ownerShort = getOwnerDisplayLabel(a.owner_person || "Self");
   return `
-    <div class="card" style="display:flex;flex-direction:column;gap:8px;opacity:${a.status === "closed" ? "0.6" : "1"};">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-        <strong>${esc(a.name)}</strong>
+    <div class="card" style="display:flex;flex-direction:column;gap:7px;opacity:${a.status === "closed" ? "0.6" : "1"};">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+        <div>
+          <strong>${esc(a.name)}</strong>
+          <div style="margin-top:2px;display:flex;gap:4px;flex-wrap:wrap;">
+            <span class="owner-chip">${esc(ownerShort)}</span>
+            ${(a.exclude_net_worth === "true" || a.exclude_net_worth === true) ? `<span class="tag tag-High">Excl. NW</span>` : ""}
+          </div>
+        </div>
         <span class="tag tag-Low">${esc(bp ? `${bp.icon || ""} ${bp.name}`.trim() : inferAssetClass(a))}${a.status === "closed" ? " · closed" : ""}</span>
       </div>
-      <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;">
+      <div class="muted" style="font-size:11.5px;display:flex;gap:6px;flex-wrap:wrap;margin:0;">
         ${inst ? `<span>${esc(inst.name)}</span>` : (a.provider ? `<span>${esc(a.provider)}</span>` : "")}
         ${relProps.customer_id ? `<span>· CIF: <code>${esc(relProps.customer_id)}</code></span>` : ""}
-        ${a.platform && (!inst || inst.name !== a.platform) ? `<span>· Platform: <strong>${esc(a.platform)}</strong></span>` : ""}
+        ${a.platform && (!inst || inst.name !== a.platform) ? `<span>· ${esc(a.platform)}</span>` : ""}
       </div>
-      <div class="muted" style="font-size:11.5px;">Owner: <strong>${esc(a.owner_person || "Self")}</strong>${(a.exclude_net_worth === "true" || a.exclude_net_worth === true) ? ` · <span style="color:var(--soon);">Excluded from Net Worth</span>` : ""}</div>
-      <div style="font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:600;">${fmtINR(a.balance)}</div>
-      <div class="muted">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / -${fmtINR(a.outflow)}</div>
-      ${refVal ? `<div class="muted" style="font-size:11.5px;">A/C / Ref: <code>${esc(refVal)}</code></div>` : ""}
-      ${bpId === "bp_credit_card" && (lim || dueD) ? `<div class="muted">Limit: ${fmtINR(lim)} · Due day ${esc(dueD || "—")}</div>` : ""}
-      ${wins.length ? `<div class="muted" style="color:${bad.length ? "var(--over)" : "var(--ok)"};">${wins.length} checkpoint(s): ${bad.length ? `${bad.length} need entries` : "All OK"}</div>` : ""}
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;">
-        <button class="btn btn-outline btn-sm" data-edit-acc="${esc(a.account_id)}">Edit / Merge</button>
+      <div class="mono-num" style="font-size:20px;font-weight:600;">${fmtINR(a.balance)}</div>
+      <div class="muted" style="margin:0;font-size:11.5px;">Open: ${fmtINR(a.opening_balance)} · +${fmtINR(a.inflow)} / −${fmtINR(a.outflow)}</div>
+      ${refVal ? `<div class="muted" style="font-size:11px;margin:0;">A/C / Ref: <code>${esc(refVal)}</code></div>` : ""}
+      ${bpId === "bp_credit_card" && (lim || dueD) ? `<div class="muted" style="margin:0;font-size:11.5px;">Limit: ${fmtINR(lim)} · Due day ${esc(dueD || "—")}</div>` : ""}
+      <div style="display:flex;gap:4px;flex-wrap:wrap;font-size:11px;">
+        ${wins.length
+          ? `<span class="tag ${bad.length ? "tag-Urgent" : "tag-Medium"}">${wins.length} check-in${wins.length === 1 ? "" : "s"} · ${bad.length ? `${bad.length} drift` : "OK"}</span>`
+          : `<span class="tag tag-Low">No check-in</span>`}
+        ${provCounts.verified > 0 ? `<span class="prov-badge verified">PDF-verified (${provCounts.verified})</span>` : ""}
+        ${provCounts.unverified > 0 ? `<span class="prov-badge unverified">Unverified (${provCounts.unverified})</span>` : ""}
+        ${gapInfo.missing.length > 0 ? `<span class="prov-badge gap" title="${esc(gapInfo.missing.join(", "))}">${gapInfo.missing.length} missing mo</span>` : ""}
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:4px;">
+        <button class="btn btn-outline btn-sm" data-open-acc-pb="${esc(a.account_id)}">Passbook →</button>
         <button class="btn btn-outline btn-sm" data-chk-acc="${esc(a.account_id)}">Check-in</button>
+        <button class="btn btn-ghost btn-sm" data-edit-acc="${esc(a.account_id)}">Edit</button>
       </div>
     </div>`;
+}
+
+function renderPortfolioMatrix(balances) {
+  const dims = [
+    ["platform", "Platform"],
+    ["provider", "Provider (Custodian)"],
+    ["asset_class", "Asset Class"],
+    ["purpose", "Purpose (Saving / Inv)"],
+    ["liquidity", "Liquid vs Locked"],
+    ["horizon", "Short vs Long Term"],
+    ["owner", "Owner"],
+  ];
+  const holdingItems = state.people
+    .filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p))
+    .map(entityToDimItem);
+  const linkedAccIds = new Set(holdingItems.map((h) => h.linked_account_id).filter(Boolean));
+  const combinedPool = [...holdingItems];
+  balances.forEach((a) => {
+    if (!linkedAccIds.has(a.account_id)) {
+      combinedPool.push(a);
+    } else {
+      const linkedSum = holdingItems.filter((h) => h.linked_account_id === a.account_id).reduce((s, h) => s + h.balance, 0);
+      const rem = Math.round((a.balance - linkedSum) * 100) / 100;
+      if (Math.abs(rem) >= 1) {
+        combinedPool.push({ ...a, name: `${a.name} (Unallocated)`, balance: rem });
+      }
+    }
+  });
+  const pool = state.matrixSource === "accounts"
+    ? balances
+    : state.matrixSource === "holdings"
+      ? holdingItems
+      : combinedPool;
+  const activeOwner = state.matrixOwnerFilter || (state.dashOwner !== "all" ? state.dashOwner : "");
+  const filtered = pool.filter((a) => {
+    if (a.status === "closed") return false;
+    if (activeOwner && (a.owner_person || "Self") !== activeOwner) return false;
+    if (state.matrixPurposeFilter && inferPurpose(a) !== state.matrixPurposeFilter) return false;
+    if (state.matrixLiquidityFilter && inferLiquidity(a) !== state.matrixLiquidityFilter) return false;
+    if (state.matrixHorizonFilter && getAccountHorizonInfo(a).label !== state.matrixHorizonFilter) return false;
+    return true;
+  });
+  const rowKeys = [...new Set(filtered.map((a) => getAccountDimValue(a, state.matrixRowDim)))].sort();
+  const colKeys = [...new Set(filtered.map((a) => getAccountDimValue(a, state.matrixColDim)))].sort();
+  const cellMap = new Map();
+  filtered.forEach((a) => {
+    const rk = getAccountDimValue(a, state.matrixRowDim);
+    const ck = getAccountDimValue(a, state.matrixColDim);
+    const k = `${rk}|||${ck}`;
+    if (!cellMap.has(k)) cellMap.set(k, { sum: 0, accs: [] });
+    const c = cellMap.get(k);
+    c.sum += a.balance;
+    c.accs.push(a);
+  });
+  window.__matrixCellMap = cellMap;
+  const colTotals = colKeys.map((ck) => filtered.filter((a) => getAccountDimValue(a, state.matrixColDim) === ck).reduce((s, a) => s + a.balance, 0));
+  const grandTotal = filtered.reduce((s, a) => s + a.balance, 0);
+  const fmtCell = (val) => state.matrixMode === "pct"
+    ? `${grandTotal ? Math.round((val / grandTotal) * 1000) / 10 : 0}%`
+    : fmtINR(val);
+  const owners = getAccountOwners();
+
+  return `
+    <div class="stack" style="gap:10px;">
+      <div class="toolbar" style="margin-bottom:0;gap:8px;flex-wrap:wrap;align-items:center;">
+        <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Source
+          <select id="matSource" style="width:auto;padding:4px 8px;font-size:12px;">
+            <option value="combined" ${state.matrixSource === "combined" ? "selected" : ""}>Accounts + Holdings</option>
+            <option value="accounts" ${state.matrixSource === "accounts" ? "selected" : ""}>Accounts Only</option>
+            <option value="holdings" ${state.matrixSource === "holdings" ? "selected" : ""}>Holdings (Entities) Only</option>
+          </select>
+        </label>
+        <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Rows
+          <select id="matRowDim" style="width:auto;padding:4px 8px;font-size:12px;">
+            ${dims.map(([k, l]) => `<option value="${k}" ${state.matrixRowDim === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+        <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Cols
+          <select id="matColDim" style="width:auto;padding:4px 8px;font-size:12px;">
+            ${dims.map(([k, l]) => `<option value="${k}" ${state.matrixColDim === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+        <select id="matOwnerFilt" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">All Owners</option>
+          ${owners.map((o) => `<option value="${esc(o)}" ${state.matrixOwnerFilter === o ? "selected" : ""}>${esc(getOwnerDisplayLabel(o))}</option>`).join("")}
+        </select>
+        <select id="matPurFilt" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">All Purposes</option>
+          ${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${k}" ${state.matrixPurposeFilter === k ? "selected" : ""}>${l}</option>`).join("")}
+        </select>
+        <select id="matLiqFilt" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">All Liquidity</option>
+          ${ACCOUNT_LIQUIDITIES.map(([k, l]) => `<option value="${k}" ${state.matrixLiquidityFilter === k ? "selected" : ""}>${l}</option>`).join("")}
+        </select>
+        <select id="matHorFilt" style="width:auto;padding:4px 8px;font-size:12px;">
+          <option value="">All Horizons</option>
+          <option value="Short-Term" ${state.matrixHorizonFilter === "Short-Term" ? "selected" : ""}>Short-Term (≤${getShortTermMonths()}m)</option>
+          <option value="Long-Term" ${state.matrixHorizonFilter === "Long-Term" ? "selected" : ""}>Long-Term (&gt;${getShortTermMonths()}m)</option>
+          <option value="Open / No Maturity" ${state.matrixHorizonFilter === "Open / No Maturity" ? "selected" : ""}>Open / No Maturity</option>
+        </select>
+        <div style="display:flex;gap:4px;margin-left:auto;">
+          <button type="button" class="chip ${state.matrixMode === "amount" ? "active" : ""}" data-matmode="amount">₹</button>
+          <button type="button" class="chip ${state.matrixMode === "pct" ? "active" : ""}" data-matmode="pct">%</button>
+          <button type="button" class="btn btn-outline btn-sm" id="matExportCsv">Export CSV</button>
+        </div>
+      </div>
+      <div class="card" style="padding:0;overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>${esc(dims.find(([k]) => k === state.matrixRowDim)?.[1] || "Row")}</th>
+              ${colKeys.map((ck) => `<th class="num">${esc(ck)}</th>`).join("")}
+              <th class="num">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowKeys.length === 0 ? `<tr><td colspan="${colKeys.length + 2}" class="muted" style="text-align:center;padding:24px;">No active accounts or holdings match these filters.</td></tr>` :
+              rowKeys.map((rk) => {
+                const rowSum = filtered.filter((a) => getAccountDimValue(a, state.matrixRowDim) === rk).reduce((s, a) => s + a.balance, 0);
+                return `
+                  <tr>
+                    <td><strong>${esc(rk)}</strong></td>
+                    ${colKeys.map((ck) => {
+                      const key = `${rk}|||${ck}`;
+                      const cell = cellMap.get(key);
+                      if (!cell) return `<td class="num muted">—</td>`;
+                      return `<td class="num clickable" data-mat-cell="${esc(key)}" title="${esc(cell.accs.map((x) => x.name).join(", "))}">
+                        <strong>${fmtCell(cell.sum)}</strong>
+                        ${cell.accs.length > 1 ? `<div class="muted" style="font-size:10.5px;margin:0;">${cell.accs.length} items</div>` : ""}
+                      </td>`;
+                    }).join("")}
+                    <td class="num"><strong>${fmtCell(rowSum)}</strong></td>
+                  </tr>`;
+              }).join("")}
+          </tbody>
+          ${rowKeys.length ? `
+            <tfoot>
+              <tr style="background:var(--bg);font-weight:600;">
+                <td>Total</td>
+                ${colTotals.map((t) => `<td class="num">${fmtCell(t)}</td>`).join("")}
+                <td class="num">${fmtCell(grandTotal)}</td>
+              </tr>
+            </tfoot>` : ""}
+        </table>
+      </div>
+      <div class="muted" style="font-size:11.5px;margin:0;">Click any cell to view all accounts &amp; holdings inside it (fixed multi-item drill-down).</div>
+    </div>`;
+}
+
+function openMatrixCellDrawer(cellKey) {
+  const cell = window.__matrixCellMap?.get(cellKey);
+  if (!cell) return;
+  const [rk, ck] = cellKey.split("|||");
+  openDrawer(`${rk} × ${ck}`, `
+    <div class="awareness-banner">
+      <span>${cell.accs.length} item${cell.accs.length === 1 ? "" : "s"} in this cell</span>
+      <strong class="mono-num">${fmtINR(cell.sum)}</strong>
+    </div>
+    <div class="stack" style="gap:8px;">
+      ${cell.accs.map((item) => `
+        <div class="card" style="padding:10px 12px;box-shadow:none;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <strong>${esc(item.name)}</strong>
+            <div class="muted" style="font-size:11.5px;margin:0;">
+              ${item._isEntity ? "Holding Entity" : "Account"} · ${esc(getOwnerDisplayLabel(item.owner_person || "Self"))}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong class="mono-num">${fmtINR(item.balance)}</strong>
+            ${item._isEntity
+              ? `<button class="btn btn-outline btn-sm" data-mc-ent="${esc(item.person_id)}">Details →</button>`
+              : `<button class="btn btn-outline btn-sm" data-mc-pb="${esc(item.account_id)}">Passbook →</button><button class="btn btn-ghost btn-sm" data-mc-acc="${esc(item.account_id)}">Edit</button>`}
+          </div>
+        </div>`).join("")}
+    </div>
+  `);
+  $("drawerBody").querySelectorAll("[data-mc-ent]").forEach((b) => { b.onclick = () => openPersonDetailDrawer(b.dataset.mcEnt); });
+  $("drawerBody").querySelectorAll("[data-mc-pb]").forEach((b) => { b.onclick = () => openAccountPassbookDrawer(b.dataset.mcPb); });
+  $("drawerBody").querySelectorAll("[data-mc-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.mcAcc); });
 }
 
 function renderAccountsSection(balances) {
@@ -2581,154 +2911,24 @@ function renderAccountsSection(balances) {
   const stTotal = activeAccs.filter((a) => getAccountHorizonInfo(a).label === "Short-Term").reduce((s, a) => s + a.balance, 0);
   const ltTotal = activeAccs.filter((a) => getAccountHorizonInfo(a).label === "Long-Term").reduce((s, a) => s + a.balance, 0);
 
+  const viewMode = state.accountsView === "matrix" ? "grouped" : state.accountsView;
   const headerHtml = `
     <div class="stack" style="gap:10px;">
       <div class="toolbar" style="margin-bottom:0;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-        <div style="display:flex;gap:6px;">
-          <button class="chip ${state.accountsView === "grouped" ? "active" : ""}" data-aview="grouped">By Bank / Relationship</button>
-          <button class="chip ${state.accountsView === "cards" ? "active" : ""}" data-aview="cards">All Cards</button>
-          <button class="chip ${state.accountsView === "matrix" ? "active" : ""}" data-aview="matrix">Multi-D Matrix</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="chip ${viewMode === "grouped" ? "active" : ""}" data-aview="grouped">By Bank / Relationship</button>
+          <button class="chip ${viewMode === "cards" ? "active" : ""}" data-aview="cards">All Cards</button>
+          <button class="btn btn-ghost btn-sm" id="btnJumpMatrix">Open Portfolio Matrix →</button>
         </div>
-        <div class="muted" style="font-size:12px;display:flex;gap:12px;flex-wrap:wrap;">
-          <span>Saving: <strong>${fmtINR(savTotal)}</strong></span>
-          <span>Investment: <strong>${fmtINR(invTotal)}</strong></span>
-          <span>Liquid: <strong>${fmtINR(liqTotal)}</strong> · Locked: <strong>${fmtINR(lockTotal)}</strong></span>
-          <span>Short-Term (≤${getShortTermMonths()}m): <strong>${fmtINR(stTotal)}</strong> · Long-Term: <strong>${fmtINR(ltTotal)}</strong></span>
-        </div>
-      </div>`;
-
-  if (state.accountsView === "matrix") {
-    const dims = [
-      ["platform", "Platform"],
-      ["provider", "Provider (Custodian)"],
-      ["asset_class", "Asset Class"],
-      ["purpose", "Purpose (Saving / Inv)"],
-      ["liquidity", "Liquid vs Locked"],
-      ["horizon", "Short vs Long Term"],
-      ["owner", "Owner"],
-    ];
-    const holdingItems = state.people
-      .filter((p) => (p.status || "active") !== "archived" && isHoldingEntity(p))
-      .map(entityToDimItem);
-    const linkedAccIds = new Set(holdingItems.map((h) => h.linked_account_id).filter(Boolean));
-    const combinedPool = [...holdingItems];
-    balances.forEach((a) => {
-      if (!linkedAccIds.has(a.account_id)) {
-        combinedPool.push(a);
-      } else {
-        const linkedSum = holdingItems.filter((h) => h.linked_account_id === a.account_id).reduce((s, h) => s + h.balance, 0);
-        const rem = Math.round((a.balance - linkedSum) * 100) / 100;
-        if (Math.abs(rem) >= 1) {
-          combinedPool.push({ ...a, name: `${a.name} (Unallocated)`, balance: rem });
-        }
-      }
-    });
-    const pool = state.matrixSource === "accounts"
-      ? balances
-      : state.matrixSource === "holdings"
-        ? holdingItems
-        : combinedPool;
-    const filtered = pool.filter((a) => {
-      if (a.status === "closed") return false;
-      if (state.matrixPurposeFilter && inferPurpose(a) !== state.matrixPurposeFilter) return false;
-      if (state.matrixLiquidityFilter && inferLiquidity(a) !== state.matrixLiquidityFilter) return false;
-      if (state.matrixHorizonFilter && getAccountHorizonInfo(a).label !== state.matrixHorizonFilter) return false;
-      return true;
-    });
-    const rowKeys = [...new Set(filtered.map((a) => getAccountDimValue(a, state.matrixRowDim)))].sort();
-    const colKeys = [...new Set(filtered.map((a) => getAccountDimValue(a, state.matrixColDim)))].sort();
-    const cellMap = new Map();
-    filtered.forEach((a) => {
-      const rk = getAccountDimValue(a, state.matrixRowDim);
-      const ck = getAccountDimValue(a, state.matrixColDim);
-      const k = `${rk}|||${ck}`;
-      if (!cellMap.has(k)) cellMap.set(k, { sum: 0, accs: [] });
-      const c = cellMap.get(k);
-      c.sum += a.balance;
-      c.accs.push(a);
-    });
-    const colTotals = colKeys.map((ck) => filtered.filter((a) => getAccountDimValue(a, state.matrixColDim) === ck).reduce((s, a) => s + a.balance, 0));
-    const grandTotal = filtered.reduce((s, a) => s + a.balance, 0);
-
-    return `
-      ${headerHtml}
-        <div class="toolbar" style="margin-bottom:0;gap:8px;flex-wrap:wrap;align-items:center;">
-          <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Source
-            <select id="matSource" style="width:auto;padding:4px 8px;font-size:12px;">
-              <option value="combined" ${state.matrixSource === "combined" ? "selected" : ""}>Accounts + Holdings</option>
-              <option value="accounts" ${state.matrixSource === "accounts" ? "selected" : ""}>Accounts Only</option>
-              <option value="holdings" ${state.matrixSource === "holdings" ? "selected" : ""}>Holdings (Entities) Only</option>
-            </select>
-          </label>
-          <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Rows
-            <select id="matRowDim" style="width:auto;padding:4px 8px;font-size:12px;">
-              ${dims.map(([k, l]) => `<option value="${k}" ${state.matrixRowDim === k ? "selected" : ""}>${l}</option>`).join("")}
-            </select>
-          </label>
-          <label class="muted" style="font-size:12px;margin:0;display:inline-flex;align-items:center;gap:6px;">Cols
-            <select id="matColDim" style="width:auto;padding:4px 8px;font-size:12px;">
-              ${dims.map(([k, l]) => `<option value="${k}" ${state.matrixColDim === k ? "selected" : ""}>${l}</option>`).join("")}
-            </select>
-          </label>
-          <select id="matPurFilt" style="width:auto;padding:4px 8px;font-size:12px;margin-left:auto;">
-            <option value="">All Purposes</option>
-            ${ACCOUNT_PURPOSES.map(([k, l]) => `<option value="${k}" ${state.matrixPurposeFilter === k ? "selected" : ""}>${l}</option>`).join("")}
-          </select>
-          <select id="matLiqFilt" style="width:auto;padding:4px 8px;font-size:12px;">
-            <option value="">All Liquidity</option>
-            ${ACCOUNT_LIQUIDITIES.map(([k, l]) => `<option value="${k}" ${state.matrixLiquidityFilter === k ? "selected" : ""}>${l}</option>`).join("")}
-          </select>
-          <select id="matHorFilt" style="width:auto;padding:4px 8px;font-size:12px;">
-            <option value="">All Horizons</option>
-            <option value="Short-Term" ${state.matrixHorizonFilter === "Short-Term" ? "selected" : ""}>Short-Term (≤${getShortTermMonths()}m)</option>
-            <option value="Long-Term" ${state.matrixHorizonFilter === "Long-Term" ? "selected" : ""}>Long-Term (&gt;${getShortTermMonths()}m)</option>
-            <option value="Open / No Maturity" ${state.matrixHorizonFilter === "Open / No Maturity" ? "selected" : ""}>Open / No Maturity</option>
-          </select>
-        </div>
-        <div class="card" style="padding:0;overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>${esc(dims.find(([k]) => k === state.matrixRowDim)?.[1] || "Row")}</th>
-                ${colKeys.map((ck) => `<th class="num">${esc(ck)}</th>`).join("")}
-                <th class="num">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${rowKeys.length === 0 ? `<tr><td colspan="${colKeys.length + 2}" class="muted" style="text-align:center;padding:24px;">No active accounts match these filters.</td></tr>` :
-                rowKeys.map((rk) => {
-                  const rowSum = filtered.filter((a) => getAccountDimValue(a, state.matrixRowDim) === rk).reduce((s, a) => s + a.balance, 0);
-                  return `
-                    <tr>
-                      <td><strong>${esc(rk)}</strong></td>
-                      ${colKeys.map((ck) => {
-                        const cell = cellMap.get(`${rk}|||${ck}`);
-                        if (!cell) return `<td class="num muted">—</td>`;
-                        const first = cell.accs[0];
-                        const clickAttr = first._isEntity ? `data-cf-ent="${esc(first.person_id)}"` : `data-edit-acc="${esc(first.account_id)}"`;
-                        return `<td class="num clickable" ${clickAttr} title="${esc(cell.accs.map((x) => x.name).join(", "))}">
-                          <strong>${fmtINR(cell.sum)}</strong>
-                          ${cell.accs.length > 1 ? `<div class="muted" style="font-size:10.5px;">${cell.accs.length} items</div>` : ""}
-                        </td>`;
-                      }).join("")}
-                      <td class="num"><strong>${fmtINR(rowSum)}</strong></td>
-                    </tr>`;
-                }).join("")}
-            </tbody>
-            ${rowKeys.length ? `
-              <tfoot>
-                <tr style="background:var(--bg);font-weight:600;">
-                  <td>Total</td>
-                  ${colTotals.map((t) => `<td class="num">${fmtINR(t)}</td>`).join("")}
-                  <td class="num">${fmtINR(grandTotal)}</td>
-                </tr>
-              </tfoot>` : ""}
-          </table>
+        <div class="muted" style="font-size:12px;display:flex;gap:12px;flex-wrap:wrap;margin:0;">
+          <span>Saving: <strong class="mono-num">${fmtINR(savTotal)}</strong></span>
+          <span>Investment: <strong class="mono-num">${fmtINR(invTotal)}</strong></span>
+          <span>Liquid: <strong class="mono-num">${fmtINR(liqTotal)}</strong> · Locked: <strong class="mono-num">${fmtINR(lockTotal)}</strong></span>
+          <span>Short-Term (≤${getShortTermMonths()}m): <strong class="mono-num">${fmtINR(stTotal)}</strong> · Long-Term: <strong class="mono-num">${fmtINR(ltTotal)}</strong></span>
         </div>
       </div>`;
-  }
 
-  if (state.accountsView === "grouped") {
+  if (viewMode === "grouped") {
     const perMap = Object.fromEntries(state.people.map((p) => [p.person_id, p]));
     const groups = new Map();
     const put = (key, title, subtitle, relId, instId, acc) => {
@@ -2795,11 +2995,260 @@ function renderAccountsSection(balances) {
     </div>`;
 }
 
-function renderFinance(root) {
-  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
-  const balances = computeAccountBalances();
-  const netWorth = balances.filter((a) => accountIncluded(a, "all")).reduce((s, a) => s + a.balance, 0);
+function openAccountPassbookDrawer(accountId) {
+  const acc = state.accounts.find((a) => a.account_id === accountId);
+  if (!acc) return;
+  let search = "";
+  let newestFirst = true;
+
+  const draw = () => {
+    const allAccTxns = state.txns.filter((t) => t.account_id === accountId && t.type !== "iou_paid_by_other");
+    const cps = state.checkpoints
+      .filter((c) => c.account_id === accountId)
+      .slice()
+      .sort((a, b) => (a.as_of_date || "").localeCompare(b.as_of_date || ""));
+    const chrono = allAccTxns.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || ""));
+    let startBal = Number(acc.opening_balance || 0);
+    if (cps.length) {
+      const cp0 = cps[0];
+      const preNet = chrono.filter((t) => (t.date || "") <= cp0.as_of_date).reduce((s, t) => s + (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0), 0);
+      startBal = Math.round((Number(cp0.recorded_balance || 0) - preNet) * 100) / 100;
+    }
+    let run = startBal;
+    const timeline = [];
+    const cpByDate = new Map();
+    cps.forEach((c) => {
+      if (!cpByDate.has(c.as_of_date)) cpByDate.set(c.as_of_date, []);
+      cpByDate.get(c.as_of_date).push(c);
+    });
+    const usedCpDates = new Set();
+    const pushCpsFor = (dt) => {
+      if (usedCpDates.has(dt) || !cpByDate.has(dt)) return;
+      usedCpDates.add(dt);
+      cpByDate.get(dt).forEach((cp) => {
+        const prov = parseCheckpointProvenance(cp.note);
+        timeline.push({ kind: "cp", date: cp.as_of_date, time: "23:59", recorded: Number(cp.recorded_balance || 0), calc: run, note: cp.note || "", prov });
+      });
+    };
+    const allDates = [...new Set([...chrono.map((t) => t.date || ""), ...cps.map((c) => c.as_of_date || "")])].filter(Boolean).sort();
+    const txByDate = new Map();
+    chrono.forEach((t) => {
+      if (!txByDate.has(t.date || "")) txByDate.set(t.date || "", []);
+      txByDate.get(t.date || "").push(t);
+    });
+    allDates.forEach((dt) => {
+      (txByDate.get(dt) || []).forEach((t) => {
+        const signed = (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
+        run = Math.round((run + signed) * 100) / 100;
+        timeline.push({ kind: "txn", date: t.date, time: t.time || "", txn: t, signed, running: run });
+      });
+      pushCpsFor(dt);
+    });
+    const q = search.trim().toLowerCase();
+    const qNum = q.replace(/[₹,\s]/g, "");
+    const visible = timeline.filter((it) => {
+      if (!q) return true;
+      if (it.kind === "cp") return `${it.note} ${it.prov.label} ${it.date}`.toLowerCase().includes(q);
+      const t = it.txn;
+      return `${t.raw_description || ""} ${t.merchant || ""} ${t.date || ""}`.toLowerCase().includes(q) || (qNum && String(t.amount ?? "").includes(qNum));
+    });
+    const display = newestFirst ? visible.slice().reverse() : visible;
+    const gapInfo = computeMissingStatementMonths(allAccTxns);
+    const isCash = acc.type === "cash";
+    const basisNote = isCash
+      ? (cps.length ? `Cash balance anchored to ${cps.length} cash checkpoint(s) (latest: ${cps[cps.length - 1].as_of_date} = ${fmtINR(cps[cps.length - 1].recorded_balance)})` : "Estimated from ATM inflows minus logged cash outflows (no cash checkpoint yet)")
+      : (cps.length ? `Anchored to ${cps.length} checkpoint(s)` : "Calculated from opening balance + logged transactions");
+
+    openDrawer(`Passbook — ${formatAccountWithOwner(acc, state.people)}`, `
+      <div class="stack" style="gap:10px;">
+        <div class="strip">
+          <div class="stat-card"><b class="mono-num">${fmtINR(run)}</b><span>Ending Balance</span></div>
+          <div class="stat-card"><b>${allAccTxns.length}</b><span>Transactions</span></div>
+          <div class="stat-card"><b>${cps.length}</b><span>Checkpoints</span></div>
+          <div class="stat-card"><b style="color:${gapInfo.missing.length ? "var(--soon)" : "var(--ok)"};">${gapInfo.missing.length}</b><span>Missing Months</span></div>
+        </div>
+        <div class="muted" style="font-size:12px;margin:0;">${esc(basisNote)}${gapInfo.missing.length ? ` · Missing: <code>${esc(gapInfo.missing.slice(0, 8).join(", "))}${gapInfo.missing.length > 8 ? ` +${gapInfo.missing.length - 8} more` : ""}</code>` : ""}</div>
+        <div class="toolbar" style="margin-bottom:0;gap:6px;flex-wrap:wrap;">
+          <input type="text" id="pbSearch" value="${esc(search)}" placeholder="Search description, amount, checkpoint..." style="max-width:260px;padding:5px 8px;font-size:12.5px;" />
+          <button type="button" class="chip ${newestFirst ? "active" : ""}" id="pbOrder">${newestFirst ? "Newest First" : "Oldest First"}</button>
+          <button type="button" class="btn btn-outline btn-sm" id="pbCheckin">Check-in</button>
+          <button type="button" class="btn btn-outline btn-sm" id="pbExportCsv" style="margin-left:auto;">Export CSV</button>
+        </div>
+        <div class="card" style="padding:0;overflow-x:auto;">
+          <table>
+            <thead><tr><th>Date</th><th>Description</th><th>Status</th><th class="num">Change</th><th class="num">Balance</th></tr></thead>
+            <tbody>
+              ${display.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">No passbook entries.</td></tr>` :
+                display.slice(0, 400).map((it) => {
+                  if (it.kind === "cp") {
+                    const diff = Math.round((it.recorded - it.calc) * 100) / 100;
+                    const cls = it.prov.kind === "verified" ? "verified" : (it.prov.kind === "unverified" ? "unverified" : "manual");
+                    return `<tr class="cp-marker-row">
+                      <td style="white-space:nowrap;"><strong>${esc(it.date)}</strong></td>
+                      <td><span class="prov-badge ${cls}">${esc(it.prov.label)}</span> ${esc(it.note || "Checkpoint")}</td>
+                      <td>${Math.abs(diff) < 1 ? `<span class="tag tag-Medium">Exact</span>` : `<span class="tag tag-Urgent">Drift ${diff >= 0 ? "+" : "-"}${fmtINR(Math.abs(diff))}</span>`}</td>
+                      <td class="num muted">—</td>
+                      <td class="num"><strong>${fmtINR(it.recorded)}</strong></td>
+                    </tr>`;
+                  }
+                  const t = it.txn;
+                  return `<tr class="clickable" data-pb-txn="${esc(t.txn_id)}">
+                    <td style="white-space:nowrap;">${esc(it.date)}</td>
+                    <td><strong>${esc(t.merchant || t.raw_description || "—")}</strong>${t.merchant && t.raw_description ? `<div class="muted" style="font-size:11px;margin:0;">${esc(t.raw_description.slice(0, 72))}</div>` : ""}</td>
+                    <td style="white-space:nowrap;"><span class="tag tag-${esc(t.reconcile_status || "unsplit")}">${esc(fmtStatusLabel(t.reconcile_status, t.type))}</span></td>
+                    <td class="num" style="color:${it.signed >= 0 ? "var(--ok)" : "var(--over)"};">${it.signed >= 0 ? "+" : "−"}${fmtINR(Math.abs(it.signed))}</td>
+                    <td class="num"><strong>${fmtINR(it.running)}</strong></td>
+                  </tr>`;
+                }).join("")}
+            </tbody>
+          </table>
+          ${display.length > 400 ? `<div class="muted" style="padding:8px 12px;font-size:11.5px;">Showing first 400 of ${display.length} rows — use search or Export CSV for full history.</div>` : ""}
+        </div>
+      </div>
+    `, true);
+
+    $("pbSearch").oninput = (e) => { search = e.target.value; draw(); setTimeout(() => { const el = $("pbSearch"); if (el) { el.focus(); el.setSelectionRange(search.length, search.length); } }, 0); };
+    $("pbOrder").onclick = () => { newestFirst = !newestFirst; draw(); };
+    $("pbCheckin").onclick = () => openCheckpointDrawer(accountId);
+    $("pbExportCsv").onclick = () => {
+      const lines = [["date", "kind", "description", "status", "change", "balance"].join(","),
+        ...timeline.map((it) => it.kind === "cp"
+          ? [it.date, "checkpoint", `"${`${it.prov.label} ${it.note}`.replace(/"/g, '""')}"`, "checkpoint", "", it.recorded].join(",")
+          : [it.date, it.txn.direction, `"${String(it.txn.raw_description || "").replace(/"/g, '""')}"`, it.txn.reconcile_status, it.signed, it.running].join(","))];
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+      a.download = `passbook-${(acc.name || acc.account_id).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${todayISO()}.csv`;
+      a.click();
+    };
+    $("drawerBody").querySelectorAll("[data-pb-txn]").forEach((tr) => { tr.onclick = () => openSplitDrawer(tr.dataset.pbTxn); });
+  };
+  draw();
+}
+
+function openGroupStatementDrawer(groupId) {
+  const grp = state.groups.find((g) => g.group_id === groupId);
+  if (!grp) return;
+  const gSplits = state.splits.filter((s) => s.group_id === groupId).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const total = gSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
+  const selfSum = gSplits.filter((s) => s.owner === "self").reduce((s, x) => s + Number(x.amount || 0), 0);
+  const byPerson = new Map();
+  gSplits.forEach((s) => {
+    const label = s.owner === "self" ? "Household (our share)" : (s.person || uiOwnerLabel(s.owner));
+    const cur = byPerson.get(label) || { count: 0, total: 0 };
+    cur.count++;
+    cur.total = Math.round((cur.total + Number(s.amount || 0)) * 100) / 100;
+    byPerson.set(label, cur);
+  });
   const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const accObjMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a]));
+
+  openDrawer(`${grp.name} — Trip / Event Statement`, `
+    <div class="stack" style="gap:10px;">
+      <div class="strip">
+        <div class="stat-card"><b class="mono-num">${fmtINR(total)}</b><span>Total Trip / Event</span></div>
+        <div class="stat-card"><b class="mono-num" style="color:var(--ok);">${fmtINR(selfSum)}</b><span>Household Share</span></div>
+        <div class="stat-card"><b>${gSplits.length}</b><span>Items</span></div>
+      </div>
+      <div class="card stack" style="padding:10px 12px;box-shadow:none;gap:6px;">
+        <strong style="font-size:12.5px;">Per-Person Share Breakdown</strong>
+        ${[...byPerson.entries()].map(([who, info]) => `
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;border-top:1px solid var(--rule);padding-top:4px;">
+            <span>${esc(who)} <span class="muted">(${info.count})</span></span>
+            <strong class="mono-num">${fmtINR(info.total)}</strong>
+          </div>`).join("")}
+      </div>
+      <div style="display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-outline btn-sm" id="grpExportCsv">Export CSV</button>
+      </div>
+      <div class="card" style="padding:0;overflow-x:auto;">
+        <table>
+          <thead><tr><th>Date</th><th>Account</th><th>Description / Note</th><th>Share</th><th class="num">Amount</th></tr></thead>
+          <tbody>
+            ${gSplits.map((s) => {
+              const t = txnMap[s.txn_id];
+              const acc = t?.account_id ? accObjMap[t.account_id] : null;
+              return `<tr class="clickable" data-gs-txn="${esc(s.txn_id)}">
+                <td style="white-space:nowrap;">${esc(s.date)}</td>
+                <td class="muted" style="white-space:nowrap;">${acc ? esc(formatAccountWithOwner(acc, state.people)) : "—"}</td>
+                <td><strong>${esc(s.title)}</strong>${s.note ? `<div class="muted" style="font-size:11px;margin:0;">${esc(s.note)}</div>` : ""}</td>
+                <td style="white-space:nowrap;"><span class="tag tag-${esc(s.owner || "self")}">${esc(uiOwnerLabel(s.owner))}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+                <td class="num"><strong>${fmtINR(s.amount)}</strong></td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `, true);
+  $("grpExportCsv").onclick = () => {
+    const lines = [["date", "title", "note", "role", "person", "amount"].join(","),
+      ...gSplits.map((s) => [s.date, `"${String(s.title || "").replace(/"/g, '""')}"`, `"${String(s.note || "").replace(/"/g, '""')}"`, uiOwnerLabel(s.owner), `"${s.person || ""}"`, s.amount].join(","))];
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+    a.download = `trip-${grp.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${todayISO()}.csv`;
+    a.click();
+  };
+  $("drawerBody").querySelectorAll("[data-gs-txn]").forEach((tr) => { tr.onclick = () => openSplitDrawer(tr.dataset.gsTxn); });
+}
+
+function renderSetupSection() {
+  const catUsage = computeCategoryUsage(state.categories, state.splits);
+  const activeCatCount = state.categories.filter((c) => (c.status || "active") !== "archived").length;
+  const tagCount = state.tagGroups.filter((t) => (t.status || "active") !== "archived").length;
+  return `
+    <div class="stack" style="gap:14px;">
+      <div class="grid-3">
+        <div class="card stack" style="gap:8px;">
+          <strong>Import Bank Statements (PDF / CSV)</strong>
+          <p class="muted" style="margin:0;font-size:12.5px;">Multi-file PDF parser with parallel OCR pool, balance CHECK badges, and fuzzy matching against manual entries.</p>
+          <button class="btn btn-primary btn-sm" id="setupImportCsv" style="align-self:flex-start;">Import CSV / PDF</button>
+        </div>
+        <div class="card stack" style="gap:8px;">
+          <strong>Reference Match Overlay</strong>
+          <p class="muted" style="margin:0;font-size:12.5px;">Load a read-only <strong>Cashew</strong> or <strong>AndroMoney</strong> CSV to show category/note hints inside Review Queue without importing duplicate bank rows.</p>
+          ${state.refHintMap
+            ? `<div class="tag tag-Medium" style="align-self:flex-start;">Loaded: ${esc(state.refHintName)} (${state.refHintCount} rows)</div>`
+            : `<div class="muted" style="font-size:11.5px;margin:0;">No reference overlay loaded (stays in memory only).</div>`}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <input type="file" id="refOverlayFile" accept=".csv,text/csv" style="max-width:210px;padding:4px;font-size:12px;" />
+            ${state.refHintMap ? `<button class="btn btn-ghost btn-sm" id="refOverlayClear">Clear</button>` : ""}
+          </div>
+        </div>
+        <div class="card stack" style="gap:8px;">
+          <strong>Categories &amp; Taxonomy Review</strong>
+          <p class="muted" style="margin:0;font-size:12.5px;">${activeCatCount} active categories · ${catUsage.byCat.size} in use. Shows split counts, ₹ totals, and Rename / Merge propagation.</p>
+          <button class="btn btn-outline btn-sm" id="setupCategories" style="align-self:flex-start;">Manage Categories</button>
+        </div>
+        <div class="card stack" style="gap:8px;">
+          <strong>Tag Groups &amp; Quick Pills</strong>
+          <p class="muted" style="margin:0;font-size:12.5px;">${tagCount} groups (vehicles, wash/service/consumable, meals, platforms, context) surfaced as quick pills.</p>
+          <button class="btn btn-outline btn-sm" id="setupTagGroups" style="align-self:flex-start;">Manage Tag Groups</button>
+        </div>
+        <div class="card stack" style="gap:8px;">
+          <strong>Add Accounts &amp; Manual Transfers</strong>
+          <p class="muted" style="margin:0;font-size:12.5px;">Onboard bank/card/demat/FD accounts under Customer ID relationships, or log a manual paired transfer.</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" id="setupAddAccount">+ Account</button>
+            <button class="btn btn-outline btn-sm" id="setupAddTransfer">+ Transfer</button>
+            <button class="btn btn-outline btn-sm" id="setupAddGroup">+ Trip / Group</button>
+          </div>
+        </div>
+        <div class="card stack" style="gap:8px;">
+          <strong>Sheet Settings &amp; Backups</strong>
+          <p class="muted" style="margin:0;font-size:12.5px;">Full 14-tab JSON export/restore, 1-click Google Drive backup, nightly Apps Script trigger, and connection setup.</p>
+          <button class="btn btn-outline btn-sm" id="setupOpenSettings" style="align-self:flex-start;">Open Settings</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderFinance(root) {
+  state.financeView = normalizeFinanceView(state.financeView);
+  const idx = buildViewIndexes(state);
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, formatAccountWithOwner(a, state.people)]));
+  const balances = computeAccountBalances();
+  const netWorth = balances.filter((a) => accountIncluded(a, state.dashOwner)).reduce((s, a) => s + a.balance, 0);
+  const txnMap = Object.fromEntries(idx.txnById);
   const selfTotal = state.splits.filter((s) => s.owner === "self" && txnMap[s.txn_id]?.type !== "income" && txnMap[s.txn_id]?.direction !== "credit" && (s.category || "").toLowerCase() !== "transfer").reduce((a, b) => a + b.amount, 0);
   const openIOUs = state.splits.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner));
   const netIOU = openIOUs.reduce((s, x) => s + iouSignedAmount(x), 0);
@@ -2807,13 +3256,15 @@ function renderFinance(root) {
   const driftAlerts = state.accounts
     .map((a) => ({ acc: a, bad: getAccountCheckpointWindows(a.account_id).filter((w) => w.mismatch) }))
     .filter((x) => x.bad.length > 0);
+  const owners = getAccountOwners();
 
   let bodyHtml = "";
-  if (state.financeView === "ledger") {
+  if (state.financeView === "review") {
+    if (state.reviewMode === "grouped" && !state.ledgerGroupBy) state.ledgerGroupBy = "desc_amt";
+    if (state.reviewMode === "table" && state.ledgerGroupBy === "desc_amt") state.ledgerGroupBy = "";
     const filtered = getFilteredLedgerTxns();
     const hasLedgerFilters = Boolean(state.ledgerAccount || state.ledgerDir || state.ledgerFrom || state.ledgerTo || state.ledgerSearch);
-    const splitsByTxn = {};
-    state.splits.forEach((s) => (splitsByTxn[s.txn_id] ||= []).push(s));
+    const splitsByTxn = Object.fromEntries([...idx.splitsByTxnId.entries()]);
     const ledgerPage = paginateRows("ledger", filtered);
     const pageItems = ledgerPage.pageItems;
     const anyWithChildren = pageItems.some((t) => (splitsByTxn[t.txn_id] || []).length > 0);
@@ -2821,10 +3272,13 @@ function renderFinance(root) {
     const allSel = pageItems.length > 0 && pageItems.every((t) => state.selectedTxns.has(t.txn_id));
     const selCount = state.selectedTxns.size;
 
+    const pendingAtms = state.txns.filter((t) => t.reconcile_status === "unsplit" && t.direction === "debit" && t.account_id !== "acc_cash" && isAtmWithdrawalDesc(t.raw_description));
+    const cashAccExists = state.accounts.some((a) => a.account_id === "acc_cash" || a.type === "cash");
+
     // Filtered Running Balance anchored to the FIRST (earliest) checkpoint per account
     const targetAccs = state.ledgerAccount
       ? state.accounts.filter((a) => a.account_id === state.ledgerAccount)
-      : state.accounts.filter((a) => accountIncluded(a, "all"));
+      : state.accounts.filter((a) => accountIncluded(a, state.dashOwner));
     let startBal = 0;
     const chronoFiltered = filtered.filter((t) => t.type !== "iou_paid_by_other")
       .slice()
@@ -2837,7 +3291,6 @@ function renderFinance(root) {
       if (cps.length) {
         const cp0 = cps[0];
         let accStart = Number(cp0.recorded_balance || 0);
-        // If visible rows exist on or before the first checkpoint, roll back so cp0 date lands on cp0.recorded_balance
         const preNet = chronoFiltered
           .filter((t) => t.account_id === acc.account_id && (t.date || "") <= cp0.as_of_date)
           .reduce((s, t) => s + (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0), 0);
@@ -2859,37 +3312,47 @@ function renderFinance(root) {
       const isExp = state.expandedTxns.has(t.txn_id);
       const isSel = state.selectedTxns.has(t.txn_id);
       const rBal = runBalMap[t.txn_id];
+      const hint = t.reconcile_status === "unsplit" && state.refHintMap ? findReferenceHint(t, state.refHintMap) : null;
       return `
-      <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="${isSel ? "background:var(--bg);" : ""}">
+      <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="${isSel ? "background:var(--surface-2);" : ""}">
         <td><input type="checkbox" data-sel-txn="${esc(t.txn_id)}" ${isSel ? "checked" : ""} /></td>
         <td style="text-align:center;">
           ${kids.length
-            ? `<button class="btn btn-ghost btn-sm" data-exp-txn="${esc(t.txn_id)}" title="${isExp ? "Collapse" : "Expand"} splits" style="padding:2px 6px;font-size:12px;">${isExp ? "▾" : "▸"} ${kids.length}</button>`
+            ? `<button class="btn btn-ghost btn-sm" data-exp-txn="${esc(t.txn_id)}" title="${isExp ? "Collapse" : "Expand"} splits" style="padding:2px 6px;font-size:11.5px;">${isExp ? "▾" : "▸"} ${kids.length}</button>`
             : `<span class="muted">·</span>`}
         </td>
-        <td>${esc(t.date)}${t.time ? `<div class="muted" style="font-size:11px;">${esc(t.time)}</div>` : ""}</td>
-        <td>${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
-        <td><strong>${esc(t.raw_description)}</strong>${t.merchant ? `<div class="muted">${esc(t.merchant)}</div>` : ""}</td>
-        <td class="num">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
+        <td style="white-space:nowrap;">${esc(t.date)}${t.time ? `<div class="muted" style="font-size:10.5px;margin:0;">${esc(t.time)}</div>` : ""}</td>
+        <td style="white-space:nowrap;">${t.type === "iou_paid_by_other" ? '<span class="tag tag-payable">Paid by Other</span>' : esc(accMap[t.account_id] || t.account_id)}</td>
+        <td>
+          <strong>${esc(t.merchant || t.raw_description)}</strong>
+          ${t.merchant && t.raw_description ? `<div class="muted" style="font-size:11px;margin:0;">${esc(t.raw_description)}</div>` : ""}
+          ${hint ? `<div class="hint-pill">💡 ${esc(hint.source)}: ${esc([hint.cat, hint.sub].filter(Boolean).join(" / ") || "Match")}${hint.title ? ` — ${esc(hint.title.slice(0, 32))}` : ""}${hint.ambiguous ? ` (+${hint.count - 1})` : ""}</div>` : ""}
+        </td>
+        <td class="num" style="color:${t.direction === "credit" ? "var(--ok)" : "inherit"};">${t.direction === "credit" ? "+" : ""}${fmtINR(t.amount)}</td>
         <td class="num muted">${rBal !== undefined ? fmtINR(rBal) : "—"}</td>
-        <td><span class="tag tag-${esc(t.reconcile_status)}">${esc(fmtStatusLabel(t.reconcile_status, t.type))}</span></td>
-        <td><button class="btn btn-outline btn-sm">${t.reconcile_status === "split" || t.reconcile_status === "ignored" ? "View" : "Categorize"}</button></td>
+        <td style="white-space:nowrap;"><span class="tag tag-${esc(t.reconcile_status)}">${esc(fmtStatusLabel(t.reconcile_status, t.type))}</span></td>
+        <td style="white-space:nowrap;">
+          <div style="display:flex;gap:4px;">
+            <button class="btn btn-outline btn-sm">${t.reconcile_status === "split" || t.reconcile_status === "ignored" ? "View" : "Sort"}</button>
+            ${t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other" ? `<button type="button" class="btn btn-ghost btn-sm" data-quick-moved="${esc(t.txn_id)}" title="1-click mark as Moved between accounts">Moved</button>` : ""}
+          </div>
+        </td>
       </tr>
       ${isExp ? kids.map((s) => `
-        <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12.5px;">
+        <tr class="clickable" data-split-txn="${esc(t.txn_id)}" style="background:var(--bg);font-size:12px;">
           <td></td>
           <td></td>
           <td class="muted" style="padding-left:14px;">↳</td>
-          <td><span class="tag tag-${esc(s.owner || "self")}">${esc(s.owner || "self")}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+          <td><span class="tag tag-${esc(s.owner || "self")}">${esc(uiOwnerLabel(s.owner, t.type))}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
           <td>
             <span>${esc(s.title)}</span>
-            <div class="muted" style="font-size:11px;">
+            <div class="muted" style="font-size:10.5px;margin:0;">
               ${esc(s.category || "Other")}${s.subcategory ? ` → ${esc(s.subcategory)}` : ""}${s.need_tier ? ` · ${esc(s.need_tier)}` : ""}${s.tags ? ` · ${esc(s.tags)}` : ""}
             </div>
           </td>
           <td class="num">${fmtINR(s.amount)}</td>
           <td></td>
-          <td colspan="2" class="muted" style="font-size:11px;">${s.owner !== "self" ? esc(s.settled_status || "open") : ""}</td>
+          <td colspan="2" class="muted" style="font-size:10.5px;">${s.owner !== "self" ? esc(s.settled_status || "open") : ""}</td>
         </tr>`).join("") : ""}`;
     };
 
@@ -2906,7 +3369,7 @@ function renderFinance(root) {
 
     let rowsHtml = "";
     if (filtered.length === 0) {
-      rowsHtml = `<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">No transactions in this view.</td></tr>`;
+      rowsHtml = `<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">Nothing matches these filters.</td></tr>`;
     } else if (!state.ledgerGroupBy) {
       rowsHtml = pageItems.map(renderTxnRow).join("");
     } else {
@@ -2924,26 +3387,28 @@ function renderFinance(root) {
         const grpIds = items.map((x) => x.txn_id).join(",");
         const pendingIds = items.filter((x) => x.reconcile_status === "unsplit" && x.type !== "iou_paid_by_other").map((x) => x.txn_id);
         return `
-          <tr class="clickable" data-lgrp="${esc(k)}" style="background:var(--bg);font-weight:600;">
-            <td colspan="5" style="padding:8px 12px;">
+          <tr class="clickable grp-head-row" data-lgrp="${esc(k)}">
+            <td colspan="5">
               <span>${isCol ? "▸" : "▾"} ${esc(k)}</span>
-              <span class="muted" style="font-weight:400;font-size:12px;margin-left:8px;">${items.length} txn${items.length === 1 ? "" : "s"}</span>
+              <span class="muted" style="font-weight:400;font-size:11.5px;margin-left:6px;">${items.length} row${items.length === 1 ? "" : "s"}</span>
               <span style="display:inline-flex;gap:4px;margin-left:8px;">
                 <button type="button" class="btn btn-ghost btn-sm" data-sel-grp="${esc(grpIds)}" style="padding:1px 7px;font-size:11px;">Select</button>
-                ${pendingIds.length ? `<button type="button" class="btn btn-outline btn-sm" data-cat-grp="${esc(pendingIds.join(","))}" style="padding:1px 8px;font-size:11px;">Categorize (${pendingIds.length})</button>` : ""}
+                ${pendingIds.length ? `<button type="button" class="btn btn-primary btn-sm" data-cat-grp="${esc(pendingIds.join(","))}" style="padding:1px 8px;font-size:11px;">Sort All (${pendingIds.length})</button>` : ""}
               </span>
             </td>
-            <td class="num" style="font-size:12px;">
+            <td class="num" style="font-size:11.5px;">
               ${cred > 0 ? `<span style="color:var(--ok);">+${fmtINR(cred)}</span> ` : ""}
-              ${deb > 0 ? `<span style="color:var(--over);">-${fmtINR(deb)}</span>` : ""}
+              ${deb > 0 ? `<span style="color:var(--over);">−${fmtINR(deb)}</span>` : ""}
             </td>
-            <td colspan="3" class="num muted" style="font-size:12px;">Net ${net >= 0 ? "+" : "-"}${fmtINR(Math.abs(net))}</td>
+            <td colspan="3" class="num muted" style="font-size:11.5px;">Net ${net >= 0 ? "+" : "−"}${fmtINR(Math.abs(net))}</td>
           </tr>
           ${isCol ? "" : items.map(renderTxnRow).join("")}`;
       }).join("");
     }
 
     const dismissed = getDismissedXferData();
+    const transferChains = detectTransferChains(state.txns, dismissed.notXfer, 3);
+    const multiLegChains = transferChains.filter((c) => c.legs.length >= 3);
     const transferSuggestions = [];
     const pendingDebs = state.txns.filter((t) => !t.transfer_ref && !dismissed.notXfer.has(t.txn_id) && t.direction === "debit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
     const pendingCreds = state.txns.filter((t) => !t.transfer_ref && !dismissed.notXfer.has(t.txn_id) && t.direction === "credit" && t.reconcile_status === "unsplit" && t.type !== "iou_paid_by_other");
@@ -2964,64 +3429,78 @@ function renderFinance(root) {
     });
 
     bodyHtml = `
-      <div class="toolbar" style="margin-bottom:0;">
-        ${[["all", "All"], ["unsplit", `Pending (${unsplitCount})`], ["partial", "Partial"], ["split", "Categorized"], ["ignored", "Transfers / Ignored"]].map(([v, lab]) =>
+      <div class="toolbar" style="margin-bottom:0;gap:6px;">
+        <button class="chip ${state.reviewMode === "grouped" ? "active" : ""}" data-rmode="grouped">Grouped</button>
+        <button class="chip ${state.reviewMode === "table" ? "active" : ""}" data-rmode="table">Flat Table</button>
+        <span class="muted">|</span>
+        ${[["unsplit", `Needs sorting (${unsplitCount})`], ["partial", "Partially sorted"], ["split", "Sorted"], ["ignored", "Moved / Ignored"], ["all", "All"]].map(([v, lab]) =>
           `<button class="chip ${state.financeFilter === v ? "active" : ""}" data-ffin="${v}">${lab}</button>`
         ).join("")}
         <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;align-items:center;">
-          <select id="ledgerGroupBy" style="max-width:155px;padding:4px 8px;font-size:12px;">
+          ${pendingAtms.length && cashAccExists ? `<button class="btn btn-outline btn-sm" id="btnAutoAtmRule">ATM → Cash (${pendingAtms.length})</button>` : ""}
+          <select id="ledgerGroupBy" style="max-width:150px;padding:4px 8px;font-size:12px;">
             <option value="" ${!state.ledgerGroupBy ? "selected" : ""}>Group: None</option>
-            <option value="desc" ${state.ledgerGroupBy === "desc" ? "selected" : ""}>Group: Description</option>
             <option value="desc_amt" ${state.ledgerGroupBy === "desc_amt" ? "selected" : ""}>Group: Desc + Amount</option>
+            <option value="desc" ${state.ledgerGroupBy === "desc" ? "selected" : ""}>Group: Description</option>
             <option value="date" ${state.ledgerGroupBy === "date" ? "selected" : ""}>Group: Date</option>
             <option value="month" ${state.ledgerGroupBy === "month" ? "selected" : ""}>Group: Month</option>
             <option value="account" ${state.ledgerGroupBy === "account" ? "selected" : ""}>Group: Account</option>
             <option value="status" ${state.ledgerGroupBy === "status" ? "selected" : ""}>Group: Status</option>
-            <option value="direction" ${state.ledgerGroupBy === "direction" ? "selected" : ""}>Group: Debit/Credit</option>
+            <option value="direction" ${state.ledgerGroupBy === "direction" ? "selected" : ""}>Group: In / Out</option>
           </select>
-          <select id="ledgerSort" style="max-width:165px;padding:4px 8px;font-size:12px;">
-            <option value="newest" ${state.ledgerSort === "newest" ? "selected" : ""}>Latest to Oldest</option>
-            <option value="oldest" ${state.ledgerSort === "oldest" ? "selected" : ""}>Oldest to Latest</option>
-            <option value="amount_desc" ${state.ledgerSort === "amount_desc" ? "selected" : ""}>Largest Amount</option>
-            <option value="amount_asc" ${state.ledgerSort === "amount_asc" ? "selected" : ""}>Smallest Amount</option>
+          <select id="ledgerSort" style="max-width:145px;padding:4px 8px;font-size:12px;">
+            <option value="newest" ${state.ledgerSort === "newest" ? "selected" : ""}>Latest first</option>
+            <option value="oldest" ${state.ledgerSort === "oldest" ? "selected" : ""}>Oldest first</option>
+            <option value="amount_desc" ${state.ledgerSort === "amount_desc" ? "selected" : ""}>Largest ₹</option>
+            <option value="amount_asc" ${state.ledgerSort === "amount_asc" ? "selected" : ""}>Smallest ₹</option>
           </select>
-          ${filtered.length ? `<button class="btn btn-outline btn-sm" id="btnSelAllTxns">${allSel ? "Deselect All" : "Select All"}</button>` : ""}
-          ${anyWithChildren ? `<button class="btn btn-outline btn-sm" id="btnToggleAllTxns">${allExpanded ? "Collapse All" : "Expand All"}</button>` : ""}
+          ${filtered.length ? `<button class="btn btn-outline btn-sm" id="btnSelAllTxns">${allSel ? "Deselect" : "Select Page"}</button>` : ""}
+          ${anyWithChildren ? `<button class="btn btn-ghost btn-sm" id="btnToggleAllTxns">${allExpanded ? "Collapse" : "Expand"}</button>` : ""}
         </div>
       </div>
       <div class="toolbar" style="margin-bottom:0;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select id="ledAcc" style="max-width:170px;padding:5px 8px;font-size:12.5px;">
+        <select id="ledAcc" style="max-width:190px;padding:4px 8px;font-size:12px;">
           <option value="">All Accounts</option>
-          ${state.accounts.map((a) => `<option value="${esc(a.account_id)}" ${state.ledgerAccount === a.account_id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+          ${state.accounts.map((a) => `<option value="${esc(a.account_id)}" ${state.ledgerAccount === a.account_id ? "selected" : ""}>${esc(accMap[a.account_id])}</option>`).join("")}
         </select>
-        <select id="ledDir" style="max-width:140px;padding:5px 8px;font-size:12.5px;">
-          <option value="">All Types</option>
-          <option value="debit" ${state.ledgerDir === "debit" ? "selected" : ""}>Debit (Out)</option>
-          <option value="credit" ${state.ledgerDir === "credit" ? "selected" : ""}>Credit (In)</option>
+        <select id="ledDir" style="max-width:130px;padding:4px 8px;font-size:12px;">
+          <option value="">In &amp; Out</option>
+          <option value="debit" ${state.ledgerDir === "debit" ? "selected" : ""}>Money Out</option>
+          <option value="credit" ${state.ledgerDir === "credit" ? "selected" : ""}>Money In</option>
         </select>
-        <input type="date" id="ledFrom" value="${esc(state.ledgerFrom)}" title="From Date" style="max-width:140px;padding:4px 6px;font-size:12px;" />
-        <input type="date" id="ledTo" value="${esc(state.ledgerTo)}" title="To Date" style="max-width:140px;padding:4px 6px;font-size:12px;" />
-        <input type="text" id="ledSearch" value="${esc(state.ledgerSearch)}" placeholder="Search description / merchant..." style="max-width:210px;padding:5px 8px;font-size:12.5px;margin-left:auto;" />
-        <span class="muted" style="font-size:12px;">${filtered.length} / ${state.txns.length}</span>
+        <input type="date" id="ledFrom" value="${esc(state.ledgerFrom)}" title="From Date" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+        <input type="date" id="ledTo" value="${esc(state.ledgerTo)}" title="To Date" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+        <input type="text" id="ledSearch" value="${esc(state.ledgerSearch)}" placeholder="Search desc, UPI, amount..." style="max-width:220px;padding:4px 8px;font-size:12px;margin-left:auto;" />
+        <span class="muted" style="font-size:11.5px;margin:0;">${filtered.length} / ${state.txns.length}</span>
         ${hasLedgerFilters ? `<button class="btn btn-ghost btn-sm" id="ledClearFilters">Clear</button>` : ""}
       </div>
+      ${state.refHintMap ? `<div class="awareness-banner ok" style="padding:8px 12px;font-size:12px;"><span><strong>Reference Overlay active:</strong> ${esc(state.refHintName)} (${state.refHintCount} hints — read-only)</span><button class="btn btn-ghost btn-sm" id="revClearRef">Remove</button></div>` : ""}
+      ${multiLegChains.length ? `
+        <div class="card stack" style="padding:10px 14px;background:var(--bg);box-shadow:none;gap:6px;">
+          <strong style="font-size:12.5px;">Detected Multi-Leg Transfer Chains (${multiLegChains.length})</strong>
+          ${multiLegChains.slice(0, 4).map((ch) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;border-top:1px solid var(--rule);padding-top:6px;">
+              <span><strong>${esc(ch.date)}${ch.endDate !== ch.date ? ` → ${esc(ch.endDate)}` : ""}</strong> · <strong class="mono-num">${fmtINR(ch.amount)}</strong> · ${ch.legs.map((l) => `${esc(accMap[l.account_id] || l.account_id)} (${l.direction === "credit" ? "in" : "out"})`).join(" → ")}</span>
+              <button class="btn btn-outline btn-sm" data-mark-chain="${esc(ch.legs.map((l) => l.txn_id).join(","))}">Mark All Moved</button>
+            </div>`).join("")}
+        </div>` : ""}
       ${transferSuggestions.length ? `
         <div class="card stack" style="padding:10px 14px;background:var(--bg);box-shadow:none;gap:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <strong style="font-size:12.5px;">Possible Transfer Matches (${transferSuggestions.length})</strong>
+            <strong style="font-size:12.5px;">Suggested Moves Between Accounts (${transferSuggestions.length})</strong>
             ${transferSuggestions.length > 5 ? `<button class="btn btn-ghost btn-sm" id="btnToggleXferSug">${state.showAllXferSuggestions ? "Show Less" : `Show All (${transferSuggestions.length})`}</button>` : ""}
           </div>
           ${(state.showAllXferSuggestions ? transferSuggestions : transferSuggestions.slice(0, 5)).map(({ deb, cred }) => `
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;border-top:1px solid var(--rule);padding-top:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;border-top:1px solid var(--rule);padding-top:6px;">
               <span>
-                <strong>${esc(deb.date)}</strong> · ${esc(accMap[deb.account_id] || deb.account_id)} → ${esc(accMap[cred.account_id] || cred.account_id)} · <strong>${fmtINR(deb.amount)}</strong>
-                <span class="muted">(${esc((deb.raw_description || "").slice(0, 28))} ↔ ${esc((cred.raw_description || "").slice(0, 28))})</span>
+                <strong>${esc(deb.date)}</strong> · ${esc(accMap[deb.account_id] || deb.account_id)} → ${esc(accMap[cred.account_id] || cred.account_id)} · <strong class="mono-num">${fmtINR(deb.amount)}</strong>
+                <span class="muted">(${esc((deb.raw_description || "").slice(0, 26))} ↔ ${esc((cred.raw_description || "").slice(0, 26))})</span>
               </span>
-              <span style="display:flex;gap:6px;">
+              <span style="display:flex;gap:4px;">
                 <button class="btn btn-outline btn-sm" data-rev-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Review</button>
-                <button class="btn btn-primary btn-sm" data-app-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Approve</button>
+                <button class="btn btn-primary btn-sm" data-app-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Link Moved</button>
                 <button class="btn btn-ghost btn-sm" data-rej-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Reject</button>
-                <button class="btn btn-ghost btn-sm" data-not-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}" title="Never suggest these transactions as a transfer">Not Transfer</button>
+                <button class="btn btn-ghost btn-sm" data-not-xfer="${esc(deb.txn_id)}|${esc(cred.txn_id)}">Not Move</button>
               </span>
             </div>`).join("")}
         </div>` : ""}
@@ -3029,290 +3508,740 @@ function renderFinance(root) {
         <div class="card" style="padding:10px 14px;background:var(--bg);box-shadow:none;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <strong>${selCount} selected</strong>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <button class="btn btn-primary btn-sm" id="btnBulkCategorize">Categorize Selected</button>
-            <button class="btn btn-outline btn-sm" id="btnBulkIgnore">Mark Ignored / Transfer</button>
+            <button class="btn btn-primary btn-sm" id="btnBulkCategorize">Sort Selected</button>
+            <button class="btn btn-outline btn-sm" id="btnBulkIgnore">Mark Moved / Ignored</button>
             <select id="bulkGrpSel" style="max-width:150px;padding:4px 8px;font-size:12px;">
-              <option value="">Assign Group...</option>
+              <option value="">Assign Trip/Group...</option>
               ${state.groups.filter((g) => (g.status || "active") !== "archived").map((g) => `<option value="${esc(g.group_id)}">${esc(g.name)}</option>`).join("")}
             </select>
             <button class="btn btn-outline btn-sm" id="btnBulkGroup">Apply Group</button>
-            <button class="btn btn-outline btn-sm" id="btnBulkDelete" style="color:var(--over);border-color:var(--over);">Delete Selected</button>
+            <button class="btn btn-outline btn-sm" id="btnBulkDelete" style="color:var(--over);border-color:var(--over);">Delete</button>
             <button class="btn btn-ghost btn-sm" id="btnBulkClear">Clear</button>
           </div>
         </div>` : ""}
       <div class="card" style="padding:0;overflow-x:auto;">
         <table>
-          <thead><tr><th style="width:32px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:54px;"></th><th>Date</th><th>Account</th><th>Description / Merchant</th><th class="num">Amount</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th style="width:30px;"><input type="checkbox" id="chkAllTxns" ${allSel ? "checked" : ""} /></th><th style="width:48px;"></th><th>Date</th><th>Account</th><th>Description / Hint</th><th class="num">Amount</th><th class="num">Balance</th><th>Status</th><th></th></tr></thead>
           <tbody>${rowsHtml}</tbody>
         </table>
         ${renderPager("ledger", ledgerPage)}
       </div>`;
-  } else if (state.financeView === "entries") {
-    const txnMapEnt = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-    const eq = state.entrySearch.trim().toLowerCase();
-    const eqNum = eq.replace(/[₹,\s]/g, "");
-    const catOpts = [...new Set(state.splits.map((s) => s.category).filter(Boolean))].sort();
-    const perOpts = [...new Set(state.splits.map((s) => (s.person || "").trim()).filter(Boolean))].sort();
+  } else if (state.financeView === "statements") {
+    const sq = state.statementsSearch.trim().toLowerCase();
+    const matchDashOwnerAcc = (a) => state.dashOwner === "all" || (a.owner_person || "Self") === state.dashOwner;
+    const stmtAccs = balances.filter((a) => matchDashOwnerAcc(a) && (!sq || `${a.name} ${a.owner_person || ""} ${a.provider || ""}`.toLowerCase().includes(sq)));
 
-    // Build unified rows: splits + paired single-row transfers
-    const splitRows = state.splits.filter((s) => {
-      const parentType = txnMapEnt[s.txn_id]?.type || "expense";
-      const isXfer = s.owner === "xfer";
-      if (state.entryOwnerFilter === "transfer") return isXfer;
-      if (isXfer && state.entryOwnerFilter !== "all") return false;
-      if (state.entryOwnerFilter === "expense" && ((s.owner !== "self" && s.owner !== "holding_fee") || parentType === "income")) return false;
-      if (state.entryOwnerFilter === "income" && parentType !== "income") return false;
-      if (state.entryOwnerFilter === "iou" && (s.owner === "self" || s.owner === "holding_fee" || isXfer)) return false;
-      if (state.entryCatFilter && s.category !== state.entryCatFilter) return false;
-      if (state.entryPersonFilter && (s.person || "").trim() !== state.entryPersonFilter) return false;
-      if (eq) {
-        const textMatch = `${s.title} ${s.category} ${s.subcategory || ""} ${s.person || ""} ${s.tags || ""}`.toLowerCase().includes(eq);
-        const amtMatch = eqNum && String(s.amount ?? "").includes(eqNum);
-        if (!textMatch && !amtMatch) return false;
-      }
-      return true;
-    }).map((s) => {
-      const t = txnMapEnt[s.txn_id] || {};
-      const isInc = t.type === "income" || (t.direction === "credit" && s.owner === "self");
-      const isXfer = s.owner === "xfer";
-      const isFee = s.owner === "holding_fee";
-      const destName = s.target_account_id ? (accMap[s.target_account_id] || s.target_account_id) : "";
-      const srcName = accMap[t.account_id] || t.account_id || "—";
-      return {
-        kind: isXfer ? "transfer" : "split",
-        date: s.date,
-        time: t.time || "",
-        txn_id: s.txn_id,
-        title: isXfer && destName ? `${s.transfer_type === "investment_purchase" ? "Investment" : "Transfer"}: ${t.direction === "debit" ? `${srcName} → ${destName}` : `${destName} → ${srcName}`}` : s.title,
-        meta: [s.need_tier, s.tags, s.tds_amount ? `TDS ${fmtINR(s.tds_amount)}` : ""].filter(Boolean).join(" · "),
-        category: isXfer ? (s.transfer_type === "investment_purchase" ? "Investment Purchase" : "Transfer") : isFee ? (s.category || "Investment Fee") : (s.category || (s.owner === "self" ? "Other" : "—")),
-        subcategory: s.subcategory || "",
-        badgeCls: isXfer ? "ignored" : isFee ? "payable" : isInc ? "income" : (s.owner || "self"),
-        badgeLabel: isXfer ? (s.transfer_type === "investment_purchase" ? "investment" : "transfer") : isFee ? "fee" : isInc ? "income" : (s.owner || "self"),
-        person: s.person || "",
-        account: t.type === "iou_paid_by_other" ? "Paid by Other" : (isXfer && destName ? `${srcName} → ${destName}` : srcName),
-        amount: Number(s.amount || 0),
-        isInc,
-      };
+    // Build unified People & Companies list (all entities with IOU/split history or company kind)
+    const perMapByName = new Map();
+    state.people.filter((p) => (p.status || "active") !== "archived" && (p.kind === "person" || p.kind === "company" || p.kind === "entity")).forEach((p) => {
+      perMapByName.set(p.name.trim().toLowerCase(), p);
     });
+    const partyStats = new Map();
+    state.splits.forEach((s) => {
+      const pname = (s.person || "").trim();
+      if (!pname) return;
+      const k = pname.toLowerCase();
+      if (!partyStats.has(k)) {
+        const ent = perMapByName.get(k);
+        partyStats.set(k, { name: ent?.name || pname, person_id: ent?.person_id || null, kind: ent?.kind || "person", net: 0, openCount: 0, totalCount: 0, incSum: 0, expSum: 0 });
+      }
+      const st = partyStats.get(k);
+      st.totalCount++;
+      if (isIOUOwner(s.owner) && (s.settled_status || "open") !== "settled") {
+        st.net = Math.round((st.net + iouSignedAmount(s)) * 100) / 100;
+        st.openCount++;
+      }
+      if (txnMap[s.txn_id]?.type === "income") st.incSum += Number(s.amount || 0);
+      else if (s.owner === "self") st.expSum += Number(s.amount || 0);
+    });
+    // Also surface active user-created companies/entities even before they have splits (skip ent_* catalog institutions)
+    state.people.filter((p) => (p.status || "active") !== "archived" && (p.kind === "company" || p.kind === "entity") && !String(p.person_id || "").startsWith("ent_bank_") && !String(p.person_id || "").startsWith("ent_dep_") && !String(p.person_id || "").startsWith("ent_plat_")).forEach((p) => {
+      const k = p.name.trim().toLowerCase();
+      if (!partyStats.has(k)) {
+        partyStats.set(k, { name: p.name, person_id: p.person_id, kind: p.kind || "company", net: 0, openCount: 0, totalCount: 0, incSum: 0, expSum: 0 });
+      }
+    });
+    const parties = [...partyStats.values()]
+      .filter((p) => !sq || `${p.name} ${p.kind}`.toLowerCase().includes(sq))
+      .sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || b.totalCount - a.totalCount);
 
-    const transferRows = [];
-    if ((state.entryOwnerFilter === "all" || state.entryOwnerFilter === "transfer") && !state.entryCatFilter && !state.entryPersonFilter) {
-      const xferTxns = state.txns.filter((t) => (t.type === "transfer" || t.type === "investment_purchase" || t.type === "cc_payment") && t.source !== "split_xfer");
-      const seenXfer = new Set();
-      xferTxns.forEach((t) => {
-        if (seenXfer.has(t.txn_id)) return;
-        const peer = t.transfer_ref ? txnMapEnt[t.transfer_ref] : null;
-        seenXfer.add(t.txn_id);
-        if (peer) seenXfer.add(peer.txn_id);
-        const deb = t.direction === "debit" ? t : peer;
-        const cred = t.direction === "credit" ? t : peer;
-        const fromName = deb ? (accMap[deb.account_id] || deb.account_id) : "?";
-        const toName = cred ? (accMap[cred.account_id] || cred.account_id) : "?";
-        const typeTitle = t.type === "cc_payment" ? "CC Payment" : t.type === "investment_purchase" ? "Investment" : "Transfer";
-        const rowTitle = `${typeTitle}: ${fromName} → ${toName}`;
-        if (eq) {
-          const textMatch = `${rowTitle} ${t.raw_description || ""}`.toLowerCase().includes(eq);
-          const amtMatch = eqNum && String(t.amount ?? "").includes(eqNum);
-          if (!textMatch && !amtMatch) return;
-        }
-        transferRows.push({
-          kind: "transfer",
-          date: (deb || t).date,
-          time: (deb || t).time || "",
-          txn_id: (deb || t).txn_id,
-          title: rowTitle,
-          meta: (deb || t).raw_description || "",
-          category: t.type === "cc_payment" ? "CC Bill Payment" : t.type === "investment_purchase" ? "Investment Purchase" : "Self Transfer",
-          subcategory: peer ? "Linked" : "Single-sided",
-          badgeCls: "ignored",
-          badgeLabel: t.type === "cc_payment" ? "cc_payment" : t.type === "investment_purchase" ? "investment" : "transfer",
-          person: "",
-          account: `${fromName} → ${toName}`,
-          amount: Number(t.amount || 0),
-          isInc: false,
-        });
-      });
-    }
+    const groupsList = state.groups.filter((g) => (g.status || "active") !== "archived").map((g) => {
+      const gSplits = idx.splitsByGroup.get(g.group_id) || [];
+      return {
+        group_id: g.group_id,
+        name: g.name,
+        type: g.type || "trip",
+        count: gSplits.length,
+        total: gSplits.reduce((a, b) => a + Number(b.amount || 0), 0),
+        self: gSplits.filter((s) => s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0),
+      };
+    }).filter((g) => !sq || g.name.toLowerCase().includes(sq)).sort((a, b) => b.total - a.total);
 
-    const entries = [...splitRows, ...transferRows].sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || ""));
-    const entTotal = entries.filter((e) => e.kind !== "transfer" || state.entryOwnerFilter === "transfer").reduce((sum, s) => sum + s.amount, 0);
-    bodyHtml = `
-      <div class="stack">
-        <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:8px;">
-          ${[["all", "All"], ["expense", "Expenses"], ["income", "Income"], ["iou", "IOUs"], ["transfer", "Transfers"]].map(([v, l]) =>
-            `<button class="chip ${state.entryOwnerFilter === v ? "active" : ""}" data-eown="${v}">${l}</button>`
-          ).join("")}
-          <select id="entCat" style="max-width:170px;">
-            <option value="">All Categories</option>
-            ${catOpts.map((c) => `<option value="${esc(c)}" ${state.entryCatFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
-          </select>
-          <select id="entPer" style="max-width:170px;">
-            <option value="">All People / Entities</option>
-            ${perOpts.map((p) => `<option value="${esc(p)}" ${state.entryPersonFilter === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
-          </select>
-          <input type="text" id="entSearch" value="${esc(state.entrySearch)}" placeholder="Search entries..." style="max-width:190px;margin-left:auto;" />
-        </div>
-        <div class="muted" style="font-size:12.5px;">${entries.length} entr${entries.length === 1 ? "y" : "ies"} · Total <strong>${fmtINR(entTotal)}</strong>${state.entryOwnerFilter === "all" && transferRows.length ? " (transfers excluded from total)" : ""}</div>
-        ${(() => {
-          const entriesPage = paginateRows("entries", entries);
-          return `
+    let subHtml = "";
+    if (state.statementsTab === "accounts") {
+      subHtml = `
         <div class="card" style="padding:0;overflow-x:auto;">
           <table>
-            <thead><tr><th>Date</th><th>Entry / Tags</th><th>Category</th><th>Owner / Entity</th><th>Account</th><th class="num">Amount</th></tr></thead>
+            <thead><tr><th>Account</th><th>Owner</th><th>Checkpoints / Gaps</th><th class="num">Balance</th><th></th></tr></thead>
             <tbody>
-              ${entries.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No entries match these filters.</td></tr>` :
-                entriesPage.pageItems.map((s) => `
-                  <tr class="clickable" data-split-txn="${esc(s.txn_id)}">
-                    <td>${esc(s.date)}${s.time ? `<div class="muted" style="font-size:11px;">${esc(s.time)}</div>` : ""}</td>
-                    <td><strong>${esc(s.title)}</strong>${s.meta ? `<div class="muted" style="font-size:11px;">${esc(s.meta)}</div>` : ""}</td>
-                    <td>${esc(s.category)}${s.subcategory ? `<div class="muted" style="font-size:11px;">${esc(s.subcategory)}</div>` : ""}</td>
-                    <td><span class="tag tag-${esc(s.badgeCls)}">${esc(s.badgeLabel)}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
-                    <td class="muted">${esc(s.account)}</td>
-                    <td class="num">${s.isInc ? "+" : ""}${fmtINR(s.amount)}</td>
+              ${stmtAccs.map((a) => {
+                const wins = getAccountCheckpointWindows(a.account_id);
+                const bad = wins.filter((w) => w.mismatch);
+                const verCnt = wins.filter((w) => parseCheckpointProvenance(w.note).kind === "verified").length;
+                const unvCnt = wins.filter((w) => parseCheckpointProvenance(w.note).kind === "unverified").length;
+                const gaps = computeMissingStatementMonths(state.txns.filter((t) => t.account_id === a.account_id && t.source !== "split_xfer"));
+                return `<tr class="clickable" data-open-acc-pb="${esc(a.account_id)}">
+                  <td><strong>${esc(a.name)}</strong>${a.type === "cash" && !wins.length ? `<div class="muted" style="font-size:11px;margin:0;">Estimated (no cash checkpoint)</div>` : ""}</td>
+                  <td><span class="owner-chip">${esc(getOwnerDisplayLabel(a.owner_person || "Self"))}</span></td>
+                  <td>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                      ${verCnt ? `<span class="prov-badge verified">PDF-verified ${verCnt}</span>` : ""}
+                      ${unvCnt ? `<span class="prov-badge unverified">Unverified ${unvCnt}</span>` : ""}
+                      ${bad.length ? `<span class="tag tag-Urgent">${bad.length} drift</span>` : ""}
+                      ${gaps.missing.length ? `<span class="prov-badge gap" title="${esc(gaps.missing.join(", "))}">${gaps.missing.length} missing mo</span>` : (!verCnt && !unvCnt && !wins.length ? `<span class="muted" style="font-size:11.5px;">No check-in</span>` : "")}
+                    </div>
+                  </td>
+                  <td class="num"><strong>${fmtINR(a.balance)}</strong></td>
+                  <td style="white-space:nowrap;"><button class="btn btn-outline btn-sm" data-open-acc-pb="${esc(a.account_id)}">Passbook →</button></td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`;
+    } else if (state.statementsTab === "people") {
+      subHtml = `
+        <div class="card" style="padding:0;overflow-x:auto;">
+          <table>
+            <thead><tr><th>Person / Company</th><th>Kind</th><th>Activity</th><th class="num">Open Net Balance</th><th></th></tr></thead>
+            <tbody>
+              ${parties.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">No people or companies with entries yet.</td></tr>` :
+                parties.map((p) => `
+                  <tr class="clickable" data-stmt-person-id="${esc(p.person_id || "")}" data-stmt-person-name="${esc(p.name)}">
+                    <td><strong>${esc(p.name)}</strong></td>
+                    <td><span class="tag tag-Low">${esc(p.kind)}</span></td>
+                    <td class="muted">${p.totalCount} rows${p.openCount ? ` · ${p.openCount} open` : ""}${p.incSum ? ` · Inc ${fmtINR(p.incSum)}` : ""}</td>
+                    <td class="num" style="font-weight:600;color:${p.net === 0 ? "var(--ink-3)" : (p.net > 0 ? "var(--ok)" : "var(--over)")};">
+                      ${p.net === 0 ? "Settled (₹0)" : (p.net > 0 ? `Owes you ${fmtINR(p.net)}` : `You owe ${fmtINR(-p.net)}`)}
+                    </td>
+                    <td style="white-space:nowrap;">
+                      <button class="btn btn-outline btn-sm" data-stmt-person-id="${esc(p.person_id || "")}" data-stmt-person-name="${esc(p.name)}">Statement →</button>
+                      ${p.net !== 0 ? `<button class="btn btn-ghost btn-sm" data-settle-person="${esc(p.name)}">Settle</button>` : ""}
+                    </td>
                   </tr>`).join("")}
             </tbody>
           </table>
-          ${renderPager("entries", entriesPage)}
         </div>`;
-        })()}
+    } else {
+      subHtml = `
+        <div style="display:flex;justify-content:flex-end;">
+          <button class="btn btn-outline btn-sm" id="btnAddGroup">+ New Trip / Group</button>
+        </div>
+        <div class="grid-3">
+          ${groupsList.length === 0 ? `<div class="card"><p class="muted">No trips or groups yet.</p></div>` :
+            groupsList.map((g) => `
+              <div class="card stack clickable" data-open-grp="${esc(g.group_id)}" style="gap:6px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong>${esc(g.name)}</strong>
+                  <span class="tag tag-Low">${esc(g.type)}</span>
+                </div>
+                <div class="mono-num" style="font-size:18px;font-weight:600;">${fmtINR(g.total)}</div>
+                <div class="muted" style="font-size:11.5px;margin:0;">${g.count} items · Household share: <strong>${fmtINR(g.self)}</strong></div>
+              </div>`).join("")}
+        </div>`;
+    }
+
+    // All History (Entries) collapsible table — fixes B3 (searches note + raw_description + Date/Account/Group filters!)
+    let historyHtml = "";
+    if (state.showAllHistory) {
+      const eq = state.entrySearch.trim().toLowerCase();
+      const eqNum = eq.replace(/[₹,\s]/g, "");
+      const catOpts = [...new Set(state.splits.map((s) => s.category).filter(Boolean))].sort();
+      const perOpts = [...new Set(state.splits.map((s) => (s.person || "").trim()).filter(Boolean))].sort();
+      const splitRows = state.splits.filter((s) => {
+        const pt = txnMap[s.txn_id] || {};
+        const isXfer = s.owner === "xfer";
+        if (state.entryOwnerFilter === "transfer") return isXfer;
+        if (isXfer && state.entryOwnerFilter !== "all") return false;
+        if (state.entryOwnerFilter === "expense" && ((s.owner !== "self" && s.owner !== "holding_fee") || pt.type === "income")) return false;
+        if (state.entryOwnerFilter === "income" && pt.type !== "income") return false;
+        if (state.entryOwnerFilter === "iou" && !isIOUOwner(s.owner)) return false;
+        if (state.entryCatFilter && s.category !== state.entryCatFilter) return false;
+        if (state.entryPersonFilter && (s.person || "").trim() !== state.entryPersonFilter) return false;
+        if (state.entryAccountFilter && pt.account_id !== state.entryAccountFilter) return false;
+        if (state.entryGroupFilter && s.group_id !== state.entryGroupFilter) return false;
+        if (state.entryFrom && (s.date || "") < state.entryFrom) return false;
+        if (state.entryTo && (s.date || "") > state.entryTo) return false;
+        if (state.dashOwner !== "all") {
+          const acc = pt.account_id ? idx.accById.get(pt.account_id) : null;
+          if ((acc?.owner_person || "Self") !== state.dashOwner) return false;
+        }
+        if (eq) {
+          const textMatch = `${s.title || ""} ${s.note || ""} ${s.category || ""} ${s.subcategory || ""} ${s.person || ""} ${s.tags || ""} ${pt.raw_description || ""}`.toLowerCase().includes(eq);
+          const amtMatch = eqNum && String(s.amount ?? "").includes(eqNum);
+          if (!textMatch && !amtMatch) return false;
+        }
+        return true;
+      }).map((s) => {
+        const t = txnMap[s.txn_id] || {};
+        const isInc = t.type === "income" || (t.direction === "credit" && s.owner === "self");
+        const isXfer = s.owner === "xfer";
+        const destName = s.target_account_id ? (accMap[s.target_account_id] || s.target_account_id) : "";
+        const srcName = accMap[t.account_id] || t.account_id || "—";
+        return {
+          txn_id: s.txn_id, date: s.date, time: t.time || "",
+          title: isXfer && destName ? `Moved: ${t.direction === "debit" ? `${srcName} → ${destName}` : `${destName} → ${srcName}`}` : s.title,
+          note: s.note || "",
+          meta: [s.need_tier, s.tags, s.tds_amount ? `TDS ${fmtINR(s.tds_amount)}` : ""].filter(Boolean).join(" · "),
+          category: isXfer ? "Moved between accounts" : (s.category || (s.owner === "self" ? "Other" : "—")),
+          subcategory: s.subcategory || "",
+          badgeCls: isXfer ? "ignored" : isInc ? "income" : (s.owner || "self"),
+          badgeLabel: uiOwnerLabel(s.owner, t.type),
+          person: s.person || "",
+          account: t.type === "iou_paid_by_other" ? "Paid by Other" : (isXfer && destName ? `${srcName} → ${destName}` : srcName),
+          amount: Number(s.amount || 0),
+          isInc,
+        };
+      });
+      const transferRows = [];
+      if ((state.entryOwnerFilter === "all" || state.entryOwnerFilter === "transfer") && !state.entryCatFilter && !state.entryPersonFilter && !state.entryGroupFilter) {
+        const xferTxns = state.txns.filter((t) => (t.type === "transfer" || t.type === "investment_purchase" || t.type === "cc_payment") && t.source !== "split_xfer");
+        const seenXfer = new Set();
+        xferTxns.forEach((t) => {
+          if (seenXfer.has(t.txn_id)) return;
+          const peer = t.transfer_ref ? txnMap[t.transfer_ref] : null;
+          seenXfer.add(t.txn_id);
+          if (peer) seenXfer.add(peer.txn_id);
+          const deb = t.direction === "debit" ? t : peer;
+          const cred = t.direction === "credit" ? t : peer;
+          const lead = deb || t;
+          if (state.entryAccountFilter && deb?.account_id !== state.entryAccountFilter && cred?.account_id !== state.entryAccountFilter) return;
+          if (state.entryFrom && (lead.date || "") < state.entryFrom) return;
+          if (state.entryTo && (lead.date || "") > state.entryTo) return;
+          if (state.dashOwner !== "all") {
+            const dAcc = deb?.account_id ? idx.accById.get(deb.account_id) : null;
+            const cAcc = cred?.account_id ? idx.accById.get(cred.account_id) : null;
+            if ((dAcc?.owner_person || "Self") !== state.dashOwner && (cAcc?.owner_person || "Self") !== state.dashOwner) return;
+          }
+          const fromName = deb ? (accMap[deb.account_id] || deb.account_id) : "?";
+          const toName = cred ? (accMap[cred.account_id] || cred.account_id) : "?";
+          const typeTitle = t.type === "cc_payment" ? "Card payment" : t.type === "investment_purchase" ? "Investment" : "Moved";
+          const rowTitle = `${typeTitle}: ${fromName} → ${toName}`;
+          if (eq) {
+            const textMatch = `${rowTitle} ${lead.raw_description || ""}`.toLowerCase().includes(eq);
+            const amtMatch = eqNum && String(t.amount ?? "").includes(eqNum);
+            if (!textMatch && !amtMatch) return;
+          }
+          transferRows.push({
+            kind: "transfer",
+            txn_id: lead.txn_id, date: lead.date, time: lead.time || "",
+            title: rowTitle,
+            note: lead.raw_description || "",
+            meta: peer ? "Linked" : "Single-sided",
+            category: t.type === "cc_payment" ? "Card Bill Payment" : t.type === "investment_purchase" ? "Investment Purchase" : "Moved between accounts",
+            subcategory: peer ? "Linked" : "Single-sided",
+            badgeCls: "ignored",
+            badgeLabel: t.type === "cc_payment" ? "Card payment" : t.type === "investment_purchase" ? "Investment" : "Moved",
+            person: "",
+            account: `${fromName} → ${toName}`,
+            amount: Number(t.amount || 0),
+            isInc: false,
+          });
+        });
+      }
+      const entries = [...splitRows, ...transferRows].sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || ""));
+      const entTotal = entries.filter((e) => e.kind !== "transfer" || state.entryOwnerFilter === "transfer").reduce((sum, s) => sum + s.amount, 0);
+      const entriesPage = paginateRows("entries", entries);
+      historyHtml = `
+        <div class="stack" style="gap:8px;margin-top:8px;">
+          <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
+            ${[["all", "All"], ["expense", "Expenses"], ["income", "Income"], ["iou", "Balance items"], ["transfer", "Moved"]].map(([v, l]) =>
+              `<button class="chip ${state.entryOwnerFilter === v ? "active" : ""}" data-eown="${v}">${l}</button>`
+            ).join("")}
+            <select id="entCat" style="max-width:150px;padding:4px 8px;font-size:12px;"><option value="">All Categories</option>${catOpts.map((c) => `<option value="${esc(c)}" ${state.entryCatFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+            <select id="entPer" style="max-width:150px;padding:4px 8px;font-size:12px;"><option value="">All People</option>${perOpts.map((p) => `<option value="${esc(p)}" ${state.entryPersonFilter === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
+            <select id="entAcc" style="max-width:155px;padding:4px 8px;font-size:12px;"><option value="">All Accounts</option>${state.accounts.map((a) => `<option value="${esc(a.account_id)}" ${state.entryAccountFilter === a.account_id ? "selected" : ""}>${esc(accMap[a.account_id])}</option>`).join("")}</select>
+            <select id="entGrp" style="max-width:140px;padding:4px 8px;font-size:12px;"><option value="">All Groups</option>${state.groups.map((g) => `<option value="${esc(g.group_id)}" ${state.entryGroupFilter === g.group_id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select>
+            <input type="date" id="entFrom" value="${esc(state.entryFrom)}" style="max-width:130px;padding:4px 6px;font-size:12px;" />
+            <input type="date" id="entTo" value="${esc(state.entryTo)}" style="max-width:130px;padding:4px 6px;font-size:12px;" />
+            <input type="text" id="entSearch" value="${esc(state.entrySearch)}" placeholder="Search title, note, amount..." style="max-width:200px;padding:4px 8px;font-size:12px;margin-left:auto;" />
+          </div>
+          <div class="muted" style="font-size:11.5px;margin:0;">${entries.length} entr${entries.length === 1 ? "y" : "ies"} · Total <strong class="mono-num">${fmtINR(entTotal)}</strong>${state.entryOwnerFilter === "all" && transferRows.length ? " (moves excluded from total)" : ""}</div>
+          <div class="card" style="padding:0;overflow-x:auto;">
+            <table>
+              <thead><tr><th>Date</th><th>Title / Note</th><th>Category</th><th>Role / Party</th><th>Account</th><th class="num">Amount</th></tr></thead>
+              <tbody>
+                ${entriesPage.pageItems.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No matching entries.</td></tr>` :
+                  entriesPage.pageItems.map((s) => `
+                    <tr class="clickable" data-split-txn="${esc(s.txn_id)}">
+                      <td style="white-space:nowrap;">${esc(s.date)}</td>
+                      <td><strong>${esc(s.title)}</strong>${s.note ? `<div class="muted" style="font-size:11px;margin:0;">${esc(s.note)}</div>` : ""}${s.meta ? `<div class="muted" style="font-size:10.5px;margin:0;">${esc(s.meta)}</div>` : ""}</td>
+                      <td>${esc(s.category)}${s.subcategory ? `<div class="muted" style="font-size:10.5px;margin:0;">${esc(s.subcategory)}</div>` : ""}</td>
+                      <td><span class="tag tag-${esc(s.badgeCls)}">${esc(s.badgeLabel)}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+                      <td class="muted" style="white-space:nowrap;">${esc(s.account)}</td>
+                      <td class="num">${s.isInc ? "+" : ""}${fmtINR(s.amount)}</td>
+                    </tr>`).join("")}
+              </tbody>
+            </table>
+            ${renderPager("entries", entriesPage)}
+          </div>
+        </div>`;
+    }
+
+    const renderInlineStatementDetail = () => {
+      const det = state.stmtDetail;
+      const opts = state.stmtOpts;
+      if (det.kind === "account") {
+        const acc = state.accounts.find((a) => a.account_id === det.id);
+        if (!acc) { state.stmtDetail = null; return ""; }
+        const allAccTxns = state.txns.filter((t) => t.account_id === acc.account_id && t.type !== "iou_paid_by_other");
+        const cps = state.checkpoints.filter((c) => c.account_id === acc.account_id).slice().sort((a, b) => (a.as_of_date || "").localeCompare(b.as_of_date || ""));
+        const chrono = allAccTxns.slice().sort((a, b) => (a.date || "").localeCompare(b.date || "") || (a.time || "").localeCompare(b.time || ""));
+        let startBal = Number(acc.opening_balance || 0);
+        if (cps.length) {
+          const cp0 = cps[0];
+          const preNet = chrono.filter((t) => (t.date || "") <= cp0.as_of_date).reduce((s, t) => s + (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0), 0);
+          startBal = Math.round((Number(cp0.recorded_balance || 0) - preNet) * 100) / 100;
+        }
+        let run = startBal;
+        const timeline = [];
+        const cpByDate = new Map();
+        cps.forEach((c) => { if (!cpByDate.has(c.as_of_date)) cpByDate.set(c.as_of_date, []); cpByDate.get(c.as_of_date).push(c); });
+        const allDates = [...new Set([...chrono.map((t) => t.date || ""), ...cps.map((c) => c.as_of_date || "")])].filter(Boolean).sort();
+        const txByDate = new Map();
+        chrono.forEach((t) => { if (!txByDate.has(t.date || "")) txByDate.set(t.date || "", []); txByDate.get(t.date || "").push(t); });
+        allDates.forEach((dt) => {
+          (txByDate.get(dt) || []).forEach((t) => {
+            const signed = (t.direction === "credit" ? 1 : -1) * Number(t.amount || 0);
+            run = Math.round((run + signed) * 100) / 100;
+            timeline.push({ kind: "txn", date: t.date, txn: t, signed, running: run });
+          });
+          (cpByDate.get(dt) || []).forEach((cp) => {
+            timeline.push({ kind: "cp", date: cp.as_of_date, recorded: Number(cp.recorded_balance || 0), calc: run, note: cp.note || "", prov: parseCheckpointProvenance(cp.note) });
+          });
+        });
+        const q = (opts.search || "").trim().toLowerCase();
+        const qNum = q.replace(/[₹,\s]/g, "");
+        const visible = timeline.filter((it) => {
+          if (opts.fromDate && it.date < opts.fromDate) return false;
+          if (opts.toDate && it.date > opts.toDate) return false;
+          if (!q) return true;
+          if (it.kind === "cp") return `${it.note} ${it.prov.label} ${it.date}`.toLowerCase().includes(q);
+          return `${it.txn.raw_description || ""} ${it.txn.merchant || ""} ${it.date}`.toLowerCase().includes(q) || (qNum && String(it.txn.amount ?? "").includes(qNum));
+        });
+        const display = opts.newestFirst ? visible.slice().reverse() : visible;
+        const gaps = computeMissingStatementMonths(allAccTxns);
+        window.__activeInlineStmtCsv = () => [
+          ["date", "kind", "description", "status", "change", "balance"].join(","),
+          ...timeline.map((it) => it.kind === "cp"
+            ? [it.date, "checkpoint", `"${`${it.prov.label} ${it.note}`.replace(/"/g, '""')}"`, "checkpoint", "", it.recorded].join(",")
+            : [it.date, it.txn.direction, `"${String(it.txn.raw_description || "").replace(/"/g, '""')}"`, it.txn.reconcile_status, it.signed, it.running].join(",")),
+        ];
+        window.__activeInlineStmtName = `passbook-${(acc.name || acc.account_id).toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${todayISO()}.csv`;
+        return `
+          <div class="stack" style="gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" id="isBack">← Back to Accounts</button>
+              <h2 style="font-size:20px;">${esc(formatAccountWithOwner(acc, state.people))}</h2>
+              <div style="display:flex;gap:6px;margin-left:auto;">
+                <button type="button" class="btn btn-outline btn-sm" data-chk-acc="${esc(acc.account_id)}">Check-in</button>
+                <button type="button" class="btn btn-outline btn-sm" id="isExportCsv">Export CSV</button>
+              </div>
+            </div>
+            <div class="strip stmt-kpi-strip">
+              <div class="stat-card"><b>${fmtINR(run)}</b><span>Ending Balance</span></div>
+              <div class="stat-card"><b>${allAccTxns.length}</b><span>Transactions</span></div>
+              <div class="stat-card"><b>${cps.length}</b><span>Checkpoints</span></div>
+              <div class="stat-card"><b style="color:${gaps.missing.length ? "var(--soon)" : "var(--ink)"};">${gaps.missing.length}</b><span>Missing Months</span></div>
+            </div>
+            ${gaps.missing.length ? `<div class="muted" style="font-size:11.5px;margin:0;">Missing months: <code>${esc(gaps.missing.slice(0, 12).join(", "))}${gaps.missing.length > 12 ? ` +${gaps.missing.length - 12} more` : ""}</code></div>` : ""}
+            <div class="toolbar" style="margin-bottom:0;gap:6px;flex-wrap:wrap;">
+              <input type="date" id="isFrom" value="${esc(opts.fromDate)}" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+              <input type="date" id="isTo" value="${esc(opts.toDate)}" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+              <input type="text" id="isSearch" value="${esc(opts.search)}" placeholder="Search description, amount, checkpoint..." style="max-width:250px;padding:4px 8px;font-size:12px;" />
+              <button type="button" class="chip ${opts.newestFirst ? "active" : ""}" id="isOrder">${opts.newestFirst ? "Newest First" : "Oldest First"}</button>
+              ${(opts.fromDate || opts.toDate || opts.search) ? `<button type="button" class="btn btn-ghost btn-sm" id="isClear">Clear</button>` : ""}
+            </div>
+            <div class="card" style="padding:0;overflow-x:auto;">
+              <table>
+                <thead><tr><th>Date</th><th>Description</th><th>Status</th><th class="num">Change</th><th class="num">Balance</th></tr></thead>
+                <tbody>
+                  ${display.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">No passbook entries.</td></tr>` :
+                    display.slice(0, 500).map((it) => {
+                      if (it.kind === "cp") {
+                        const diff = Math.round((it.recorded - it.calc) * 100) / 100;
+                        return `<tr class="cp-marker-row">
+                          <td style="white-space:nowrap;"><strong>${esc(it.date)}</strong></td>
+                          <td><span class="prov-badge ${it.prov.kind}">${esc(it.prov.label)}</span> ${esc(it.note || "Checkpoint")}</td>
+                          <td>${Math.abs(diff) < 1 ? `<span class="tag tag-Medium">Exact</span>` : `<span class="tag tag-Urgent">Drift ${diff >= 0 ? "+" : "−"}${fmtINR(Math.abs(diff))}</span>`}</td>
+                          <td class="num muted">—</td>
+                          <td class="num"><strong>${fmtINR(it.recorded)}</strong></td>
+                        </tr>`;
+                      }
+                      const t = it.txn;
+                      return `<tr class="clickable" data-split-txn="${esc(t.txn_id)}">
+                        <td style="white-space:nowrap;">${esc(it.date)}</td>
+                        <td><strong>${esc(t.merchant || t.raw_description || "—")}</strong>${t.merchant && t.raw_description ? `<div class="muted" style="font-size:11px;margin:0;">${esc(t.raw_description.slice(0, 90))}</div>` : ""}</td>
+                        <td style="white-space:nowrap;"><span class="tag tag-${esc(t.reconcile_status || "unsplit")}">${esc(fmtStatusLabel(t.reconcile_status, t.type))}</span></td>
+                        <td class="num">${it.signed >= 0 ? "+" : "−"}${fmtINR(Math.abs(it.signed))}</td>
+                        <td class="num"><strong>${fmtINR(it.running)}</strong></td>
+                      </tr>`;
+                    }).join("")}
+                </tbody>
+              </table>
+              ${display.length > 500 ? `<div class="muted" style="padding:8px 12px;font-size:11.5px;">Showing first 500 of ${display.length} rows — narrow by date/search or Export CSV.</div>` : ""}
+            </div>
+          </div>`;
+      }
+      if (det.kind === "trip") {
+        const grp = state.groups.find((g) => g.group_id === det.id);
+        if (!grp) { state.stmtDetail = null; return ""; }
+        const gSplits = state.splits.filter((s) => s.group_id === grp.group_id).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+        const total = gSplits.reduce((s, x) => s + Number(x.amount || 0), 0);
+        const selfSum = gSplits.filter((s) => s.owner === "self").reduce((s, x) => s + Number(x.amount || 0), 0);
+        const byPerson = new Map();
+        gSplits.forEach((s) => {
+          const label = s.owner === "self" ? "Household (our share)" : (s.person || uiOwnerLabel(s.owner));
+          const cur = byPerson.get(label) || { count: 0, total: 0 };
+          cur.count++; cur.total = Math.round((cur.total + Number(s.amount || 0)) * 100) / 100;
+          byPerson.set(label, cur);
+        });
+        window.__activeInlineStmtCsv = () => [
+          ["date", "title", "note", "role", "person", "amount"].join(","),
+          ...gSplits.map((s) => [s.date, `"${String(s.title || "").replace(/"/g, '""')}"`, `"${String(s.note || "").replace(/"/g, '""')}"`, uiOwnerLabel(s.owner), `"${s.person || ""}"`, s.amount].join(",")),
+        ];
+        window.__activeInlineStmtName = `trip-${grp.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${todayISO()}.csv`;
+        return `
+          <div class="stack" style="gap:10px;">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline btn-sm" id="isBack">← Back to Trips &amp; Events</button>
+              <h2 style="font-size:20px;">${esc(grp.name)}</h2>
+              <button type="button" class="btn btn-outline btn-sm" id="isExportCsv" style="margin-left:auto;">Export CSV</button>
+            </div>
+            <div class="strip">
+              <div class="stat-card"><b>${fmtINR(total)}</b><span>Total Trip / Event</span></div>
+              <div class="stat-card"><b>${fmtINR(selfSum)}</b><span>Household Share</span></div>
+              <div class="stat-card"><b>${gSplits.length}</b><span>Items</span></div>
+            </div>
+            <div class="card stack" style="padding:10px 14px;gap:6px;">
+              <strong style="font-size:12.5px;">Per-Person Share Breakdown</strong>
+              ${[...byPerson.entries()].map(([who, info]) => `
+                <div style="display:flex;justify-content:space-between;font-size:12.5px;border-top:1px solid var(--rule);padding-top:4px;">
+                  <span>${esc(who)} <span class="muted">(${info.count})</span></span>
+                  <strong class="mono-num">${fmtINR(info.total)}</strong>
+                </div>`).join("")}
+            </div>
+            <div class="card" style="padding:0;overflow-x:auto;">
+              <table>
+                <thead><tr><th>Date</th><th>Account</th><th>Description / Note</th><th>Share</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                  ${gSplits.map((s) => {
+                    const t = txnMap[s.txn_id];
+                    return `<tr class="clickable" data-split-txn="${esc(s.txn_id)}">
+                      <td style="white-space:nowrap;">${esc(s.date)}</td>
+                      <td class="muted" style="white-space:nowrap;">${t?.account_id ? esc(accMap[t.account_id] || t.account_id) : "—"}</td>
+                      <td><strong>${esc(s.title)}</strong>${s.note ? `<div class="muted" style="font-size:11px;margin:0;">${esc(s.note)}</div>` : ""}</td>
+                      <td style="white-space:nowrap;"><span class="tag tag-${esc(s.owner || "self")}">${esc(uiOwnerLabel(s.owner))}</span>${s.person ? ` ${esc(s.person)}` : ""}</td>
+                      <td class="num"><strong>${fmtINR(s.amount)}</strong></td>
+                    </tr>`;
+                  }).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>`;
+      }
+      // Person / Company running-balance statement (full-width!)
+      const name = det.name;
+      const { rows, finalBalance, totalPlus, totalMinus } = buildEntityStatementRows(name, opts);
+      const displayRows = opts.newestFirst ? rows.slice().reverse() : rows;
+      const balLabel = finalBalance === 0 ? "Settled (₹0)" : (finalBalance > 0 ? `Owes us ${fmtINR(finalBalance)}` : `We owe ${fmtINR(-finalBalance)}`);
+      window.__activeInlineStmtCsv = () => [
+        ["date", "account", "title", "note", "role", "settled", "change_signed", "running_balance"].join(","),
+        ...rows.map((r) => [r.date, `"${String(r.account).replace(/"/g, '""')}"`, `"${String(r.title).replace(/"/g, '""')}"`, `"${String(r.note).replace(/"/g, '""')}"`, r.roleLabel, r.settled ? "settled" : "open", r.isIOU ? r.delta : 0, r.running].join(",")),
+      ];
+      window.__activeInlineStmtName = `statement-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${todayISO()}.csv`;
+      return `
+        <div class="stack" style="gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="isBack">← Back to People &amp; Companies</button>
+            <h2 style="font-size:20px;">${esc(name)}</h2>
+            <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" id="isLogCash">+ Log Cash Entry</button>
+              ${finalBalance !== 0 ? `<button type="button" class="btn btn-outline btn-sm" data-settle-person="${esc(name)}">Settle Up</button>` : ""}
+              ${det.id ? `<button type="button" class="btn btn-ghost btn-sm" data-is-profile="${esc(det.id)}">Profile</button>` : ""}
+              <button type="button" class="btn btn-outline btn-sm" id="isExportCsv">Export CSV</button>
+            </div>
+          </div>
+          <div class="strip stmt-kpi-strip">
+            <div class="stat-card"><b>${fmtINR(Math.abs(finalBalance))}</b><span>${esc(balLabel)}</span></div>
+            <div class="stat-card"><b>+${fmtINR(totalPlus)}</b><span>Total + (Lent / Paid back)</span></div>
+            <div class="stat-card"><b>−${fmtINR(totalMinus)}</b><span>Total − (Borrowed / Got back)</span></div>
+            <div class="stat-card"><b>${rows.length}</b><span>Rows</span></div>
+          </div>
+          <div class="toolbar" style="margin-bottom:0;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="chip ${opts.iouOnly ? "active" : ""}" id="isIouOnly">Balance items</button>
+            <button type="button" class="chip ${!opts.iouOnly ? "active" : ""}" id="isAllSplits">All history</button>
+            <button type="button" class="chip ${opts.includeSettled ? "active" : ""}" id="isIncSettled">Include Settled</button>
+            <button type="button" class="chip ${opts.newestFirst ? "active" : ""}" id="isOrder">${opts.newestFirst ? "Newest First" : "Oldest First"}</button>
+            <input type="date" id="isFrom" value="${esc(opts.fromDate)}" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+            <input type="date" id="isTo" value="${esc(opts.toDate)}" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+            <input type="text" id="isSearch" value="${esc(opts.search)}" placeholder="Search title, note, amount..." style="max-width:220px;padding:4px 8px;font-size:12px;" />
+            ${(opts.fromDate || opts.toDate || opts.search) ? `<button type="button" class="btn btn-ghost btn-sm" id="isClear">Clear</button>` : ""}
+          </div>
+          <div class="card" style="padding:0;overflow-x:auto;">
+            <table>
+              <thead><tr><th>Date</th><th>Account</th><th>Description / Note</th><th>Role</th><th class="num">Change</th><th class="num">Running Bal</th></tr></thead>
+              <tbody>
+                ${displayRows.length === 0 ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No matching entries for ${esc(name)}.</td></tr>` :
+                  displayRows.map((r) => {
+                    const chgStr = !r.isIOU ? `<span class="muted">${fmtINR(r.amount)}</span>` : (r.delta >= 0 ? `+${fmtINR(r.delta)}` : `−${fmtINR(-r.delta)}`);
+                    const rbStr = r.running === 0 ? fmtINR(0) : (r.running > 0 ? `+${fmtINR(r.running)}` : `−${fmtINR(-r.running)}`);
+                    return `<tr class="clickable" data-split-txn="${esc(r.txn_id)}">
+                      <td style="white-space:nowrap;">${esc(r.date)}</td>
+                      <td class="muted" style="white-space:nowrap;">${esc(r.account)}</td>
+                      <td><strong>${esc(r.title)}</strong>${r.note ? `<div class="muted" style="font-size:11px;margin:0;">${esc(r.note)}</div>` : ""}</td>
+                      <td style="white-space:nowrap;"><span class="tag tag-${esc(r.owner || "Low")}">${esc(r.roleLabel)}</span>${r.settled ? `<span class="tag tag-Low" style="margin-left:3px;">settled</span>` : ""}</td>
+                      <td class="num">${chgStr}</td>
+                      <td class="num"><strong>${rbStr}</strong></td>
+                    </tr>`;
+                  }).join("")}
+              </tbody>
+            </table>
+          </div>
+          <div class="muted" style="font-size:11.5px;margin:0;"><strong>+</strong> means ${esc(name)} owes us (or we paid back). <strong>−</strong> means we owe ${esc(name)} (or they paid back). Click any row to edit.</div>
+        </div>`;
+    };
+
+    bodyHtml = state.stmtDetail
+      ? renderInlineStatementDetail()
+      : `
+      <div class="stack" style="gap:10px;">
+        <div class="toolbar" style="margin-bottom:0;gap:6px;flex-wrap:wrap;">
+          <button class="chip ${state.statementsTab === "accounts" ? "active" : ""}" data-stab="accounts">Accounts (${stmtAccs.length})</button>
+          <button class="chip ${state.statementsTab === "people" ? "active" : ""}" data-stab="people">People &amp; Companies (${parties.length})</button>
+          <button class="chip ${state.statementsTab === "trips" ? "active" : ""}" data-stab="trips">Trips &amp; Events (${groupsList.length})</button>
+          <input type="text" id="stmtSearch" value="${esc(state.statementsSearch)}" placeholder="Filter list..." style="max-width:190px;padding:4px 8px;font-size:12px;margin-left:auto;" />
+          <button class="btn btn-outline btn-sm" id="btnToggleHistory">${state.showAllHistory ? "Hide All History" : `All History (${state.splits.length})`}</button>
+        </div>
+        ${subHtml}
+        ${historyHtml}
       </div>`;
-  } else if (state.financeView === "dashboard") {
-    bodyHtml = renderFinanceDashboard(balances);
-  } else if (state.financeView === "reports") {
-    bodyHtml = renderFinanceReports();
+  } else if (state.financeView === "insights") {
+    const itabHtml = state.insightsTab === "matrix"
+      ? renderPortfolioMatrix(balances)
+      : state.insightsTab === "forecast"
+        ? renderCashFlowForecast(balances)
+        : renderFinanceReports();
+    bodyHtml = `
+      <div class="stack" style="gap:10px;">
+        <div class="toolbar" style="margin-bottom:0;gap:6px;">
+          <button class="chip ${state.insightsTab === "spend" ? "active" : ""}" data-itab="spend">Spending &amp; Income</button>
+          <button class="chip ${state.insightsTab === "matrix" ? "active" : ""}" data-itab="matrix">Portfolio Matrix</button>
+          <button class="chip ${state.insightsTab === "forecast" ? "active" : ""}" data-itab="forecast">Cash-Flow Forecast</button>
+        </div>
+        ${itabHtml}
+      </div>`;
   } else if (state.financeView === "accounts") {
     bodyHtml = renderAccountsSection(balances);
-  } else if (state.financeView === "cashflow") {
-    bodyHtml = renderCashFlowForecast(balances);
-  } else if (state.financeView === "goals") {
-    bodyHtml = renderGoalsSection(balances);
+  } else if (state.financeView === "setup") {
+    bodyHtml = renderSetupSection();
   } else {
-    const byPerson = {};
-    openIOUs.forEach((s) => {
-      const p = (s.person || "Unspecified").trim();
-      (byPerson[p] ||= { person: p, net: 0, items: [] });
-      byPerson[p].net += iouSignedAmount(s);
-      byPerson[p].items.push(s);
-    });
-    const people = Object.values(byPerson).sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
-    const grpMap = Object.fromEntries(state.groups.map((g) => [g.group_id, g.name]));
-    const byGroup = {};
-    state.splits.filter((s) => s.group_id).forEach((s) => {
-      (byGroup[s.group_id] ||= { name: grpMap[s.group_id] || s.group_id, total: 0, self: 0, count: 0 });
-      byGroup[s.group_id].total += Number(s.amount || 0);
-      if (s.owner === "self") byGroup[s.group_id].self += Number(s.amount || 0);
-      byGroup[s.group_id].count++;
-    });
-
-    const entities = state.people.filter((p) => (p.status || "active") !== "archived" && (p.kind === "company" || p.kind === "entity"));
-    const txnMapRec = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-    bodyHtml = `
-      <div class="stack">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h3>People (Bidirectional IOUs)</h3>
-          <div style="display:flex;gap:6px;">
-            <button class="btn btn-outline btn-sm" id="btnManagePeople">Manage in People OS →</button>
-            <button class="btn btn-outline btn-sm" id="btnAddGroup">+ New Group</button>
-          </div>
-        </div>
-        ${people.length === 0
-          ? `<div class="card"><p class="muted">No open IOUs. Split a transaction with Owner = "receivable" or "payable" + Person / Entity.</p></div>`
-          : `<div class="grid-2">
-              ${people.map((p) => `
-                <div class="card stack" style="gap:10px;">
-                  <div style="display:flex;justify-content:space-between;align-items:center;">
-                    <h3>${esc(p.person)}</h3>
-                    <strong style="font-family:'IBM Plex Mono',monospace;font-size:17px;color:${p.net >= 0 ? "var(--ok)" : "var(--over)"};">
-                      ${p.net >= 0 ? `Owes you ${fmtINR(p.net)}` : `You owe ${fmtINR(-p.net)}`}
-                    </strong>
-                  </div>
-                  <div class="stack" style="gap:6px;">
-                    ${p.items.map((it) => `
-                      <div style="display:flex;justify-content:space-between;font-size:13px;border-bottom:1px solid var(--rule);padding-bottom:4px;">
-                        <span>${esc(it.date)} · ${esc(it.title)} <span class="tag tag-${esc(it.owner)}">${iouSignedAmount(it) >= 0 ? "+" : "-"}</span></span>
-                        <span class="num">${fmtINR(it.amount)}</span>
-                      </div>`).join("")}
-                  </div>
-                  <div style="display:flex;gap:8px;align-items:center;">
-                    <button class="btn btn-primary btn-sm" data-settle-person="${esc(p.person)}">Settle Up</button>
-                    <button class="btn btn-outline btn-sm" data-stmt-person="${esc(p.person)}">Statement →</button>
-                  </div>
-                </div>`).join("")}
-            </div>`}
-        <h3>Companies &amp; Entities</h3>
-        ${entities.length === 0
-          ? `<div class="card"><p class="muted">No companies or entities yet. Click <strong>People &amp; Entities</strong> to add your employer or other entities, or type a name when categorizing Salary.</p></div>`
-          : `<div class="grid-3">
-              ${entities.map((e) => {
-                const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === e.name.trim().toLowerCase());
-                const incSum = linked.filter((s) => txnMapRec[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
-                const expSum = linked.filter((s) => txnMapRec[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
-                const eIouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner)).reduce((a, b) => a + iouSignedAmount(b), 0);
-                return `
-                  <div class="card stack" style="gap:8px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;">
-                      <strong>${esc(e.name)}</strong>
-                      <span class="tag tag-Low">${esc(e.kind || "entity")}</span>
-                    </div>
-                    <div class="muted" style="font-size:12px;">
-                      ${eIouNet !== 0 ? `<strong style="color:${eIouNet >= 0 ? "var(--ok)" : "var(--over)"};">${eIouNet >= 0 ? `Owes you ${fmtINR(eIouNet)}` : `You owe ${fmtINR(-eIouNet)}`}</strong> · ` : ""}Income: ${fmtINR(incSum)} · Spend: ${fmtINR(expSum)}${e.note ? ` · ${esc(e.note)}` : ""}
-                    </div>
-                    <div style="display:flex;gap:6px;margin-top:auto;">
-                      <button class="btn btn-outline btn-sm" data-stmt-entity="${esc(e.person_id)}">Statement →</button>
-                    </div>
-                  </div>`;
-              }).join("")}
-            </div>`}
-        <h3>Groups</h3>
-        <div class="grid-3">
-          ${Object.values(byGroup).length === 0 ? `<div class="card"><p class="muted">No group-tagged splits yet.</p></div>` :
-            Object.values(byGroup).map((g) => `
-              <div class="card">
-                <strong>${esc(g.name)}</strong>
-                <div class="muted">${g.count} splits · Total ${fmtINR(g.total)} · Your share ${fmtINR(g.self)}</div>
-              </div>`).join("")}
-        </div>
-      </div>`;
+    // Overview (3-row Mercury + Kubera executive layout; Goals sits inside Full Breakdown)
+    bodyHtml = renderFinanceDashboard(balances) + (state.overviewShowFullBreakdown ? (state.goals.length ? `
+      <div class="card stack" style="gap:8px;margin-top:12px;">
+        <h3 style="font-size:15px;">Goals &amp; Buffers (${state.goals.length})</h3>
+        ${renderGoalsSection(balances)}
+      </div>` : `<div style="display:flex;justify-content:flex-end;margin-top:8px;"><button class="btn btn-ghost btn-sm" id="btnAddGoal">+ Track a Goal</button></div>`) : "");
   }
 
   root.innerHTML = `
-    <div class="stack">
-      ${driftAlerts.length ? `
-        <div class="awareness-banner warn">
-          <strong>Checkpoints Needing Entries / Review:</strong> ${driftAlerts.map((d) => `${esc(d.acc.name)} (${d.bad.length} window${d.bad.length > 1 ? "s" : ""})`).join(" · ")}
-        </div>` : ""}
-      ${state.financeView !== "dashboard" ? `
-      <div class="strip">
-        <div class="stat-card"><b>${fmtINR(netWorth)}</b><span>Total Across Accounts</span></div>
-        <div class="stat-card"><b>${unsplitCount}</b><span>Need Categorizing</span></div>
-        <div class="stat-card"><b>${fmtINR(selfTotal)}</b><span>True Self Spend</span></div>
-        <div class="stat-card"><b>${netIOU >= 0 ? "+" : "-"}${fmtINR(Math.abs(netIOU))}</b><span>Net IOUs (${netIOU >= 0 ? "Owed to You" : "You Owe"})</span></div>
-      </div>` : ""}
-
-      <div class="toolbar">
-        <button class="chip ${state.financeView === "dashboard" ? "active" : ""}" data-fview="dashboard">Dashboard</button>
-        <button class="chip ${state.financeView === "ledger" ? "active" : ""}" data-fview="ledger">Bank Ledger${unsplitCount ? ` (${unsplitCount})` : ""}</button>
-        <button class="chip ${state.financeView === "entries" ? "active" : ""}" data-fview="entries">Entries (${state.splits.length})</button>
-        <button class="chip ${state.financeView === "reports" ? "active" : ""}" data-fview="reports">Reports</button>
+    <div class="stack" style="gap:12px;">
+      <div class="toolbar finance-nav-bar">
+        <button class="chip ${state.financeView === "overview" ? "active" : ""}" data-fview="overview">Overview</button>
+        <button class="chip ${state.financeView === "review" ? "active" : ""}" data-fview="review">Review Queue${unsplitCount ? ` (${unsplitCount})` : ""}</button>
+        <button class="chip ${state.financeView === "statements" ? "active" : ""}" data-fview="statements">Statements</button>
+        <button class="chip ${state.financeView === "insights" ? "active" : ""}" data-fview="insights">Insights</button>
         <button class="chip ${state.financeView === "accounts" ? "active" : ""}" data-fview="accounts">Accounts &amp; Check-ins (${balances.length})</button>
-        <button class="chip ${state.financeView === "cashflow" ? "active" : ""}" data-fview="cashflow">Cash-Flow</button>
-        <button class="chip ${state.financeView === "goals" ? "active" : ""}" data-fview="goals">Goals (${state.goals.length})</button>
-        <button class="chip ${state.financeView === "receivables" ? "active" : ""}" data-fview="receivables">IOUs &amp; Groups</button>
-        <div style="display:flex;gap:6px;margin-left:auto;flex-wrap:wrap;">
-          <button class="btn btn-outline btn-sm" id="btnCategories">Categories</button>
-          <button class="btn btn-outline btn-sm" id="btnTagGroups">Tag Groups</button>
-          <button class="btn btn-outline btn-sm" id="btnImportCsv">Import CSV / PDF</button>
-          <button class="btn btn-outline btn-sm" id="btnAddTransfer">+ Transfer</button>
-          <button class="btn btn-outline btn-sm" id="btnAddAccount">+ Account</button>
-        </div>
+        <button class="chip ${state.financeView === "setup" ? "active" : ""}" data-fview="setup">Setup</button>
+        ${owners.length > 1 ? `
+          <div class="owner-pill-group" title="Filter by account owner">
+            <button class="pill ${state.dashOwner === "all" ? "on" : ""}" data-downer="all">All</button>
+            ${owners.map((o) => `<button class="pill ${state.dashOwner === o ? "on" : ""}" data-downer="${esc(o)}">${esc(getOwnerDisplayLabel(o))}</button>`).join("")}
+          </div>` : ""}
       </div>
+      ${driftAlerts.length ? `
+        <div class="awareness-banner warn" style="padding:8px 14px;font-size:12.5px;">
+          <span><strong>Check-ins needing attention:</strong> ${driftAlerts.map((d) => `${esc(accMap[d.acc.account_id] || d.acc.name)} (${d.bad.length} window${d.bad.length > 1 ? "s" : ""})`).join(" · ")}</span>
+        </div>` : ""}
 
       ${bodyHtml}
     </div>
   `;
 
-  root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; render(); }; });
+  root.querySelectorAll("[data-fview]").forEach((b) => { b.onclick = () => { state.financeView = b.dataset.fview; if (state.financeView !== "statements") state.stmtDetail = null; render(); }; });
+  if ($("ovToggleBreakdown")) $("ovToggleBreakdown").onclick = () => { state.overviewShowFullBreakdown = !state.overviewShowFullBreakdown; render(); };
+  if ($("ovJumpMatrix2")) $("ovJumpMatrix2").onclick = () => { state.financeView = "insights"; state.insightsTab = "matrix"; render(); };
+  if ($("isBack")) $("isBack").onclick = () => { state.stmtDetail = null; render(); };
+  if ($("isOrder")) $("isOrder").onclick = () => { state.stmtOpts.newestFirst = !state.stmtOpts.newestFirst; render(); };
+  if ($("isIouOnly")) $("isIouOnly").onclick = () => { state.stmtOpts.iouOnly = true; render(); };
+  if ($("isAllSplits")) $("isAllSplits").onclick = () => { state.stmtOpts.iouOnly = false; render(); };
+  if ($("isIncSettled")) $("isIncSettled").onclick = () => { state.stmtOpts.includeSettled = !state.stmtOpts.includeSettled; render(); };
+  if ($("isFrom")) $("isFrom").onchange = (e) => { state.stmtOpts.fromDate = e.target.value; render(); };
+  if ($("isTo")) $("isTo").onchange = (e) => { state.stmtOpts.toDate = e.target.value; render(); };
+  if ($("isSearch")) $("isSearch").oninput = (e) => {
+    state.stmtOpts.search = e.target.value;
+    const pos = e.target.selectionStart ?? state.stmtOpts.search.length;
+    render();
+    setTimeout(() => { const el = $("isSearch"); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }, 0);
+  };
+  if ($("isClear")) $("isClear").onclick = () => { state.stmtOpts.fromDate = ""; state.stmtOpts.toDate = ""; state.stmtOpts.search = ""; render(); };
+  if ($("isLogCash")) $("isLogCash").onclick = () => { if (state.stmtDetail?.name) openCashRepaymentDrawer(state.stmtDetail.name); };
+  root.querySelectorAll("[data-is-profile]").forEach((b) => { b.onclick = () => openPersonDetailDrawer(b.dataset.isProfile); });
+  if ($("isExportCsv")) $("isExportCsv").onclick = () => {
+    const lines = typeof window.__activeInlineStmtCsv === "function" ? window.__activeInlineStmtCsv() : [];
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+    a.download = window.__activeInlineStmtName || `statement-${todayISO()}.csv`;
+    a.click();
+  };
+  root.querySelectorAll("[data-quick-moved]").forEach((b) => {
+    b.onclick = async (e) => {
+      e.stopPropagation();
+      const id = b.dataset.quickMoved;
+      const orig = state.txns.find((t) => t.txn_id === id);
+      if (!orig) return;
+      await state.adapter.updateBankTransaction(id, { reconcile_status: "ignored", type: "transfer" });
+      toast("Marked as Moved between accounts", {
+        onUndo: async () => {
+          await state.adapter.updateBankTransaction(id, { reconcile_status: orig.reconcile_status || "unsplit", type: orig.type || "expense" });
+          await loadAll();
+        },
+      });
+      await loadAll();
+    };
+  });
+  root.querySelectorAll("[data-rmode]").forEach((b) => {
+    b.onclick = () => {
+      state.reviewMode = b.dataset.rmode;
+      state.ledgerGroupBy = state.reviewMode === "grouped" ? (state.ledgerGroupBy || "desc_amt") : "";
+      state.pages.ledger = 1;
+      render();
+    };
+  });
+  root.querySelectorAll("[data-stab]").forEach((b) => { b.onclick = () => { state.statementsTab = b.dataset.stab; render(); }; });
+  root.querySelectorAll("[data-itab]").forEach((b) => { b.onclick = () => { state.insightsTab = b.dataset.itab; render(); }; });
+  if ($("stmtSearch")) $("stmtSearch").oninput = (e) => { state.statementsSearch = e.target.value; render(); };
+  if ($("btnToggleHistory")) $("btnToggleHistory").onclick = () => { state.showAllHistory = !state.showAllHistory; render(); };
+  if ($("btnJumpMatrix")) $("btnJumpMatrix").onclick = () => { state.financeView = "insights"; state.insightsTab = "matrix"; render(); };
+  if ($("ovJumpMatrix")) $("ovJumpMatrix").onclick = () => { state.financeView = "insights"; state.insightsTab = "matrix"; render(); };
+  root.querySelectorAll("[data-ov-jump-people]").forEach((b) => { b.onclick = () => { state.financeView = "statements"; state.statementsTab = "people"; render(); }; });
+  root.querySelectorAll("[data-ov-stmt]").forEach((el) => {
+    el.onclick = () => {
+      const pName = el.dataset.ovStmt;
+      const ent = state.people.find((p) => p.name.trim().toLowerCase() === pName.trim().toLowerCase());
+      state.financeView = "statements";
+      state.statementsTab = "people";
+      state.stmtOpts = { iouOnly: true, includeSettled: true, newestFirst: true, fromDate: "", toDate: "", search: "" };
+      state.stmtDetail = { kind: "person", id: ent?.person_id || null, name: pName };
+      render();
+    };
+  });
+  root.querySelectorAll("[data-open-acc-pb]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      state.financeView = "statements";
+      state.statementsTab = "accounts";
+      state.stmtOpts = { ...state.stmtOpts, fromDate: "", toDate: "", search: "", newestFirst: true };
+      state.stmtDetail = { kind: "account", id: el.dataset.openAccPb, name: "" };
+      render();
+    };
+  });
+  root.querySelectorAll("[data-open-grp]").forEach((el) => {
+    el.onclick = () => {
+      state.financeView = "statements";
+      state.statementsTab = "trips";
+      state.stmtDetail = { kind: "trip", id: el.dataset.openGrp, name: "" };
+      render();
+    };
+  });
+  root.querySelectorAll("[data-stmt-person-name]").forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest("[data-settle-person]")) return;
+      e.stopPropagation();
+      state.financeView = "statements";
+      state.statementsTab = "people";
+      state.stmtOpts = { iouOnly: true, includeSettled: true, newestFirst: true, fromDate: "", toDate: "", search: "" };
+      state.stmtDetail = { kind: "person", id: el.dataset.stmtPersonId || null, name: el.dataset.stmtPersonName };
+      render();
+    };
+  });
+  root.querySelectorAll("[data-mat-cell]").forEach((td) => {
+    td.onclick = () => openMatrixCellDrawer(td.dataset.matCell);
+  });
+  root.querySelectorAll("[data-matmode]").forEach((b) => { b.onclick = () => { state.matrixMode = b.dataset.matmode; render(); }; });
+  if ($("matOwnerFilt")) $("matOwnerFilt").onchange = (e) => { state.matrixOwnerFilter = e.target.value; render(); };
+  if ($("matExportCsv")) $("matExportCsv").onclick = () => {
+    const map = window.__matrixCellMap || new Map();
+    const lines = [["row", "col", "items", "total"].join(","), ...[...map.entries()].map(([k, v]) => {
+      const [rk, ck] = k.split("|||");
+      return [`"${rk.replace(/"/g, '""')}"`, `"${ck.replace(/"/g, '""')}"`, v.accs.length, Math.round(v.sum * 100) / 100].join(",");
+    })];
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+    a.download = `portfolio-matrix-${todayISO()}.csv`;
+    a.click();
+  };
+  if ($("btnAutoAtmRule")) $("btnAutoAtmRule").onclick = async () => {
+    const cashAcc = state.accounts.find((a) => a.account_id === "acc_cash" || a.type === "cash");
+    const pendingAtms = state.txns.filter((t) => t.reconcile_status === "unsplit" && t.direction === "debit" && t.account_id !== cashAcc?.account_id && isAtmWithdrawalDesc(t.raw_description));
+    if (!cashAcc || !pendingAtms.length) return;
+    if (!confirm(`Mark ${pendingAtms.length} pending ATM withdrawal(s) (incl. OCR patterns) as Moved → ${cashAcc.name}?`)) return;
+    const ids = pendingAtms.map((t) => t.txn_id);
+    await state.adapter.updateBankTransactionsBatch(ids, { reconcile_status: "ignored", type: "transfer" });
+    toast(`Marked ${ids.length} ATM withdrawal(s) as Moved → ${cashAcc.name}`);
+    await loadAll();
+  };
+  root.querySelectorAll("[data-mark-chain]").forEach((b) => {
+    b.onclick = async () => {
+      const ids = b.dataset.markChain.split(",").filter(Boolean);
+      if (!ids.length || !confirm(`Mark all ${ids.length} legs of this transfer chain as Moved between accounts?`)) return;
+      await state.adapter.updateBankTransactionsBatch(ids, { reconcile_status: "ignored", type: "transfer" });
+      toast(`Marked ${ids.length} chain legs as moved`);
+      await loadAll();
+    };
+  });
+  if ($("revClearRef")) $("revClearRef").onclick = () => { state.refHintMap = null; state.refHintName = ""; state.refHintCount = 0; render(); };
+  if ($("refOverlayClear")) $("refOverlayClear").onclick = () => { state.refHintMap = null; state.refHintName = ""; state.refHintCount = 0; toast("Reference overlay cleared"); render(); };
+  if ($("refOverlayFile")) $("refOverlayFile").onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      let text = await file.text();
+      if (file.name.toLowerCase().includes("andro") && text.split(/\r?\n/)[0]?.includes(",")) {
+        const lines = text.split(/\r?\n/);
+        if (!lines[0].toLowerCase().includes("category")) text = lines.slice(1).join("\n");
+      }
+      const parsed = parseCSVText(text);
+      const hintMap = buildReferenceHintMap(parsed.rows || parsed);
+      state.refHintMap = hintMap;
+      state.refHintName = file.name;
+      state.refHintCount = [...hintMap.values()].reduce((s, a) => s + a.length, 0);
+      toast(`Loaded ${state.refHintCount} read-only hints from ${file.name}`);
+      render();
+    } catch (err) {
+      toast("Failed to load reference CSV: " + (err?.message || err));
+    }
+  };
+  if ($("setupImportCsv")) $("setupImportCsv").onclick = () => openCsvImportDrawer();
+  if ($("setupCategories")) $("setupCategories").onclick = () => openCategoriesDrawer();
+  if ($("setupTagGroups")) $("setupTagGroups").onclick = () => openTagGroupsDrawer();
+  if ($("setupAddAccount")) $("setupAddAccount").onclick = () => openNewAccountDrawer();
+  if ($("setupAddTransfer")) $("setupAddTransfer").onclick = () => openTransferDrawer();
+  if ($("setupAddGroup")) $("setupAddGroup").onclick = () => openNewGroupDrawer();
+  if ($("setupOpenSettings")) $("setupOpenSettings").onclick = () => $("btnSettingsOpen")?.click();
+  if ($("entAcc")) $("entAcc").onchange = (e) => { state.entryAccountFilter = e.target.value; state.pages.entries = 1; render(); };
+  if ($("entGrp")) $("entGrp").onchange = (e) => { state.entryGroupFilter = e.target.value; state.pages.entries = 1; render(); };
+  if ($("entFrom")) $("entFrom").onchange = (e) => { state.entryFrom = e.target.value; state.pages.entries = 1; render(); };
+  if ($("entTo")) $("entTo").onchange = (e) => { state.entryTo = e.target.value; state.pages.entries = 1; render(); };
   root.querySelectorAll("[data-ffin]").forEach((b) => { b.onclick = () => { state.financeFilter = b.dataset.ffin; state.pages.ledger = 1; render(); }; });
   if ($("ledgerGroupBy")) $("ledgerGroupBy").onchange = (e) => { state.ledgerGroupBy = e.target.value; state.collapsedLedgerGroups.clear(); state.pages.ledger = 1; render(); };
   root.querySelectorAll("[data-lgrp]").forEach((tr) => {
@@ -3563,11 +4492,11 @@ function renderFinance(root) {
       await loadAll();
     };
   });
-  $("btnCategories").onclick = () => openCategoriesDrawer();
-  $("btnTagGroups").onclick = () => openTagGroupsDrawer();
-  $("btnAddAccount").onclick = () => openNewAccountDrawer();
-  $("btnAddTransfer").onclick = () => openTransferDrawer();
-  $("btnImportCsv").onclick = () => openCsvImportDrawer();
+  if ($("btnCategories")) $("btnCategories").onclick = () => openCategoriesDrawer();
+  if ($("btnTagGroups")) $("btnTagGroups").onclick = () => openTagGroupsDrawer();
+  if ($("btnAddAccount")) $("btnAddAccount").onclick = () => openNewAccountDrawer();
+  if ($("btnAddTransfer")) $("btnAddTransfer").onclick = () => openTransferDrawer();
+  if ($("btnImportCsv")) $("btnImportCsv").onclick = () => openCsvImportDrawer();
 }
 
 /* ---------------- PEOPLE & ENTITIES OS ---------------- */
@@ -4210,16 +5139,6 @@ function openPersonDetailDrawer(personId) {
     <div style="display:flex;justify-content:flex-end;">
       <button type="button" class="btn btn-ghost btn-sm" id="pdDeleteEnt" style="color:var(--over);">Delete Entity</button>
     </div>
-
-    ${ownedAccs.length ? `
-      <div class="stack" style="gap:4px;">
-        <strong style="font-size:13px;">Linked Accounts (${ownedAccs.length})</strong>
-        ${ownedAccs.map((a) => `<div style="display:flex;justify-content:space-between;font-size:12.5px;"><span>${esc(a.name)}</span><span class="num">${fmtINR(a.balance)}</span></div>`).join("")}
-      </div>` : ""}
-
-    <div class="card" style="background:var(--bg);box-shadow:none;font-size:12.5px;">
-      <strong>Finance Summary:</strong> Income ${fmtINR(incSum)} · Spend ${fmtINR(expSum)} · Open IOU ${iouNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(iouNet))}
-    </div>
     ${(() => {
       const lGoals = state.goals.filter((g) => (g.linked_entity_ids || "").split(",").includes(personId));
       const lTasks = state.tasks.filter((t) => t.status !== "done" && `${t.title} ${t.project}`.toLowerCase().includes(p.name.trim().toLowerCase()));
@@ -4362,64 +5281,80 @@ function openPersonDetailDrawer(personId) {
   };
 }
 
-function buildEntityStatementRows(personName, { iouOnly = true, includeSettled = true } = {}) {
-  const key = String(personName || "").trim().toLowerCase();
-  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
-  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
-  const ROLE_LABELS = {
-    receivable: "Receivable",
-    payable: "Payable",
-    reimbursement: "Reimbursement",
-    iou_repayment: "IOU Repaid",
-    iou_received: "IOU Received",
-    self: "Self / Expense",
-    xfer: "Transfer",
-    holding_fee: "Holding Fee",
+function buildEntityStatementRows(personName, opts = {}) {
+  const txnById = new Map(state.txns.map((t) => [t.txn_id, t]));
+  const accById = new Map(state.accounts.map((a) => [a.account_id, a]));
+  return buildEntityStatementRowsPure(personName, state.splits, txnById, accById, { ...opts, people: state.people });
+}
+
+function openCashRepaymentDrawer(personName, onDone = null) {
+  const cashAcc = state.accounts.find((a) => a.account_id === "acc_cash" || a.type === "cash") || state.accounts[0];
+  openDrawer(`Log Cash Entry — ${personName}`, `
+    <p class="muted" style="margin:0;">Quickly record cash paid back to or received from <strong>${esc(personName)}</strong> (writes both the Cash transaction and its linked balance entry).</p>
+    <div class="grid-2">
+      <div class="form-row"><label>Date</label><input type="date" id="crDate" value="${todayISO()}" /></div>
+      <div class="form-row"><label>Amount (INR)</label><input type="number" step="0.01" id="crAmt" placeholder="e.g., 30000" /></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-row"><label>Direction</label>
+        <select id="crRole">
+          <option value="iou_repayment">Paid back (I gave cash)</option>
+          <option value="iou_received">Got back (They gave cash)</option>
+          <option value="receivable">Lent (I gave cash)</option>
+          <option value="payable">Borrowed (They gave cash)</option>
+        </select>
+      </div>
+      <div class="form-row"><label>Account</label>
+        <select id="crAcc">
+          ${state.accounts.filter((a) => a.status !== "closed").map((a) => `<option value="${esc(a.account_id)}" ${a.account_id === cashAcc?.account_id ? "selected" : ""}>${esc(formatAccountWithOwner(a, state.people))}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+    <div class="form-row"><label>Note / Source Context</label><input type="text" id="crNote" placeholder="e.g., From Axis ATM 3x10k on same day" /></div>
+    <button class="btn btn-primary" id="crSave">Save Entry</button>
+  `);
+  $("crSave").onclick = async () => {
+    const amt = Number($("crAmt").value || 0);
+    if (!amt || amt <= 0) return toast("Enter a valid amount");
+    const role = $("crRole").value;
+    const isIn = role === "iou_received" || role === "payable";
+    const dt = $("crDate").value || todayISO();
+    const note = $("crNote").value.trim();
+    const accId = $("crAcc").value;
+    const title = `${uiOwnerLabel(role)} — ${personName}`;
+    $("crSave").disabled = true;
+    $("crSave").textContent = "Saving...";
+    try {
+      const created = await state.adapter.addBankTransaction({
+        date: dt,
+        account_id: accId,
+        amount: amt,
+        direction: isIn ? "credit" : "debit",
+        raw_description: `${title}${note ? ` (${note})` : ""}`,
+        source: "manual",
+        type: role,
+        merchant: personName,
+      });
+      await state.adapter.saveTransactionSplits(created.txn_id, [{
+        date: dt,
+        category: "",
+        subcategory: "",
+        title,
+        amount: amt,
+        owner: role,
+        person: personName,
+        note,
+        tags: role === "iou_repayment" ? "iou-repayment" : "",
+        settled_status: "open",
+      }], "split");
+      toast(`Saved ${fmtINR(amt)} for ${personName}`);
+      await loadAll();
+      if (typeof onDone === "function") onDone();
+      else closeDrawer();
+    } finally {
+      if ($("crSave")) { $("crSave").disabled = false; $("crSave").textContent = "Save Entry"; }
+    }
   };
-  const matched = state.splits.filter((s) => {
-    if (String(s.person || "").trim().toLowerCase() !== key) return false;
-    if (iouOnly && !isIOUOwner(s.owner)) return false;
-    if (!includeSettled && isIOUOwner(s.owner) && (s.settled_status || "open") === "settled") return false;
-    return true;
-  });
-  matched.sort((a, b) => {
-    const da = a.date || txnMap[a.txn_id]?.date || "";
-    const db = b.date || txnMap[b.txn_id]?.date || "";
-    if (da !== db) return da.localeCompare(db);
-    const ta = txnMap[a.txn_id]?.time || "";
-    const tb = txnMap[b.txn_id]?.time || "";
-    if (ta !== tb) return ta.localeCompare(tb);
-    return String(a.split_id || "").localeCompare(String(b.split_id || ""));
-  });
-  let running = 0;
-  let totalPlus = 0;
-  let totalMinus = 0;
-  const rows = matched.map((s) => {
-    const txn = txnMap[s.txn_id] || null;
-    const delta = isIOUOwner(s.owner) ? iouSignedAmount(s) : 0;
-    running += delta;
-    if (delta > 0) totalPlus += delta;
-    if (delta < 0) totalMinus += -delta;
-    const isInc = txn?.type === "income";
-    const roleLabel = ROLE_LABELS[s.owner] || (isInc ? "Income" : (s.owner || "—"));
-    return {
-      split_id: s.split_id,
-      txn_id: s.txn_id,
-      date: s.date || txn?.date || "",
-      account: txn ? (accMap[txn.account_id] || txn.account_id || "—") : "—",
-      title: s.title || txn?.raw_description || "—",
-      note: s.note || "",
-      category: [s.category, s.subcategory].filter(Boolean).join(" / "),
-      owner: s.owner || "",
-      roleLabel,
-      settled: (s.settled_status || "open") === "settled",
-      amount: Number(s.amount || 0),
-      delta,
-      running,
-      isIOU: isIOUOwner(s.owner),
-    };
-  });
-  return { rows, finalBalance: running, totalPlus, totalMinus };
 }
 
 function openEntityStatementDrawer(personId = null, personNameOverride = "") {
@@ -4429,9 +5364,12 @@ function openEntityStatementDrawer(personId = null, personNameOverride = "") {
   let iouOnly = true;
   let includeSettled = true;
   let newestFirst = true;
+  let fromDate = "";
+  let toDate = "";
+  let search = "";
 
   const renderStmt = () => {
-    const { rows, finalBalance, totalPlus, totalMinus } = buildEntityStatementRows(name, { iouOnly, includeSettled });
+    const { rows, finalBalance, totalPlus, totalMinus } = buildEntityStatementRows(name, { iouOnly, includeSettled, fromDate, toDate, search });
     const displayRows = newestFirst ? rows.slice().reverse() : rows;
     const balColor = finalBalance >= 0 ? "var(--ok)" : "var(--over)";
     const balLabel = finalBalance === 0
@@ -4439,22 +5377,29 @@ function openEntityStatementDrawer(personId = null, personNameOverride = "") {
       : (finalBalance > 0 ? `Owes you ${fmtINR(finalBalance)}` : `You owe ${fmtINR(-finalBalance)}`);
 
     openDrawer(`${name} — Statement`, `
-      <div class="stack" style="gap:12px;">
-        <div class="strip" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">
+      <div class="stack" style="gap:10px;">
+        <div class="strip stmt-kpi-strip">
           <div class="stat-card"><b style="color:${balColor};">${fmtINR(Math.abs(finalBalance))}</b><span>${esc(balLabel)}</span></div>
-          <div class="stat-card"><b style="color:var(--ok);">+${fmtINR(totalPlus)}</b><span>Total + (Receivable / Repaid)</span></div>
-          <div class="stat-card"><b style="color:var(--over);">-${fmtINR(totalMinus)}</b><span>Total − (Payable / Received)</span></div>
-          <div class="stat-card"><b>${rows.length}</b><span>Statement Rows</span></div>
+          <div class="stat-card"><b style="color:var(--ok);">+${fmtINR(totalPlus)}</b><span>Total + (Lent / Paid back)</span></div>
+          <div class="stat-card"><b style="color:var(--over);">−${fmtINR(totalMinus)}</b><span>Total − (Borrowed / Got back)</span></div>
+          <div class="stat-card"><b>${rows.length}</b><span>Rows</span></div>
         </div>
 
         <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
-          <button type="button" class="chip ${iouOnly ? "active" : ""}" id="stIouOnly">IOUs Only</button>
-          <button type="button" class="chip ${!iouOnly ? "active" : ""}" id="stAllSplits">All Splits</button>
-          <span class="muted">|</span>
+          <button type="button" class="chip ${iouOnly ? "active" : ""}" id="stIouOnly">Balance items</button>
+          <button type="button" class="chip ${!iouOnly ? "active" : ""}" id="stAllSplits">All history</button>
           <button type="button" class="chip ${includeSettled ? "active" : ""}" id="stIncSettled">Include Settled</button>
           <button type="button" class="chip ${newestFirst ? "active" : ""}" id="stSortOrder">${newestFirst ? "Newest First" : "Oldest First"}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="stLogCash">+ Log Cash Entry</button>
           <button type="button" class="btn btn-outline btn-sm" id="stExportCsv" style="margin-left:auto;">Export CSV</button>
           ${personObj ? `<button type="button" class="btn btn-ghost btn-sm" id="stBackProfile">← Profile</button>` : ""}
+        </div>
+
+        <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
+          <input type="date" id="stFrom" value="${esc(fromDate)}" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+          <input type="date" id="stTo" value="${esc(toDate)}" style="max-width:135px;padding:4px 6px;font-size:12px;" />
+          <input type="text" id="stSearch" value="${esc(search)}" placeholder="Search title, note, amount..." style="max-width:230px;padding:4px 8px;font-size:12px;" />
+          ${(fromDate || toDate || search) ? `<button type="button" class="btn btn-ghost btn-sm" id="stClear">Clear</button>` : ""}
         </div>
 
         <div class="card" style="padding:0;overflow-x:auto;">
@@ -4464,7 +5409,7 @@ function openEntityStatementDrawer(personId = null, personNameOverride = "") {
                 <th>Date</th>
                 <th>Account</th>
                 <th>Description / Note</th>
-                <th>Type</th>
+                <th>Role</th>
                 <th class="num">Change</th>
                 <th class="num">Running Bal</th>
               </tr>
@@ -4477,31 +5422,31 @@ function openEntityStatementDrawer(personId = null, personNameOverride = "") {
                       ? `<span class="muted">${fmtINR(r.amount)}</span>`
                       : (r.delta >= 0
                         ? `<span style="color:var(--ok);">+${fmtINR(r.delta)}</span>`
-                        : `<span style="color:var(--over);">-${fmtINR(-r.delta)}</span>`);
+                        : `<span style="color:var(--over);">−${fmtINR(-r.delta)}</span>`);
                     const rbStr = r.running === 0
                       ? fmtINR(0)
-                      : (r.running > 0 ? `+${fmtINR(r.running)}` : `-${fmtINR(-r.running)}`);
+                      : (r.running > 0 ? `+${fmtINR(r.running)}` : `−${fmtINR(-r.running)}`);
                     return `
                       <tr class="clickable" data-stmt-txn="${esc(r.txn_id)}">
                         <td style="white-space:nowrap;">${esc(r.date)}</td>
                         <td class="muted" style="white-space:nowrap;">${esc(r.account)}</td>
                         <td>
                           <strong>${esc(r.title)}</strong>
-                          ${r.note ? `<div class="muted" style="font-size:11px;">${esc(r.note)}</div>` : ""}
+                          ${r.note ? `<div class="muted" style="font-size:11px;margin:0;">${esc(r.note)}</div>` : ""}
                         </td>
                         <td style="white-space:nowrap;">
                           <span class="tag tag-${esc(r.owner || "Low")}">${esc(r.roleLabel)}</span>
                           ${r.settled ? `<span class="tag tag-Low" style="margin-left:3px;">settled</span>` : ""}
                         </td>
-                        <td class="num" style="white-space:nowrap;">${chgStr}</td>
-                        <td class="num" style="white-space:nowrap;font-weight:600;color:${r.running >= 0 ? "var(--ok)" : "var(--over)"};">${rbStr}</td>
+                        <td class="num">${chgStr}</td>
+                        <td class="num" style="font-weight:600;color:${r.running >= 0 ? "var(--ok)" : "var(--over)"};">${rbStr}</td>
                       </tr>`;
                   }).join("")}
             </tbody>
           </table>
         </div>
-        <div class="muted" style="font-size:11.5px;">
-          Sign convention: <strong>+</strong> means ${esc(name)} owes you (or you repaid what you owed). <strong>−</strong> means you owe ${esc(name)} (or they paid back). Click any row to edit/inspect its splits.
+        <div class="muted" style="font-size:11.5px;margin:0;">
+          <strong>+</strong> means ${esc(name)} owes you (or you paid back). <strong>−</strong> means you owe ${esc(name)} (or they paid back). Click any row to inspect or edit.
         </div>
       </div>
     `, true);
@@ -4510,10 +5455,15 @@ function openEntityStatementDrawer(personId = null, personNameOverride = "") {
     $("stAllSplits").onclick = () => { iouOnly = false; renderStmt(); };
     $("stIncSettled").onclick = () => { includeSettled = !includeSettled; renderStmt(); };
     $("stSortOrder").onclick = () => { newestFirst = !newestFirst; renderStmt(); };
+    $("stFrom").onchange = (e) => { fromDate = e.target.value; renderStmt(); };
+    $("stTo").onchange = (e) => { toDate = e.target.value; renderStmt(); };
+    $("stSearch").oninput = (e) => { search = e.target.value; renderStmt(); setTimeout(() => { const el = $("stSearch"); if (el) { el.focus(); el.setSelectionRange(search.length, search.length); } }, 0); };
+    if ($("stClear")) $("stClear").onclick = () => { fromDate = ""; toDate = ""; search = ""; renderStmt(); };
+    $("stLogCash").onclick = () => openCashRepaymentDrawer(name, () => openEntityStatementDrawer(personId, name));
     if ($("stBackProfile")) $("stBackProfile").onclick = () => openPersonDetailDrawer(personObj.person_id);
     $("stExportCsv").onclick = () => {
       const lines = [
-        ["date", "account", "title", "note", "type", "settled", "change_signed", "running_balance"].join(","),
+        ["date", "account", "title", "note", "role", "settled", "change_signed", "running_balance"].join(","),
         ...rows.map((r) => [
           r.date,
           `"${String(r.account).replace(/"/g, '""')}"`,
@@ -4908,19 +5858,33 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
     const atts = state.attachments.filter((a) => a.parent_id === txnId);
     const activePeople = state.people.filter((p) => (p.status || "active") !== "archived" && isFinanceCounterpartyEntity(p)).sort((a, b) => a.name.localeCompare(b.name));
 
+    const accDisplay = isPaidByOther ? "Paid by Someone Else" : accLabel(txn.account_id);
+    const refHint = state.refHintMap ? findReferenceHint(txn, state.refHintMap) : null;
     $("drawerBody").innerHTML = `
       <div class="card" style="background:var(--bg);box-shadow:none;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
           <div>
-            <div class="muted">${esc(txn.date)}${txn.time ? ` · ${esc(txn.time)}` : ""} · ${isIncome ? "Income Entry" : isPaidByOther ? "Paid by Someone Else" : "Raw Statement Entry"}${txn.merchant ? ` · ${esc(txn.merchant)}` : ""}</div>
+            <div class="muted" style="margin:0;">${esc(txn.date)}${txn.time ? ` · ${esc(txn.time)}` : ""} · ${esc(accDisplay)}${txn.merchant ? ` · ${esc(txn.merchant)}` : ""}</div>
             <strong>${esc(txn.raw_description)}</strong>
-            <div style="font-family:'IBM Plex Mono',monospace;font-size:18px;margin-top:4px;">${fmtINR(txn.amount)}</div>
+            <div class="mono-num" style="font-size:18px;margin-top:4px;font-weight:600;">${fmtINR(txn.amount)}</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${!isPaidByOther && txn.reconcile_status !== "ignored" ? `<button class="btn btn-outline btn-sm" id="btnConvertXfer">Convert to Transfer</button>` : ""}
+            ${!isPaidByOther && txn.reconcile_status !== "ignored" ? `<button class="btn btn-outline btn-sm" id="btnConvertXfer">Mark Moved</button>` : ""}
             <button class="btn btn-outline btn-sm" id="btnEditTxn">Edit Txn</button>
           </div>
         </div>
+        ${refHint ? `
+          <div class="hint-pill" style="margin-top:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>💡 <strong>${esc(refHint.source)} hint:</strong> ${esc([refHint.cat, refHint.sub].filter(Boolean).join(" / "))}${refHint.title ? ` — ${esc(refHint.title)}` : ""}${refHint.note ? ` (${esc(refHint.note.slice(0, 48))})` : ""}${refHint.ambiguous ? ` [${refHint.count} matches]` : ""}</span>
+            <button type="button" class="btn btn-outline btn-sm" id="btnApplyRefHint" style="padding:2px 8px;font-size:11px;">Apply Hint</button>
+          </div>` : ""}
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <span class="muted" style="font-size:11.5px;margin:0;">Presets:</span>
+        ${isIncome
+          ? `<button type="button" class="pill" data-preset="salary_breakdown">Salary Breakdown</button>`
+          : `<button type="button" class="pill" data-preset="equal_n">Equal N-way Split</button><button type="button" class="pill" data-preset="quarter_family">1/4 Household + 3/4 Family</button>`}
       </div>
 
       <div class="awareness-banner ${Math.abs(rem) < 0.01 ? "ok" : "warn"}">
@@ -4943,8 +5907,8 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
           const seenSub = new Set();
           const subCats = activeCats.filter((c) => matchingIds.has(c.parent_id) && !seenSub.has(c.name) && seenSub.add(c.name));
           const ownerChoices = isIncome
-            ? [["self", "Income (Self)"], ["xfer", "Transfer / Sale Return"], ["reimbursement", "Reimbursement (Settles IOU)"], ["iou_received", "IOU Received (Paid Back)"], ["payable", "Payable (Owed)"]]
-            : [["self", "Expense (Self)"], ["xfer", "Transfer / Investment Purchase"], ["holding_fee", "Investment Fee / Charge"], ["receivable", "Receivable (Paid for Other)"], ["iou_repayment", "IOU Repayment (Paying Back)"], ["payable", "Payable (Owed)"]];
+            ? [["self", "Income (Household)"], ["xfer", "Moved / Sale Return"], ["reimbursement", "Owed back to me (Reimb.)"], ["iou_received", "Got back (Paid back)"], ["payable", "Borrowed (I owe them)"]]
+            : [["self", "Expense (Household)"], ["xfer", "Moved / Investment Buy"], ["holding_fee", "Investment Fee"], ["receivable", "Lent / Paid for them"], ["iou_repayment", "Paid back (I owe less)"], ["payable", "Borrowed"]];
           const ownerTypeLabel = isReimb ? "Reimbursement (Not Income)"
             : isFeeRole ? "Investment Fee (Holding Cost)"
             : r.owner === "iou_repayment" ? "IOU Repayment (Paying Back)"
@@ -5090,6 +6054,27 @@ function openSplitDrawer(txnId, preselectedSimilarIds = null, fromSelection = fa
     `;
 
     $("btnEditTxn").onclick = () => openEditTxnDrawer(txnId);
+    if ($("btnApplyRefHint") && refHint) $("btnApplyRefHint").onclick = () => {
+      if (rows[0]) {
+        if (refHint.title) rows[0].title = refHint.title;
+        if (refHint.note) rows[0].note = `${refHint.source}: ${refHint.note}`.slice(0, 140);
+        const matchCat = getParentCats().find((c) => c.name.toLowerCase() === refHint.cat.toLowerCase());
+        if (matchCat) rows[0].category = matchCat.name;
+      }
+      renderSplitBody();
+    };
+    $("drawerBody").querySelectorAll("[data-preset]").forEach((b) => {
+      b.onclick = () => {
+        const key = b.dataset.preset;
+        const n = key === "equal_n" ? Number(prompt("Split equally how many ways?", "4") || 0) : 2;
+        if (key === "equal_n" && (!n || n < 2)) return;
+        const presetRows = buildSplitPresetRows(key, txn.amount, { n, baseTitle: txn.merchant || normTxnDesc(txn), groupId: txn.group_id || "" });
+        if (presetRows.length) {
+          rows = presetRows.map((pr) => ({ need_tier: isIncome ? "" : "Essential", tags: "", group_id: txn.group_id || "", ...pr }));
+          renderSplitBody();
+        }
+      };
+    });
     if ($("btnConvertXfer")) $("btnConvertXfer").onclick = () => {
       const bulkTargets = applySimilarChecked ? getSimilarTargets() : [];
       openConvertTransferDrawer(txnId, bulkTargets, fromSelection);
@@ -5941,30 +6926,38 @@ function openCheckpointDrawer(accountId) {
   if (!acc) return;
   const calc = computeAccountBalances(todayISO()).find((a) => a.account_id === accountId)?.balance ?? 0;
   const windows = getAccountCheckpointWindows(accountId);
-  openDrawer(`Balance Check-in — ${acc.name}`, `
-    <p class="muted">Lock an EOD balance from your bank app. Each checkpoint validates its own window independently.</p>
+  const gaps = computeMissingStatementMonths(state.txns.filter((t) => t.account_id === accountId && t.source !== "split_xfer"));
+  openDrawer(`Balance Check-in — ${formatAccountWithOwner(acc, state.people)}`, `
+    <p class="muted" style="margin:0;">Lock an EOD balance from your bank app/PDF statement. Each checkpoint validates its own window independently.</p>
+    ${gaps.missing.length ? `<div class="awareness-banner warn" style="padding:8px 12px;font-size:12px;"><span><strong>${gaps.missing.length} missing statement month(s):</strong> <code>${esc(gaps.missing.slice(0, 10).join(", "))}${gaps.missing.length > 10 ? ` +${gaps.missing.length - 10}` : ""}</code></span></div>` : ""}
     <div class="grid-2">
       <div class="form-row"><label>As of Date</label><input type="date" id="cpDate" value="${todayISO()}" /></div>
       <div class="form-row"><label>Actual Bank Balance (INR)</label><input type="number" step="0.01" id="cpBal" value="${calc}" /></div>
     </div>
-    <div class="form-row"><label>Note</label><input type="text" id="cpNote" placeholder="e.g., Dec EOD check" /></div>
+    <div class="form-row"><label>Note (tag [PDF-verified] or [unverified])</label><input type="text" id="cpNote" placeholder="e.g., [PDF-verified] Dec closing balance" /></div>
     <button class="btn btn-primary" id="cpSave">Save Checkpoint</button>
     <hr style="border:0;border-top:1px solid var(--rule);" />
     <strong style="font-size:13px;">Checkpoint Windows (${windows.length})</strong>
     <div class="stack" style="gap:8px;">
-      ${windows.length === 0 ? `<span class="muted">None yet.</span>` : windows.map((w) => `
+      ${windows.length === 0 ? `<span class="muted">None yet.</span>` : windows.map((w) => {
+        const prov = parseCheckpointProvenance(w.note);
+        return `
         <div class="card" style="padding:10px;box-shadow:none;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <strong>${w.prevDate ? `${esc(w.prevDate)} → ${esc(w.as_of_date)}` : `Up to ${esc(w.as_of_date)}`}</strong>
-            <span class="tag ${w.mismatch ? "tag-Urgent" : "tag-Medium"}">${w.mismatch ? `Missing ${w.missing >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.missing))}` : "OK"}</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              <span class="prov-badge ${prov.kind}">${esc(prov.label)}</span>
+              <span class="tag ${w.mismatch ? "tag-Urgent" : "tag-Medium"}">${w.mismatch ? `Missing ${w.missing >= 0 ? "+" : "−"}${fmtINR(Math.abs(w.missing))}` : "OK"}</span>
+            </div>
           </div>
-          <div class="muted">Recorded: ${fmtINR(w.recorded_balance)} · Expected net: ${w.expectedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.expectedNet))} · Logged net: ${w.loggedNet >= 0 ? "+" : "-"}${fmtINR(Math.abs(w.loggedNet))}</div>
-          ${w.note ? `<div class="muted">${esc(w.note)}</div>` : ""}
+          <div class="muted" style="margin:2px 0 0;font-size:11.5px;">Recorded: ${fmtINR(w.recorded_balance)} · Expected net: ${w.expectedNet >= 0 ? "+" : "−"}${fmtINR(Math.abs(w.expectedNet))} · Logged net: ${w.loggedNet >= 0 ? "+" : "−"}${fmtINR(Math.abs(w.loggedNet))}</div>
+          ${w.note ? `<div class="muted" style="margin:2px 0 0;font-size:11px;">${esc(w.note)}</div>` : ""}
           <div style="display:flex;gap:6px;margin-top:6px;">
             <button class="btn btn-outline btn-sm" data-ed-cp="${esc(w.checkpoint_id)}">Edit / Move</button>
             <button class="btn btn-ghost btn-sm" data-del-cp="${esc(w.checkpoint_id)}">Delete</button>
           </div>
-        </div>`).join("")}
+        </div>`;
+      }).join("")}
     </div>
   `);
   $("cpSave").onclick = async () => {
@@ -6056,9 +7049,10 @@ function openNewGroupDrawer() {
 
 function openCategoriesDrawer() {
   const parents = state.categories.filter((c) => !c.parent_id);
-  openDrawer("Categories & Subcategories", `
+  const usage = computeCategoryUsage(state.categories, state.splits);
+  openDrawer("Categories & Taxonomy Review", `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <p class="muted" style="margin:0;">Add, rename, or archive any category or subcategory.</p>
+      <p class="muted" style="margin:0;">Add, rename (propagates to past entries), merge/move, or archive any category.</p>
       <button class="btn btn-outline btn-sm" id="catSeedBtn">${parents.length === 0 ? "Load Default Categories" : "Sync Missing Defaults"}</button>
     </div>
     <div class="stack" style="gap:8px;">
@@ -6067,21 +7061,26 @@ function openCategoriesDrawer() {
         : parents.map((p) => {
           const subs = state.categories.filter((c) => c.parent_id === p.category_id);
           const isArch = (p.status || "active") === "archived";
+          const cu = usage.byCat.get(p.name) || { count: 0, total: 0 };
           return `
             <div class="card" style="padding:10px;box-shadow:none;opacity:${isArch ? "0.55" : "1"};">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <strong>${esc(p.name)}</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                <div>
+                  <strong>${esc(p.name)}</strong>
+                  <span class="muted" style="font-size:11px;margin-left:6px;">${cu.count ? `${cu.count} row${cu.count === 1 ? "" : "s"} · ${fmtINR(cu.total)}` : "unused"}</span>
+                </div>
                 <div style="display:flex;gap:4px;align-items:center;">
                   <span class="tag tag-Low">${esc(p.kind)}</span>
                   <button class="btn btn-ghost btn-sm" data-sub-cat="${esc(p.category_id)}">+ Sub</button>
-                  <button class="btn btn-ghost btn-sm" data-ren-cat="${esc(p.category_id)}">Rename</button>
+                  <button class="btn btn-ghost btn-sm" data-ren-cat="${esc(p.category_id)}" title="Rename or merge into an existing category name">Rename/Merge</button>
                   <button class="btn btn-ghost btn-sm" data-arch-cat="${esc(p.category_id)}">${isArch ? "Restore" : "Archive"}</button>
                 </div>
               </div>
               <div class="pill-row" style="margin-top:6px;">
-                ${subs.length ? subs.map((s) => `
-                  <button type="button" class="pill ${(s.status || "active") !== "archived" ? "on" : ""}" data-tog-sub="${esc(s.category_id)}" title="Click to archive/restore">${esc(s.name)}</button>
-                `).join("") : `<span class="muted">No subcategories</span>`}
+                ${subs.length ? subs.map((s) => {
+                  const su = usage.bySub.get(`${p.name}|||${s.name}`) || { count: 0, total: 0 };
+                  return `<button type="button" class="pill ${(s.status || "active") !== "archived" ? "on" : ""}" data-tog-sub="${esc(s.category_id)}" title="Click to archive/restore (${su.count} rows, ${fmtINR(su.total)})">${esc(s.name)}${su.count ? ` (${su.count})` : ""}</button>`;
+                }).join("") : `<span class="muted" style="font-size:11.5px;">No subcategories</span>`}
               </div>
             </div>`;
         }).join("")}

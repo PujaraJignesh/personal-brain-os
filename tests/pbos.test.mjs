@@ -673,7 +673,7 @@ test("Static security, duplicate-function, CSP & version-stamp checks", () => {
     ...appSrc.matchAll(/from "\.\/(?:adapters|domain)\/[^"]+\?v=(\d+)"/g),
   ].map((m) => m[1]);
   versions.push(swVer);
-  assert.equal(versions.length, 11, "Expected 11 version stamps (2 index.html, 8 app.js, 1 sw.js)");
+  assert.equal(versions.length, 12, "Expected 12 version stamps (2 index.html, 9 app.js, 1 sw.js)");
   assert.equal(new Set(versions).size, 1, `Mismatched ?v=N versions: ${versions.join(",")}`);
 });
 
@@ -762,4 +762,96 @@ test("Sprint 5 domain modules: matchManualTransactions (P2-10) & projectSchedule
   assert.equal(sbiRows.length, 1);
   assert.equal(sbiRows[0].direction, "credit");
   assert.equal(sbiRows[0].amount, 20);
+});
+
+test("UX v2 domain helpers: labels, owner chips, provenance, month gaps, chains, ATM, hints, statements, presets & usage", async () => {
+  const {
+    uiStatusLabel, uiOwnerLabel, formatAccountWithOwner, parseCheckpointProvenance,
+    computeMissingStatementMonths, buildViewIndexes, isAtmWithdrawalDesc,
+    detectTransferChains, buildReferenceHintMap, findReferenceHint,
+    buildEntityStatementRowsPure, buildSplitPresetRows, computeCategoryUsage,
+  } = await import("../domain/ux.js");
+
+  assert.equal(uiStatusLabel("unsplit"), "Needs sorting");
+  assert.equal(uiOwnerLabel("iou_repayment"), "Paid back");
+  assert.equal(uiOwnerLabel("payable"), "Borrowed");
+  assert.equal(uiOwnerLabel("self", "income"), "Income");
+
+  const people = [{ person_id: "p1", name: "Alex Doe", relationship: "Self", status: "active" }];
+  assert.equal(formatAccountWithOwner({ name: "Axis Bank · Savings", owner_person: "Priya Doe" }, people), "Axis · Priya");
+  assert.equal(formatAccountWithOwner({ name: "ICICI Bank · Savings", owner_person: "Self" }, people), "ICICI · Alex");
+  assert.equal(formatAccountWithOwner({ name: "Cash · Household", owner_person: "Household" }, people), "Cash · Household");
+
+  assert.equal(parseCheckpointProvenance("[PDF-verified] Dec closing balance").kind, "verified");
+  assert.equal(parseCheckpointProvenance("[Cashew note — unverified, needs PDF]").kind, "unverified");
+  assert.equal(parseCheckpointProvenance("Quick balance check").kind, "manual");
+
+  const gaps = computeMissingStatementMonths([
+    { date: "2024-06-10" }, { date: "2024-08-02" }, { date: "2024-09-15" },
+  ]);
+  assert.deepEqual(gaps.missing, ["2024-07"]);
+  assert.equal(gaps.totalMonths, 4);
+  assert.equal(gaps.coveredMonths, 3);
+
+  assert.equal(isAtmWithdrawalDesc("ATM-CASH/BOPAL/AHMEDABAD/140226"), true);
+  assert.equal(isAtmWithdrawalDesc("BRA NCH SANAND GJIN 400614020368"), true);
+  assert.equal(isAtmWithdrawalDesc("Non YES ATM Fin txn chg dom"), false);
+
+  const chains = detectTransferChains([
+    { txn_id: "t1", date: "2024-11-14", account_id: "acc_yes", direction: "debit", amount: 30000, reconcile_status: "unsplit", type: "expense" },
+    { txn_id: "t2", date: "2024-11-14", account_id: "acc_ind", direction: "credit", amount: 30000, reconcile_status: "unsplit", type: "income" },
+    { txn_id: "t3", date: "2024-11-14", account_id: "acc_ind", direction: "debit", amount: 30000, reconcile_status: "unsplit", type: "expense" },
+    { txn_id: "t4", date: "2024-11-14", account_id: "acc_ax", direction: "credit", amount: 30000, reconcile_status: "unsplit", type: "income" },
+  ]);
+  assert.equal(chains.length, 1);
+  assert.equal(chains[0].legs.length, 4);
+
+  const hintMap = buildReferenceHintMap([
+    { date: "2026-01-06", amount: -3045, "category name": "Food", "subcategory name": "Eating Out", title: "Dinner", note: "Mauve" },
+    { date: "10100101", amount: 100, Category: "Bad", "Sub-Category": "Sentinel" },
+  ]);
+  const hint = findReferenceHint({ date: "2026-01-06", amount: 3045 }, hintMap);
+  assert.equal(hint.cat, "Food");
+  assert.equal(hint.note, "Mauve");
+  assert.equal(hint.ambiguous, false);
+
+  const stmt = buildEntityStatementRowsPure("Vendor Co", [
+    { split_id: "s1", txn_id: "x1", date: "2025-01-01", title: "Loan in", amount: 1000, owner: "payable", person: "Vendor Co", note: "Advance", settled_status: "open" },
+    { split_id: "s2", txn_id: "x2", date: "2025-01-10", title: "Repaid", amount: 400, owner: "iou_repayment", person: "Vendor Co", note: "ATM cash", settled_status: "open" },
+  ], new Map([
+    ["x1", { txn_id: "x1", date: "2025-01-01", account_id: "a1", type: "income" }],
+    ["x2", { txn_id: "x2", date: "2025-01-10", account_id: "a2", type: "expense" }],
+  ]), new Map([
+    ["a1", { account_id: "a1", name: "Axis Bank · Savings", owner_person: "Priya Doe" }],
+    ["a2", { account_id: "a2", name: "Cash · Household", owner_person: "Household" }],
+  ]), { search: "atm", people });
+  assert.equal(stmt.rows.length, 1);
+  assert.equal(stmt.rows[0].running, 400);
+  const fullStmt = buildEntityStatementRowsPure("Vendor Co", [
+    { split_id: "s1", txn_id: "x1", date: "2025-01-01", title: "Loan in", amount: 1000, owner: "payable", person: "Vendor Co", settled_status: "open" },
+    { split_id: "s2", txn_id: "x2", date: "2025-01-10", title: "Repaid", amount: 400, owner: "iou_repayment", person: "Vendor Co", settled_status: "open" },
+  ], new Map(), new Map(), { people });
+  assert.equal(fullStmt.finalBalance, -600);
+
+  const qf = buildSplitPresetRows("quarter_family", 1000, { baseTitle: "Tour" });
+  assert.equal(qf.length, 2);
+  assert.equal(qf[0].amount, 250);
+  assert.equal(qf[1].amount, 750);
+  const eq3 = buildSplitPresetRows("equal_n", 100, { n: 3, baseTitle: "Trip" });
+  assert.equal(eq3.reduce((s, r) => s + r.amount, 0), 100);
+  const sal = buildSplitPresetRows("salary_breakdown", 50000);
+  assert.equal(sal.length, 3);
+
+  const idx = buildViewIndexes({
+    accounts: [{ account_id: "a1", owner_person: "Self", status: "active" }],
+    txns: [{ txn_id: "x1" }],
+    people,
+    groups: [{ group_id: "g1" }],
+    splits: [{ split_id: "s1", txn_id: "x1", person: "Vendor Co", group_id: "g1", category: "Food", subcategory: "Milk", amount: 120 }],
+  });
+  assert.equal(idx.splitsByTxnId.get("x1").length, 1);
+  assert.equal(idx.splitsByGroup.get("g1").length, 1);
+  const usage = computeCategoryUsage([], [{ category: "Food", subcategory: "Milk", amount: 120 }]);
+  assert.equal(usage.byCat.get("Food").total, 120);
+  assert.equal(usage.bySub.get("Food|||Milk").count, 1);
 });
