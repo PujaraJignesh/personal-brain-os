@@ -4,25 +4,25 @@ import {
   ACCOUNT_LIQUIDITIES, PAYOUT_FREQS, GOAL_TYPES, ENTITY_KINDS, RELATIONSHIP_PRESETS, LINK_TYPES,
   accountBlueprintFromType, accountTypeFromBlueprint, formatAccountDisplayName, findDuplicateAccount,
   todayISO, nowTimeLocal,
-} from "./adapters/storage.js?v=87";
-import { LocalDemoAdapter } from "./adapters/local_demo.js?v=87";
-import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=87";
+} from "./adapters/storage.js?v=88";
+import { LocalDemoAdapter } from "./adapters/local_demo.js?v=88";
+import { GoogleSheetsAdapter } from "./adapters/google_sheets.js?v=88";
 import {
   addDaysISO, nextAnnualDateISO, nextMonthlyDayISO, diffDaysISO,
   computeUpcomingNoticesFromData, buildGoogleCalendarUrl as buildGoogleCalendarUrlPure,
   downloadIcsEvent as downloadIcsEventPure,
-} from "./domain/notices.js?v=87";
+} from "./domain/notices.js?v=88";
 import {
   isHoldingEntity as isHoldingEntityPure,
   computeHoldingStatsFromData,
-} from "./domain/holdings.js?v=87";
+} from "./domain/holdings.js?v=88";
 import {
   parseCSVText, assignStatementTimes, normalizeStmtDate, extractHorizontalBorders, parseBankPdfPages, markPdfDuplicates, ocrWordsToPdfItems, matchManualTransactions,
-} from "./domain/importers.js?v=87";
-import { projectScheduledCashFlows } from "./domain/predictions.js?v=87";
+} from "./domain/importers.js?v=88";
+import { projectScheduledCashFlows } from "./domain/predictions.js?v=88";
 import {
   SUPPORTED_CURRENCIES, convertToINR, formatCurrencyNote, buildDraftFromTemplate, findLegacyUnmappedAccounts,
-} from "./domain/extras.js?v=87";
+} from "./domain/extras.js?v=88";
 
 // Public OAuth SPA Client ID for the default GitHub Pages origin (override in Setup -> Google Client ID).
 const DEFAULT_GOOGLE_CLIENT_ID = "1036119979289-21mo8um23ccbqqdu5qfljir0lghvj99r.apps.googleusercontent.com";
@@ -3234,7 +3234,10 @@ function renderFinance(root) {
                         <span class="num">${fmtINR(it.amount)}</span>
                       </div>`).join("")}
                   </div>
-                  <button class="btn btn-primary btn-sm" data-settle-person="${esc(p.person)}" style="align-self:flex-start;">Settle Up</button>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <button class="btn btn-primary btn-sm" data-settle-person="${esc(p.person)}">Settle Up</button>
+                    <button class="btn btn-outline btn-sm" data-stmt-person="${esc(p.person)}">Statement →</button>
+                  </div>
                 </div>`).join("")}
             </div>`}
         <h3>Companies &amp; Entities</h3>
@@ -3245,14 +3248,18 @@ function renderFinance(root) {
                 const linked = state.splits.filter((s) => (s.person || "").trim().toLowerCase() === e.name.trim().toLowerCase());
                 const incSum = linked.filter((s) => txnMapRec[s.txn_id]?.type === "income").reduce((a, b) => a + Number(b.amount || 0), 0);
                 const expSum = linked.filter((s) => txnMapRec[s.txn_id]?.type !== "income" && s.owner === "self").reduce((a, b) => a + Number(b.amount || 0), 0);
+                const eIouNet = linked.filter((s) => (s.settled_status || "open") !== "settled" && isIOUOwner(s.owner)).reduce((a, b) => a + iouSignedAmount(b), 0);
                 return `
-                  <div class="card">
+                  <div class="card stack" style="gap:8px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;">
                       <strong>${esc(e.name)}</strong>
                       <span class="tag tag-Low">${esc(e.kind || "entity")}</span>
                     </div>
-                    <div class="muted" style="font-size:12px;margin-top:4px;">
-                      Income: ${fmtINR(incSum)} · Spend: ${fmtINR(expSum)}${e.note ? ` · ${esc(e.note)}` : ""}
+                    <div class="muted" style="font-size:12px;">
+                      ${eIouNet !== 0 ? `<strong style="color:${eIouNet >= 0 ? "var(--ok)" : "var(--over)"};">${eIouNet >= 0 ? `Owes you ${fmtINR(eIouNet)}` : `You owe ${fmtINR(-eIouNet)}`}</strong> · ` : ""}Income: ${fmtINR(incSum)} · Spend: ${fmtINR(expSum)}${e.note ? ` · ${esc(e.note)}` : ""}
+                    </div>
+                    <div style="display:flex;gap:6px;margin-top:auto;">
+                      <button class="btn btn-outline btn-sm" data-stmt-entity="${esc(e.person_id)}">Statement →</button>
                     </div>
                   </div>`;
               }).join("")}
@@ -3459,6 +3466,12 @@ function renderFinance(root) {
   root.querySelectorAll("[data-edit-acc]").forEach((b) => { b.onclick = () => openEditAccountDrawer(b.dataset.editAcc); });
   root.querySelectorAll("[data-chk-acc]").forEach((b) => { b.onclick = () => openCheckpointDrawer(b.dataset.chkAcc); });
   root.querySelectorAll("[data-settle-person]").forEach((b) => { b.onclick = () => openSettleDrawer(b.dataset.settlePerson); });
+  root.querySelectorAll("[data-stmt-person]").forEach((b) => {
+    b.onclick = () => openEntityStatementDrawer(null, b.dataset.stmtPerson);
+  });
+  root.querySelectorAll("[data-stmt-entity]").forEach((b) => {
+    b.onclick = () => openEntityStatementDrawer(b.dataset.stmtEntity);
+  });
   if ($("btnManagePeople")) $("btnManagePeople").onclick = () => setRoute("people");
   if ($("btnAddGroup")) $("btnAddGroup").onclick = () => openNewGroupDrawer();
   root.querySelectorAll("[data-dper]").forEach((b) => { b.onclick = () => { state.dashPeriod = b.dataset.dper; render(); }; });
@@ -4067,7 +4080,8 @@ function openPersonDetailDrawer(personId) {
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
       ${p.relationship ? `<span class="tag tag-self">${esc(p.relationship)}</span>` : ""}
       <span class="tag tag-Low">${esc(bp ? `${bp.icon || ""} ${bp.name}` : (p.kind || "entity"))}</span>
-      <button class="btn btn-outline btn-sm" id="pdFocusTree" style="margin-left:auto;">Focus Tree</button>
+      <button class="btn btn-outline btn-sm" id="pdStatement" style="margin-left:auto;">Statement →</button>
+      <button class="btn btn-outline btn-sm" id="pdFocusTree">Focus Tree</button>
       <button class="btn btn-primary btn-sm" id="pdEdit">Edit Profile</button>
     </div>
 
@@ -4267,6 +4281,7 @@ function openPersonDetailDrawer(personId) {
     el.onclick = () => openSplitDrawer(el.dataset.openTxnEnt);
   });
 
+  if ($("pdStatement")) $("pdStatement").onclick = () => openEntityStatementDrawer(personId);
   $("pdEdit").onclick = () => openEditPersonDrawer(personId);
   $("pdFocusTree").onclick = () => {
     state.treeFocusId = personId;
@@ -4345,6 +4360,181 @@ function openPersonDetailDrawer(personId) {
     await loadAll();
     openPersonDetailDrawer(personId);
   };
+}
+
+function buildEntityStatementRows(personName, { iouOnly = true, includeSettled = true } = {}) {
+  const key = String(personName || "").trim().toLowerCase();
+  const txnMap = Object.fromEntries(state.txns.map((t) => [t.txn_id, t]));
+  const accMap = Object.fromEntries(state.accounts.map((a) => [a.account_id, a.name]));
+  const ROLE_LABELS = {
+    receivable: "Receivable",
+    payable: "Payable",
+    reimbursement: "Reimbursement",
+    iou_repayment: "IOU Repaid",
+    iou_received: "IOU Received",
+    self: "Self / Expense",
+    xfer: "Transfer",
+    holding_fee: "Holding Fee",
+  };
+  const matched = state.splits.filter((s) => {
+    if (String(s.person || "").trim().toLowerCase() !== key) return false;
+    if (iouOnly && !isIOUOwner(s.owner)) return false;
+    if (!includeSettled && isIOUOwner(s.owner) && (s.settled_status || "open") === "settled") return false;
+    return true;
+  });
+  matched.sort((a, b) => {
+    const da = a.date || txnMap[a.txn_id]?.date || "";
+    const db = b.date || txnMap[b.txn_id]?.date || "";
+    if (da !== db) return da.localeCompare(db);
+    const ta = txnMap[a.txn_id]?.time || "";
+    const tb = txnMap[b.txn_id]?.time || "";
+    if (ta !== tb) return ta.localeCompare(tb);
+    return String(a.split_id || "").localeCompare(String(b.split_id || ""));
+  });
+  let running = 0;
+  let totalPlus = 0;
+  let totalMinus = 0;
+  const rows = matched.map((s) => {
+    const txn = txnMap[s.txn_id] || null;
+    const delta = isIOUOwner(s.owner) ? iouSignedAmount(s) : 0;
+    running += delta;
+    if (delta > 0) totalPlus += delta;
+    if (delta < 0) totalMinus += -delta;
+    const isInc = txn?.type === "income";
+    const roleLabel = ROLE_LABELS[s.owner] || (isInc ? "Income" : (s.owner || "—"));
+    return {
+      split_id: s.split_id,
+      txn_id: s.txn_id,
+      date: s.date || txn?.date || "",
+      account: txn ? (accMap[txn.account_id] || txn.account_id || "—") : "—",
+      title: s.title || txn?.raw_description || "—",
+      note: s.note || "",
+      category: [s.category, s.subcategory].filter(Boolean).join(" / "),
+      owner: s.owner || "",
+      roleLabel,
+      settled: (s.settled_status || "open") === "settled",
+      amount: Number(s.amount || 0),
+      delta,
+      running,
+      isIOU: isIOUOwner(s.owner),
+    };
+  });
+  return { rows, finalBalance: running, totalPlus, totalMinus };
+}
+
+function openEntityStatementDrawer(personId = null, personNameOverride = "") {
+  const personObj = personId ? state.people.find((x) => x.person_id === personId) : null;
+  const name = (personObj?.name || personNameOverride || "").trim();
+  if (!name) return;
+  let iouOnly = true;
+  let includeSettled = true;
+  let newestFirst = true;
+
+  const renderStmt = () => {
+    const { rows, finalBalance, totalPlus, totalMinus } = buildEntityStatementRows(name, { iouOnly, includeSettled });
+    const displayRows = newestFirst ? rows.slice().reverse() : rows;
+    const balColor = finalBalance >= 0 ? "var(--ok)" : "var(--over)";
+    const balLabel = finalBalance === 0
+      ? "Settled (₹0)"
+      : (finalBalance > 0 ? `Owes you ${fmtINR(finalBalance)}` : `You owe ${fmtINR(-finalBalance)}`);
+
+    openDrawer(`${name} — Statement`, `
+      <div class="stack" style="gap:12px;">
+        <div class="strip" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">
+          <div class="stat-card"><b style="color:${balColor};">${fmtINR(Math.abs(finalBalance))}</b><span>${esc(balLabel)}</span></div>
+          <div class="stat-card"><b style="color:var(--ok);">+${fmtINR(totalPlus)}</b><span>Total + (Receivable / Repaid)</span></div>
+          <div class="stat-card"><b style="color:var(--over);">-${fmtINR(totalMinus)}</b><span>Total − (Payable / Received)</span></div>
+          <div class="stat-card"><b>${rows.length}</b><span>Statement Rows</span></div>
+        </div>
+
+        <div class="toolbar" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
+          <button type="button" class="chip ${iouOnly ? "active" : ""}" id="stIouOnly">IOUs Only</button>
+          <button type="button" class="chip ${!iouOnly ? "active" : ""}" id="stAllSplits">All Splits</button>
+          <span class="muted">|</span>
+          <button type="button" class="chip ${includeSettled ? "active" : ""}" id="stIncSettled">Include Settled</button>
+          <button type="button" class="chip ${newestFirst ? "active" : ""}" id="stSortOrder">${newestFirst ? "Newest First" : "Oldest First"}</button>
+          <button type="button" class="btn btn-outline btn-sm" id="stExportCsv" style="margin-left:auto;">Export CSV</button>
+          ${personObj ? `<button type="button" class="btn btn-ghost btn-sm" id="stBackProfile">← Profile</button>` : ""}
+        </div>
+
+        <div class="card" style="padding:0;overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Account</th>
+                <th>Description / Note</th>
+                <th>Type</th>
+                <th class="num">Change</th>
+                <th class="num">Running Bal</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${displayRows.length === 0
+                ? `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No matching entries for ${esc(name)}.</td></tr>`
+                : displayRows.map((r) => {
+                    const chgStr = !r.isIOU
+                      ? `<span class="muted">${fmtINR(r.amount)}</span>`
+                      : (r.delta >= 0
+                        ? `<span style="color:var(--ok);">+${fmtINR(r.delta)}</span>`
+                        : `<span style="color:var(--over);">-${fmtINR(-r.delta)}</span>`);
+                    const rbStr = r.running === 0
+                      ? fmtINR(0)
+                      : (r.running > 0 ? `+${fmtINR(r.running)}` : `-${fmtINR(-r.running)}`);
+                    return `
+                      <tr class="clickable" data-stmt-txn="${esc(r.txn_id)}">
+                        <td style="white-space:nowrap;">${esc(r.date)}</td>
+                        <td class="muted" style="white-space:nowrap;">${esc(r.account)}</td>
+                        <td>
+                          <strong>${esc(r.title)}</strong>
+                          ${r.note ? `<div class="muted" style="font-size:11px;">${esc(r.note)}</div>` : ""}
+                        </td>
+                        <td style="white-space:nowrap;">
+                          <span class="tag tag-${esc(r.owner || "Low")}">${esc(r.roleLabel)}</span>
+                          ${r.settled ? `<span class="tag tag-Low" style="margin-left:3px;">settled</span>` : ""}
+                        </td>
+                        <td class="num" style="white-space:nowrap;">${chgStr}</td>
+                        <td class="num" style="white-space:nowrap;font-weight:600;color:${r.running >= 0 ? "var(--ok)" : "var(--over)"};">${rbStr}</td>
+                      </tr>`;
+                  }).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="muted" style="font-size:11.5px;">
+          Sign convention: <strong>+</strong> means ${esc(name)} owes you (or you repaid what you owed). <strong>−</strong> means you owe ${esc(name)} (or they paid back). Click any row to edit/inspect its splits.
+        </div>
+      </div>
+    `, true);
+
+    $("stIouOnly").onclick = () => { iouOnly = true; renderStmt(); };
+    $("stAllSplits").onclick = () => { iouOnly = false; renderStmt(); };
+    $("stIncSettled").onclick = () => { includeSettled = !includeSettled; renderStmt(); };
+    $("stSortOrder").onclick = () => { newestFirst = !newestFirst; renderStmt(); };
+    if ($("stBackProfile")) $("stBackProfile").onclick = () => openPersonDetailDrawer(personObj.person_id);
+    $("stExportCsv").onclick = () => {
+      const lines = [
+        ["date", "account", "title", "note", "type", "settled", "change_signed", "running_balance"].join(","),
+        ...rows.map((r) => [
+          r.date,
+          `"${String(r.account).replace(/"/g, '""')}"`,
+          `"${String(r.title).replace(/"/g, '""')}"`,
+          `"${String(r.note).replace(/"/g, '""')}"`,
+          r.roleLabel,
+          r.settled ? "settled" : "open",
+          r.isIOU ? r.delta : 0,
+          r.running,
+        ].join(",")),
+      ];
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" }));
+      a.download = `statement-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${todayISO()}.csv`;
+      a.click();
+    };
+    $("drawerBody").querySelectorAll("[data-stmt-txn]").forEach((tr) => {
+      tr.onclick = () => openSplitDrawer(tr.dataset.stmtTxn);
+    });
+  };
+  renderStmt();
 }
 
 /* ---------------- DRAWERS ---------------- */
