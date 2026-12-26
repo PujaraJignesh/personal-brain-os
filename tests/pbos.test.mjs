@@ -870,7 +870,7 @@ test("PDF parser layouts: split-year dates, left-most txn date, serial column, n
       ...hdr(605),
       { x: 40, y: 580, str: "1 Dec 2019" }, { x: 140, y: 580, str: "SAMPLE ONE" }, { x: 380, y: 580, str: "100.00" }, { x: 515, y: 580, str: "900.00" },
       { x: 58, y: 550, str: "15 Dec" }, { x: 111, y: 550, str: "15 Dec" }, { x: 140, y: 550, str: "SAMPLE TWO" },
-      { x: 380, y: 550, str: "50.00" }, { x: 515, y: 550, str: "850.00" }, { x: 66, y: 541, str: "2019" },
+      { x: 380, y: 550, str: "50.00" }, { x: 515, y: 550, str: "850.00" }, { x: 66, y: 541, str: "2019" }, { x: 119, y: 541, str: "2019" },
     ],
   }]);
   assert.equal(split.length, 2);

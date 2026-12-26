@@ -172,7 +172,7 @@ export function parseBankPdfPages(pagesData) {
       if (year) {
         dateVal = normalizeStmtDate(`${String(dayMonCell.str).trim()} ${year}`);
         descText = cells
-          .filter((c) => c !== yearCell && !dayMonOnlyRe.test(String(c.str).trim()))
+          .filter((c) => !yearOnlyRe.test(String(c.str).trim()) && !dayMonOnlyRe.test(String(c.str).trim()))
           .map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
       }
     }

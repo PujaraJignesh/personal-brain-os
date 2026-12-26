@@ -2,6 +2,9 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v95` — 2026-12-26 (`?v=95`, Fix: Strip Every Wrapped Year Cell from Descriptions)
+- **Fix:** When a two-digit day's year wraps onto the next line in both the Txn Date and Value Date columns, both year cells are now removed from the description (previously one stray year remained in the narration).
+
 ## `v94` — 2026-12-26 (`?v=94`, Fix: PDF Parser — Wrapped-Year Dates, Narration Dates, Serial Column, No-Balance Rows & Newest-First Statements)
 - **Fix (dates):** A two-digit day whose year wraps onto the next line (`15 Dec` / `2019`) no longer parses as `2015-12-15`; the year is taken from the wrapped cell (or the previous row in line mode).
 - **Fix (dates):** In bordered rows, the left-most date cell (Txn Date column) now wins over a date quoted inside a narration that wraps above it (e.g. quarterly `Int.Pd:<start> to <end>` rows).
