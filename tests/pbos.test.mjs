@@ -855,3 +855,82 @@ test("UX v2 domain helpers: labels, owner chips, provenance, month gaps, chains,
   assert.equal(usage.byCat.get("Food").total, 120);
   assert.equal(usage.bySub.get("Food|||Milk").count, 1);
 });
+
+test("PDF parser layouts: split-year dates, left-most txn date, serial column, no-balance rows & newest-first", async () => {
+  const { parseBankPdfPages } = await import("../domain/importers.js");
+  const hdr = (y) => [
+    { x: 40, y, str: "Txn Date" }, { x: 140, y, str: "Description" },
+    { x: 380, y, str: "Debit" }, { x: 440, y, str: "Credit" }, { x: 510, y, str: "Balance" },
+  ];
+
+  // Two-digit day wraps its year onto the next line inside the same bordered row ("15 Dec" / "2019")
+  const split = parseBankPdfPages([{
+    borders: [620, 590, 560, 530],
+    items: [
+      ...hdr(605),
+      { x: 40, y: 580, str: "1 Dec 2019" }, { x: 140, y: 580, str: "SAMPLE ONE" }, { x: 380, y: 580, str: "100.00" }, { x: 515, y: 580, str: "900.00" },
+      { x: 58, y: 550, str: "15 Dec" }, { x: 111, y: 550, str: "15 Dec" }, { x: 140, y: 550, str: "SAMPLE TWO" },
+      { x: 380, y: 550, str: "50.00" }, { x: 515, y: 550, str: "850.00" }, { x: 66, y: 541, str: "2019" },
+    ],
+  }]);
+  assert.equal(split.length, 2);
+  assert.equal(split[1].date, "2019-12-15", "Wrapped year must not be read as the day (2015)");
+  assert.equal(split[1].description, "SAMPLE TWO");
+  assert.equal(split[1].balOk, true);
+
+  // Narration quoting an earlier date wraps ABOVE the Txn Date cell; the Txn Date column must win
+  const interest = parseBankPdfPages([{
+    borders: [620, 590, 545],
+    items: [
+      ...hdr(605),
+      { x: 33, y: 580, str: "01-08-2025" }, { x: 80, y: 580, str: "Opening Balance" }, { x: 515, y: 580, str: "1000.00 Cr" },
+      { x: 80, y: 570, str: "000000:Int.Pd:01-05-2025 to" }, { x: 33, y: 565, str: "05-08-2025" }, { x: 80, y: 560, str: "31-07-2025" },
+      { x: 455, y: 565, str: "36.00" }, { x: 515, y: 565, str: "1036.00 Cr" },
+    ],
+  }]);
+  assert.equal(interest.length, 1);
+  assert.equal(interest[0].date, "2025-08-05");
+  assert.equal(interest[0].direction, "credit");
+
+  // Leading serial-number column: "1 <date> Opening Balance" is a balance line, not a credit
+  const serial = parseBankPdfPages([{
+    borders: [620, 590, 575, 560],
+    items: [
+      { x: 32, y: 605, str: "S.No" }, ...hdr(605).slice(0, 2),
+      { x: 390, y: 605, str: "Debit" }, { x: 455, y: 605, str: "Credit" }, { x: 490, y: 605, str: "Balance" },
+      { x: 32, y: 582, str: "1" }, { x: 54, y: 582, str: "05-10-2019" }, { x: 96, y: 582, str: "Opening Balance" },
+      { x: 412, y: 582, str: "-" }, { x: 468, y: 582, str: "-" }, { x: 490, y: 582, str: "2,000.00 Cr" },
+      { x: 32, y: 567, str: "2" }, { x: 54, y: 567, str: "06-10-2019" }, { x: 96, y: 567, str: "ATM/CASH/SAMPLE" },
+      { x: 390, y: 567, str: "500.00" }, { x: 468, y: 567, str: "-" }, { x: 490, y: 567, str: "1,500.00 Cr" },
+    ],
+  }]);
+  assert.equal(serial.length, 1, "Numbered Opening Balance row must not import as a credit");
+  assert.equal(serial[0].direction, "debit");
+  assert.equal(serial[0].amount, 500);
+  assert.equal(serial[0].balOk, true);
+
+  // Rows with no per-row running balance: direction comes from the Withdrawals/Deposits column
+  const noBal = parseBankPdfPages([{
+    borders: [640, 615, 590, 565, 540],
+    items: [
+      { x: 35, y: 630, str: "Txn Date" }, { x: 160, y: 630, str: "Transaction" }, { x: 291, y: 630, str: "Withdrawals" },
+      { x: 367, y: 630, str: "Deposits" }, { x: 441, y: 630, str: "Balance" },
+      { x: 30, y: 605, str: "01-08-2025" }, { x: 85, y: 605, str: "UPI/P2A/SAMPLE IN" }, { x: 374, y: 605, str: "15,000.00" },
+      { x: 30, y: 580, str: "02-08-2025" }, { x: 85, y: 580, str: "UPI/P2M/SAMPLE OUT" }, { x: 318, y: 580, str: "270.00" },
+      { x: 30, y: 555, str: "03-08-2025" }, { x: 85, y: 555, str: "UPI/P2M/SAMPLE SMALL" }, { x: 340, y: 555, str: "2.00" },
+    ],
+  }]);
+  assert.deepEqual(noBal.map((r) => [r.amount, r.direction]), [[15000, "credit"], [270, "debit"], [2, "debit"]]);
+
+  // Newest-first statements: direction & balOk come from the next (older) row's balance
+  const rev = parseBankPdfPages([{
+    borders: [],
+    items: [
+      ...hdr(700),
+      { x: 40, y: 680, str: "04 DEC 2021" }, { x: 140, y: 680, str: "SAMPLE C" }, { x: 380, y: 680, str: "62.00" }, { x: 510, y: 680, str: "1,938.00" },
+      { x: 40, y: 660, str: "02 DEC 2021" }, { x: 140, y: 660, str: "SAMPLE B" }, { x: 440, y: 660, str: "500.00" }, { x: 510, y: 660, str: "2,000.00" },
+      { x: 40, y: 640, str: "01 DEC 2021" }, { x: 140, y: 640, str: "SAMPLE A" }, { x: 380, y: 640, str: "100.00" }, { x: 510, y: 640, str: "1,500.00" },
+    ],
+  }]);
+  assert.deepEqual(rev.map((r) => [r.direction, r.balOk]), [["debit", true], ["credit", true], ["debit", null]]);
+});

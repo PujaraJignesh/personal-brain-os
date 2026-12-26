@@ -124,15 +124,21 @@ export function parseBankPdfPages(pagesData) {
   const skipRe = /^(page\s+\d+|statement\s+of|(?:your\s+)?opening\s+balance|(?:your\s+)?closing\s+balance|available\s+balance|total\s+|brought\s+forward|carried\s+forward|b\/?f\b|c\/?f\b|date\s+.*(?:debit|credit|withdrawal|deposit))/i;
   const metaRe = /\b(account\s+type\s*:|open\s+date\s*:|ifsc\s+code\s*:|micr\s+code\s*:|average\s+balance\s+maintained|lien\s+amount\s*:|nominee\s+name\s*:|detailed\s+statement\s+for|statement\s+of\s+account|mandatory\s+disclaimer|transaction\s+codes\s+in\s+your\s+account|registered\s+a\s+nominee)\b/i;
   const endSectionRe = /\b(term\s+deposits?\s+details|current\s+fd\s+opening|fixed\s+deposit\s+details|recurring\s+deposit\s+details|loan\s+account\s+details|mutual\s+fund\s+details|yes\s+rewardz\s+program|important\s+message\s+for\s+you)\b/i;
+  // "15 Dec" in the date cell with its year wrapped onto the next line ("2019")
+  const dayMonOnlyRe = /^(\d{1,2})[\s\-\/](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*$/i;
+  const yearOnlyRe = /^(?:19|20)\d{2}$/;
+  // Leading serial-number column ("1 05-10-2019 Opening Balance ...")
+  const serialPrefixRe = /^\d{1,4}\s+(?=\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b)/;
 
   let colX = { debit: null, credit: null, balance: null };
   let sawHeader = false;
   let inEndSection = false;
   const txns = [];
   let prevBal = null;
+  let lastYear = null;
 
   const parseCellsRow = (cells, allowAnyDate = false) => {
-    const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
+    const fullText = cells.map((c) => c.str).join(" ").replace(/\s+/g, " ").trim().replace(serialPrefixRe, "");
     if (!fullText) return "empty";
     const lower = fullText.toLowerCase();
     if ((lower.includes("withdrawal") || lower.includes("debit")) && (lower.includes("deposit") || lower.includes("credit"))) {
@@ -155,9 +161,31 @@ export function parseBankPdfPages(pagesData) {
     }
     if (inEndSection) return "end";
     if (skipRe.test(fullText) || metaRe.test(fullText)) return "skip";
-    const dm = fullText.match(allowAnyDate && sawHeader ? dateAnyRe : dateRe);
-    if (!dm) return null;
-    const dateVal = normalizeStmtDate(dm[1]);
+    const anchored = allowAnyDate && sawHeader;
+    let dateVal = "";
+    let descText = fullText;
+    const fullDateCells = cells.filter((c) => dateRe.test(String(c.str).trim()));
+    const dayMonCell = fullDateCells.length ? null : cells.find((c) => dayMonOnlyRe.test(String(c.str).trim()));
+    if (dayMonCell && (anchored || fullText.startsWith(String(dayMonCell.str).trim()))) {
+      const yearCell = cells.find((c) => yearOnlyRe.test(String(c.str).trim()));
+      const year = yearCell ? String(yearCell.str).trim() : lastYear;
+      if (year) {
+        dateVal = normalizeStmtDate(`${String(dayMonCell.str).trim()} ${year}`);
+        descText = cells
+          .filter((c) => c !== yearCell && !dayMonOnlyRe.test(String(c.str).trim()))
+          .map((c) => c.str).join(" ").replace(/\s+/g, " ").trim();
+      }
+    }
+    if (!dateVal && anchored && fullDateCells.length) {
+      // Prefer the left-most date cell (Txn Date column) over dates quoted inside a wrapped narration
+      const leftMost = fullDateCells.reduce((a, b) => (b.x < a.x ? b : a));
+      dateVal = normalizeStmtDate(String(leftMost.str).trim().match(dateRe)[1]);
+    }
+    if (!dateVal) {
+      const dm = fullText.match(anchored ? dateAnyRe : dateRe);
+      if (!dm) return null;
+      dateVal = normalizeStmtDate(dm[1]);
+    }
     if (!dateVal) return null;
 
     const numTokens = [];
@@ -172,7 +200,7 @@ export function parseBankPdfPages(pagesData) {
       }
     });
 
-    const lineDesc = fullText
+    const lineDesc = descText
       .replace(new RegExp(dateAnyRe.source, "gi"), "")
       .replace(/-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2}(?:\s*(?:Cr|Dr))?/gi, "")
       .replace(/\s+/g, " ")
@@ -193,8 +221,18 @@ export function parseBankPdfPages(pagesData) {
             prevBal = numTokens[0].val;
             return "bf";
           }
-          // Non-transaction footer/reward rows lack a running balance column value
-          return "skip";
+          // Layouts that print no per-row running balance (e.g. Axis from Aug 2025): a dated row with a
+          // narration and one amount inside the Withdrawals/Deposits columns is a transaction.
+          // Footer/reward rows (date + lone amount, no narration) are still skipped.
+          if (lineDesc.replace(/[\s\-]/g, "").length < 3) return "skip";
+          const tok = numTokens[0];
+          const rightCol = colX.credit > colX.debit ? "credit" : "debit";
+          const rightX = Math.max(colX.credit, colX.debit);
+          let dir = tok.x >= rightX - 4 ? rightCol : (rightCol === "credit" ? "debit" : "credit");
+          if (tok.isNeg) dir = dir === "debit" ? "credit" : "debit";
+          if (prevBal !== null) prevBal = dir === "credit" ? prevBal + tok.val : prevBal - tok.val;
+          lastYear = dateVal.slice(0, 4);
+          return { date: dateVal, description: lineDesc, amount: tok.val, direction: dir, bal: null, balOk: null };
         }
         const balTok = colX.balance !== null && numTokens.length >= 2
           ? (balanceIsRightmost
@@ -236,6 +274,7 @@ export function parseBankPdfPages(pagesData) {
       }
       if (curBal !== null) prevBal = curBal;
     }
+    if (amount > 0) lastYear = dateVal.slice(0, 4);
     return { date: dateVal, description: lineDesc, amount, direction, bal: curBal, balOk };
   };
 
@@ -330,7 +369,25 @@ export function parseBankPdfPages(pagesData) {
       }
     }
   }
-  return txns.filter((t) => t.amount > 0).map((t) => ({ ...t, description: t.description || "PDF Transaction" }));
+  const out = txns.filter((t) => t.amount > 0).map((t) => ({ ...t, description: t.description || "PDF Transaction" }));
+  return reconcileReverseChronology(out);
+}
+
+/**
+ * Statements listed newest-first: the in-order pass compares each row's balance with the NEWER row,
+ * so direction / balOk inferred from the balance are wrong. Re-derive them against the next (older) row.
+ */
+function reconcileReverseChronology(rows) {
+  if (rows.length < 2 || !(rows[0].date > rows[rows.length - 1].date)) return rows;
+  for (let i = 0; i < rows.length - 1; i++) {
+    const cur = rows[i], older = rows[i + 1];
+    if (cur.bal == null || older.bal == null) continue;
+    if (Math.abs(older.bal + cur.amount - cur.bal) < 0.05) { cur.direction = "credit"; cur.balOk = true; }
+    else if (Math.abs(older.bal - cur.amount - cur.bal) < 0.05) { cur.direction = "debit"; cur.balOk = true; }
+    else cur.balOk = false;
+  }
+  rows[rows.length - 1].balOk = null;
+  return rows;
 }
 
 export function markPdfDuplicates(rows, existingTxns = [], accountId = "") {

@@ -2,6 +2,14 @@
 
 Notable milestones derived from repository commit history (`main`).
 
+## `v94` — 2026-12-26 (`?v=94`, Fix: PDF Parser — Wrapped-Year Dates, Narration Dates, Serial Column, No-Balance Rows & Newest-First Statements)
+- **Fix (dates):** A two-digit day whose year wraps onto the next line (`15 Dec` / `2019`) no longer parses as `2015-12-15`; the year is taken from the wrapped cell (or the previous row in line mode).
+- **Fix (dates):** In bordered rows, the left-most date cell (Txn Date column) now wins over a date quoted inside a narration that wraps above it (e.g. quarterly `Int.Pd:<start> to <end>` rows).
+- **Fix (opening balance):** A leading serial-number column (`1 <date> Opening Balance ...`) is stripped, so the opening-balance line is no longer imported as a credit.
+- **Fix (no running balance):** Layouts that print no per-row balance now import dated rows that have a narration and a single amount, taking debit/credit from the Withdrawals/Deposits column. Footer rows with only a date and an amount are still skipped.
+- **Fix (newest-first):** Statements listed newest-first now derive direction and `balOk` from the next (older) row's balance.
+- **Tests:** Added an anonymized regression test covering all five layouts in `tests/pbos.test.mjs`.
+
 ## `v77` — 2026-12-25 (`?v=77`, Fix: Exclude `credit` Transactions from `True Self Spend` & `Expense Pie`)
 - **Fix:** Added `txnMap[s.txn_id]?.direction !== "credit"` guard to both `selfTotal` and `pSplits` in `app.js` so credit entries (Interest, Dividends, Refunds, Cashback) can never leak into **Expense Pie** or **True Self Spend** even if `type` is blank or not yet updated.
 
